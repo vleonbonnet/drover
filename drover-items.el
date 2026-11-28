@@ -81,7 +81,9 @@
 
 (declare-function drover-remote-items-list "drover-remote-items" (key))
 (declare-function drover-remote-items-state "drover-remote-items" (session))
-(declare-function drover-remote-items-read "drover-remote-items" (session &optional callback wait))
+(declare-function drover-remote-items-key-state "drover-remote-items" (key))
+(declare-function drover-remote-items-read-key "drover-remote-items" (key &optional callback wait))
+(declare-function drover-remote-items-want "drover-remote-items" (key))
 (declare-function drover-remote-items-review-since "drover-remote-items" (session))
 (declare-function drover-remote-items-refusal "drover-remote-items" (session &optional action))
 (declare-function drover-remote-items-set-goes "drover-remote-items" (session number goes))
@@ -985,7 +987,7 @@ is one of this host: the list of another's is given to its host."
 (defvar-local drover-items--view-key nil
   "The key of the list the side list shows, or nil while it shows no session.
 The key of a conversation of this host, or of a session of another (see
-`drover-items--key').")
+`drover-items--key').  Read through `drover-items--shown-key'.")
 
 (defvar-local drover-items--view-session nil
   "The key of the session the side list shows the list of, or nil.")
@@ -1008,6 +1010,26 @@ It is then drawn again as a window shows it.")
 SERIAL is `drover-fetched-serial' then, KEYS the keys of the sessions
 drawn, the one whose list it is and those serving headings, HEADINGS
 the Org IDs of the headings of its items.  See `drover-items--on-change'.")
+
+(defun drover-items--shown-key ()
+  "Return the key of the list the side list, the current buffer, shows, or nil.
+`drover-items--view-key'; unset while a session shows, it is set anew
+from that session.  The side list an older drover made of a session of
+another host held none: its buffer lives through an update of drover,
+and went on showing that session without its list, whatever was read."
+  (or drover-items--view-key
+      (when drover-items--view-session
+        (setq drover-items--view-key
+              (if (drover-items--there-p drover-items--view-session)
+                  drover-items--view-session
+                (when-let* ((record (drover-index-session drover-items--view-session)))
+                  (drover-items--key record)))))))
+
+(defun drover-items-shows-p (key)
+  "Return non-nil when a window shows the side list showing the list of KEY.
+For what keeps such a list read (see `drover-remote-items--retry')."
+  (when-let* ((buffer (drover-items--shown-p)))
+    (equal (with-current-buffer buffer (drover-items--shown-key)) key)))
 
 (defun drover-items--buffer (&optional create)
   "Return the buffer of the side list of items, or nil.
@@ -1033,7 +1055,8 @@ FRAME defaults to the selected frame."
 (defun drover-items--view-record ()
   "Return the session the side list shows the list of, or nil when it is gone."
   (or (and drover-items--view-session (drover-index-session drover-items--view-session))
-      (when-let* ((keys (and drover-items--view-key (drover-items--session-keys drover-items--view-key))))
+      (when-let* ((key (drover-items--shown-key))
+                  (keys (drover-items--session-keys key)))
         (drover-index-session (car keys)))))
 
 (defun drover-items--session-at-point ()
@@ -1302,8 +1325,8 @@ Cut to METRICS."
 (defun drover-items--item-at-point ()
   "Return the item at point in the side list, or signal."
   (let ((number (or (drover-items--id-at-point) (user-error "No item at point"))))
-    (or (and drover-items--view-key
-             (drover-items--find (drover-items--list drover-items--view-key) number))
+    (or (when-let* ((key (drover-items--shown-key)))
+          (drover-items--find (drover-items--list key) number))
         (user-error "No item %d" number))))
 
 (defun drover-items--seek (list)
@@ -1330,12 +1353,20 @@ The session's line, then, while its list waits for a review, a line
 saying so, then a line per item (see `drover-items--line'), its details
 under it, hidden unless they showed; a session without a list has one
 line saying so, and so has a session of another host whose list is not
-read yet, or cannot be (see `drover-items--there-note')."
+read yet, or cannot be (see `drover-items--there-note').  Such a list
+is asked of its host whenever the side list is drawn without it (see
+`drover-items--want-there'), whatever the host could tell as the session
+was first shown."
   (let* ((inhibit-read-only t)
          ;; Drawing, often from a timer, must not end the user's region.
          (deactivate-mark nil)
          (record (drover-items--view-record))
-         (list (and drover-items--view-key (drover-items--list drover-items--view-key)))
+         (key (drover-items--shown-key))
+         (there (and key (drover-items--there-p key)))
+         (list (progn
+                 (when there
+                   (drover-items--want-there key))
+                 (and key (drover-items--list key))))
          (items (plist-get list :items))
          (windows (get-buffer-window-list nil 'nomini t))
          (here (drover-items--id-at-point))
@@ -1356,7 +1387,9 @@ read yet, or cannot be (see `drover-items--there-note')."
             (drover-bound-line (format "%s" (drover-session-display-title record)) 200)))
     (drover-items-with-serving
       (let ((metrics (drover-items--metrics items))
-            (keys (and record (list (drover-session-key record)))))
+            ;; Its session not listed now is drawn again once it is.
+            (keys (delq nil (delete-dups (list drover-items--view-session
+                                               (and record (drover-session-key record)))))))
         (setq drover-items--width (plist-get metrics :width)
               drover-items--stale nil)
         ;; Magit's highlights are of the sections that go.
@@ -1375,9 +1408,9 @@ read yet, or cannot be (see `drover-items--there-note')."
             (insert (drover-items--session-line record (or drover-items--view-title (plist-get list :title)) metrics)
                     "\n")
             (cond
-             ((and (null list) record (drover-session-host record))
+             ((and (null list) there)
               ;; Why another host tells no list may take several lines.
-              (dolist (line (drover-list--wrap (drover-items--there-note record) (plist-get metrics :width) 6))
+              (dolist (line (drover-list--wrap (drover-items--there-note key record) (plist-get metrics :width) 6))
                 (insert (drover-face line 'drover-dim) "\n")))
              ((null items)
               (insert (drover-items--note-line "No items" metrics) "\n"))
@@ -1431,7 +1464,7 @@ On `drover-items-changed-hook'.  Hidden, it is drawn as it is shown
 again; while it is drawn, it is not drawn anew."
   (when-let* (((not drover-items--drawing))
               (buffer (drover-items--buffer))
-              ((equal (buffer-local-value 'drover-items--view-key buffer) key)))
+              ((equal (with-current-buffer buffer (drover-items--shown-key)) key)))
     (with-current-buffer buffer
       (if (drover-items--shown-p)
           (drover-items--draw)
@@ -1495,9 +1528,10 @@ The value of `revert-buffer-function' in the side list.  The list of a
 session of another host is read from its host again, and drawn once it
 answered."
   (clrhash drover-items--sought)
-  (when-let* ((record (drover-items--view-record))
-              ((drover-session-host record)))
-    (drover-items--read-there record))
+  (when-let* ((key (drover-items--shown-key))
+              ((drover-items--there-p key)))
+    (let ((drover-items--drawing t))
+      (drover-items--read-there key)))
   (drover-items--draw))
 
 ;;;;; The session the user is on
@@ -1569,21 +1603,35 @@ menu acts on it from a buffer telling no session."
         (with-selected-window window
           (drover-session-at-point t)))))
 
-(defun drover-items--there-note (session)
-  "Return the line the side list shows instead of the list of SESSION.
-SESSION is one of another host, whose list does not show: it is being
-read from its host, or cannot be, and why (see
-`drover-remote-items-state'); else it has none."
-  (if (featurep 'drover-remote-items)
-      (or (drover-remote-items-state session) "No items")
-    (format "Its list is kept on %s" (drover-host-label (drover-session-host session)))))
+(defun drover-items--there-note (key session)
+  "Return the line the side list shows instead of the list of KEY.
+KEY is the key of the list of a session of another host, SESSION that
+session, nil when it is not listed here.  Its list does not show: it is
+being read from its host, or cannot be, and why (see
+`drover-remote-items-key-state'); else it has none."
+  (cond ((featurep 'drover-remote-items)
+         (or (drover-remote-items-key-state key) "No items"))
+        (session (format "Its list is kept on %s" (drover-host-label (drover-session-host session))))
+        (t "Its list is kept on another host")))
 
-(defun drover-items--read-there (session)
-  "Ask the host of SESSION, another host's, for its list of items.
+(defun drover-items--read-there (key)
+  "Ask its host for the list of KEY, the key of a session of another host.
 Without waiting: the side list is drawn again once it answered (see
-`drover-remote-items-read')."
+`drover-remote-items-read-key')."
   (when (and (featurep 'drover-remote) (require 'drover-remote-items nil t))
-    (drover-remote-items-read session)))
+    (drover-remote-items-read-key key)))
+
+(defun drover-items--want-there (key)
+  "Have the list of KEY read from its host unless it stands read, as it is drawn.
+KEY is the key of a session of another host.  The side list is drawn
+for many reasons, and must show the list whatever its host could tell
+when the session was first shown: not connected then, not known yet to
+keep lists, or the side list made by an older drover, which read
+nothing (see `drover-remote-items-want').  Its line is not drawn again
+for the reading that starts: it tells it already."
+  (when (and (featurep 'drover-remote) (require 'drover-remote-items nil t))
+    (let ((drover-items--drawing t))
+      (drover-remote-items-want key))))
 
 (defun drover-items--show-session (session)
   "Have the side list, the current buffer, show the list of SESSION.
@@ -1598,7 +1646,9 @@ host meanwhile: what that host told last shows until it answers."
     (erase-buffer)
     (setq magit-root-section nil))
   (when (drover-session-host session)
-    (drover-items--read-there session))
+    ;; Drawn next: the reading that starts draws nothing by itself.
+    (let ((drover-items--drawing t))
+      (drover-items--read-there drover-items--view-key)))
   (drover-items--draw))
 
 (defun drover-items--follow ()
@@ -1703,11 +1753,12 @@ key of a conversation of this host.  Return the list."
 The list of a session of another host is its host's to change: it is
 asked to, and what it keeps shows once it answered (see
 `drover-remote-items-set-goes')."
-  (if (drover-items--there-p drover-items--view-key)
-      (drover-remote-items-set-goes (or (drover-items--view-record)
-                                        (user-error "The session of this list is gone"))
-                                    (plist-get item :id) goes)
-    (drover-items-set-goes drover-items--view-key (plist-get item :id) goes)))
+  (let ((key (drover-items--shown-key)))
+    (if (drover-items--there-p key)
+        (drover-remote-items-set-goes (or (drover-items--view-record)
+                                          (user-error "The session of this list is gone"))
+                                      (plist-get item :id) goes)
+      (drover-items-set-goes key (plist-get item :id) goes))))
 
 (defun drover-items--turn (step)
   "Have the item at point go STEP places further among the destinations."
@@ -2062,7 +2113,7 @@ keeps it: the places are asked here, headings alone, and go there by
 their Org IDs; that host tells its session, and what it did, or why it
 refused, is told once it answers (see `drover-items--apply-there')."
   (interactive nil drover-items-mode)
-  (let* ((key (or drover-items--view-key (user-error "No list of items here")))
+  (let* ((key (or (drover-items--shown-key) (user-error "No list of items here")))
          (session (or (drover-items--view-record) (user-error "The session of this list is gone")))
          (title (drover-bound-line (format "%s" (drover-session-display-title session)) 80))
          (list (or (drover-items--list key)
@@ -2107,6 +2158,24 @@ drawn again: the backends listed them before the lists were read (see
   (when (and (eq (buffer-local-value 'major-mode buffer) 'drover-items-mode)
              (not (equal (buffer-name buffer) drover-items-buffer-name)))
     (kill-buffer buffer)))
+
+(defun drover-items--redraw-loaded ()
+  "Draw the side list an older drover made again, once this one loaded.
+Its buffer lives through an update of drover: what it shows is what that
+drover could show, as nothing of the list of another host's session,
+and nothing else draws it again while its session does not change.
+Hidden, it is drawn as a window shows it."
+  (drover-with-reporting "items side list"
+    (when-let* ((buffer (drover-items--buffer)))
+      (with-current-buffer buffer
+        (when (derived-mode-p 'drover-items-mode)
+          (if (drover-items--shown-p)
+              (drover-items--draw)
+            (setq drover-items--stale t)))))))
+
+;; Once Emacs is idle: the files of an update load one after another.
+(when (get-buffer drover-items-buffer-name)
+  (run-with-idle-timer 1 nil #'drover-items--redraw-loaded))
 
 (defun drover-items-unload-function ()
   "Stop telling lists of reviews, and following the user.

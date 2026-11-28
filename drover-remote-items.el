@@ -41,9 +41,19 @@
 ;;
 ;; The viewer keeps what each host told, in memory: the lists it read,
 ;; by the key here of their session, and the reviews waiting, which
-;; rows show.  A list is read as the side list first shows its session,
-;; and again as its host tells it changed; a change asked shows at once,
-;; and what the host kept once it answers.  Nothing is waited for.
+;; rows show.  A list is read as the side list shows its session, and
+;; again as its host tells it changed; a change asked shows at once, and
+;; what the host kept once it answers.  Nothing is waited for.
+;;
+;; What a view shows must not depend on when it was drawn.  A list
+;; wanted while its host cannot tell it, not connected or not known yet
+;; to keep lists, is remembered, and read once its host can: as it
+;; grants access, on each connection kept.  A list is named by its
+;; session's key alone, so that it is read before its session is listed
+;; here, as a host coming back grants access before its sessions
+;; arrive.  A read that failed is tried again for a list a view shows,
+;; following a host that did not answer too, and a change or a read
+;; never answered stops counting after a while.
 ;;
 ;; Neither end loads `drover-items' before it has a list to tell or to
 ;; show: a host of no list answers that it has none, and the rows of a
@@ -70,6 +80,7 @@
 (declare-function drover-items--refresh "drover-items" (list))
 (declare-function drover-items--told-changed "drover-items" (list))
 (declare-function drover-items--changed "drover-items" (key))
+(declare-function drover-items-shows-p "drover-items" (key))
 (declare-function drover-items--put "drover-items" (key number property value))
 (declare-function drover-items--session-keys "drover-items" (key))
 (declare-function drover-items--serving-table "drover-items" ())
@@ -129,6 +140,12 @@ bounded there, as for its own agents.")
   "Seconds at most a host waits for the archived sessions it fetches.
 Before telling a list asked with :wait, whose items tell the sessions
 serving their headings, those archived since too.")
+
+(defvar drover-remote-items-retry-delays '(5 15 60)
+  "Seconds before each new try of a request for lists that failed.
+The read of a list a view shows, and following a host: its Nth failure
+in a row waits the Nth delay; past the last, nothing is tried until
+its host grants access again, its list changes, or the user asks.")
 
 (defconst drover-remote-items-timeout 60
   "Seconds a host may take to keep the items given, or to apply choices.
@@ -717,9 +734,16 @@ STATE is the remote layer's, CONNECTION the one MESSAGE came by."
 Each a plist: :list, the list as `drover-remote-items--decode' reads
 it, nil for a session without one; :read, when it was told, a float
 time, nil until then; :asked, when it was asked, while not answered;
-:failure, why its host did not tell it, a line; :pending, how many
-changes asked of its host are not answered: the answer to the last
-tells the list as its host keeps it then.")
+:failure, why its host did not tell it, a line; :tries, how many reads
+in a row failed; :pending, how many changes asked of its host are not
+answered, and :since, when the last was asked: the answer to the last
+tells the list as its host keeps it then.  An entry without :read is of
+a list a view wants: it is read once its host can tell it.")
+
+(defvar drover-remote-items--follows (make-hash-table :test #'equal)
+  "How following the lists of each host stands, by its name.
+Each a plist: :tries, how many requests to follow it failed in a row,
+and :timer, the timer of the next try.")
 
 (defvar drover-remote-items--reviews (make-hash-table :test #'equal)
   "The sessions of each host whose lists wait for a review, by the host's name.
@@ -745,9 +769,11 @@ The lists read longest ago go past `drover-remote-items-lists-limit'."
     (when (> (hash-table-count drover-remote-items--lists) drover-remote-items-lists-limit)
       (let ((oldest nil))
         (maphash (lambda (other entry)
-                   (unless (or (equal other key) (> (or (plist-get entry :pending) 0) 0))
-                     (when (or (null oldest) (< (or (plist-get entry :read) 0) (cdr oldest)))
-                       (setq oldest (cons other (or (plist-get entry :read) 0))))))
+                   (unless (or (equal other key) (> (drover-remote-items--pending entry) 0))
+                     ;; One wanted and never read is as old as its last asking.
+                     (let ((time (or (plist-get entry :read) (plist-get entry :asked) 0)))
+                       (when (or (null oldest) (< time (cdr oldest)))
+                         (setq oldest (cons other time))))))
                  drover-remote-items--lists)
         (when oldest
           (remhash (car oldest) drover-remote-items--lists))))
@@ -757,6 +783,41 @@ The lists read longest ago go past `drover-remote-items-lists-limit'."
   "Return the list its host told of the session KEY, a key here, or nil.
 Nil until it was read, and for a session without a list."
   (plist-get (drover-remote-items--entry key) :list))
+
+(defun drover-remote-items--key-peer (key)
+  "Return the peer owning the session KEY, a key here, or nil."
+  (seq-find (lambda (peer) (eq (drover-remote--peer-backend peer) (car key)))
+            (drover-remote--peers)))
+
+(defun drover-remote-items--key-label (key)
+  "Return how views name the host of the session KEY, a key here.
+Its peer's label; for a host that is no peer, its name, as its backend
+is named after it."
+  (if-let* ((peer (drover-remote-items--key-peer key)))
+      (drover-remote--label peer)
+    (drover-host-label (string-remove-prefix "remote:" (symbol-name (car key))))))
+
+(defun drover-remote-items--wire (key)
+  "Return the owner's key of the session KEY, a key here, as it travels."
+  (vector (symbol-name (cadr key)) (cddr key)))
+
+(defun drover-remote-items--asked-p (entry)
+  "Return non-nil while the read ENTRY tells was asked may still be answered.
+A read is answered, or fails, within its request's time; one whose
+answer never came, its request lost with the layer that made it, stops
+counting past that."
+  (when-let* ((asked (plist-get entry :asked)))
+    (< (- (float-time) asked) (+ drover-remote-request-timeout drover-remote-items-wait 10))))
+
+(defun drover-remote-items--pending (entry)
+  "Return how many changes ENTRY tells were asked of its host and not answered.
+Those asked longer ago than a request may take count no more: their
+answers were lost, and the list would never be read again."
+  (let ((pending (or (plist-get entry :pending) 0))
+        (since (plist-get entry :since)))
+    (if (and (> pending 0) since (< (- (float-time) since) drover-remote-items-timeout))
+        pending
+      0)))
 
 (defun drover-remote-items-review-since (session)
   "Return since when the list of SESSION, of another host, waits for a review.
@@ -781,36 +842,48 @@ once loaded (see `drover-items-review-since')."
   (unless (bound-and-true-p drover-list-review-function)
     (setq drover-list-review-function #'drover-remote-items--row-review)))
 
-(defun drover-remote-items-refusal (session &optional action)
-  "Return why the list of SESSION, of another host, cannot be read, a line, or nil.
-With ACTION, why it cannot be changed so: \"change\", \"give\" or
-\"apply\", which sends SESSION a prompt.  Its host is not a peer, runs a
-drover that keeps no list for others, named so, is not connected, or
-grants no such access."
-  (let* ((name (drover-session-host session))
-         (peer (drover-remote--peer name))
-         (label (if peer (drover-remote--label peer) (drover-host-label name))))
+(defun drover-remote-items--refusal (key &optional action)
+  "Return why the list of the session KEY, a key here, cannot be read, or nil.
+A line.  With ACTION, why it cannot be changed so.  See
+`drover-remote-items-refusal'."
+  (let ((peer (drover-remote-items--key-peer key))
+        (label (drover-remote-items--key-label key)))
     (cond
      ((not peer) (format "%s is not a peer of this host" label))
      ((not (drover-remote--capable-p peer "items"))
       (format "%s runs an older drover, which keeps no list of items for other hosts: update it there" label))
      ((not (eq (drover-remote--peer-state peer) 'open)) (format "%s is not connected" label))
      ((and action (not (drover-remote--allows-p (or (drover-remote--peer-granted peer) 'read) "send")))
-      (format "%s grants this host %s access" label (or (drover-remote--peer-granted peer) "read")))
-     ((equal action "apply") (drover-remote--refusal peer session "send")))))
+      (format "%s grants this host %s access" label (or (drover-remote--peer-granted peer) "read"))))))
+
+(defun drover-remote-items-refusal (session &optional action)
+  "Return why the list of SESSION, of another host, cannot be read, a line, or nil.
+With ACTION, why it cannot be changed so: \"change\", \"give\" or
+\"apply\", which sends SESSION a prompt.  Its host is not a peer, runs a
+drover that keeps no list for others, named so, is not connected, or
+grants no such access."
+  (or (drover-remote-items--refusal (drover-session-key session) action)
+      (and (equal action "apply")
+           (drover-remote--refusal (drover-remote--peer (drover-session-host session)) session "send"))))
+
+(defun drover-remote-items-key-state (key)
+  "Return why the list of the session KEY, a key here, does not show, or nil.
+A line: its host cannot tell it, and why, did not tell it, or is asked
+for it.  Nil once its host told it, a list or that it has none; it then
+shows as last told, whatever became of its host since."
+  (let ((entry (drover-remote-items--entry key))
+        (label (drover-remote-items--key-label key)))
+    (cond
+     ((plist-get entry :read) nil)
+     ((drover-remote-items--refusal key))
+     ((and (plist-get entry :failure) (not (drover-remote-items--asked-p entry)))
+      (format "%s did not tell its list: %s" label (plist-get entry :failure)))
+     (t (format "Reading its list on %s…" label)))))
 
 (defun drover-remote-items-state (session)
   "Return why the list of SESSION, of another host, does not show, or nil.
-A line: its host is asked for it, or cannot tell it, and why.  Nil once
-its host told it, a list or that it has none; it then shows as last
-told, whatever became of its host since."
-  (let* ((entry (drover-remote-items--entry (drover-session-key session)))
-         (label (drover-host-label (drover-session-host session))))
-    (cond
-     ((plist-get entry :read) nil)
-     ((drover-remote-items-refusal session))
-     ((plist-get entry :failure) (format "%s did not tell its list: %s" label (plist-get entry :failure)))
-     (t (format "Reading its list on %s…" label)))))
+See `drover-remote-items-key-state'."
+  (drover-remote-items-key-state (drover-session-key session)))
 
 (defun drover-remote-items--decode-sessions (name value)
   "Return VALUE, the sessions the host NAME told serve a heading, as plists.
@@ -927,35 +1000,50 @@ when DATA is no list, which keeps nothing."
   (let ((list (and (consp data) (drover-remote-items--decode name data offset))))
     (if (and (consp data) (or (null list) (not (equal (plist-get list :key) key))))
         'invalid
-      (drover-remote-items--note key :list list :read (float-time) :asked nil :failure nil)
+      (drover-remote-items--note key :list list :read (float-time) :asked nil :failure nil :tries nil)
       (drover-remote-items--review name (cdr key) (plist-get list :asked))
       (drover-items--changed key)
       list)))
 
-(defun drover-remote-items-read (session &optional callback wait)
-  "Ask the host of SESSION, another host's, for its list of items.
+(defun drover-remote-items-read-key (key &optional callback wait)
+  "Ask its host for the list of items of the session KEY, a key here.
 Nothing is waited for.  Once it answered, the list is kept, lists and
-the side list showing SESSION are drawn again, and CALLBACK, if any,
-gets (:list LIST), LIST nil for a session without one, or (:failure
-WHY).  With WAIT, the host answers once the archived sessions serving
-the headings of its items arrived there, ten seconds at most; without,
-a list telling it may know more of them is asked again so, once."
+the side list showing the session are drawn again, and CALLBACK, if
+any, gets (:list LIST), LIST nil for a session without one, or
+\(:failure WHY).  With WAIT, the host answers once the archived sessions
+serving the headings of its items arrived there, ten seconds at most;
+without, a list telling it may know more of them is asked again so,
+once.
+
+The session need not be listed here: a host coming back grants access
+before its sessions arrive.  A host that cannot tell the list now, not
+connected or not known to keep lists, is not asked: the list is
+remembered as wanted, and read once its host can tell it (see
+`drover-remote-items-follow').  A read that fails is tried again for a
+list a view shows (see `drover-remote-items--retry')."
   (drover-remote-items--load)
-  (let* ((key (drover-session-key session))
-         (name (drover-session-host session))
-         (why (drover-remote-items-refusal session)))
+  (let ((why (drover-remote-items--refusal key))
+        (entry (drover-remote-items--entry key)))
     (if why
-        (when callback
-          (funcall callback (list :failure why)))
-      (let ((peer (drover-remote--peer name)))
-        (drover-remote-items--note key :asked (float-time))
+        (progn
+          (unless entry
+            (drover-remote-items--note key :read nil))
+          (when callback
+            (funcall callback (list :failure why))))
+      (let* ((peer (drover-remote-items--key-peer key))
+             (name (drover-remote--peer-name peer))
+             (asked (float-time)))
+        (drover-remote-items--note key :asked asked)
+        ;; Its line tells it is read, unless the view asking is being drawn.
+        (unless (or (plist-get entry :read) (bound-and-true-p drover-items--drawing))
+          (drover-items--changed key))
         (drover-remote--request
-         peer (append (list :op "items" :key (drover-remote--wire-key session))
+         peer (append (list :op "items" :key (drover-remote-items--wire key))
                       (and wait (list :wait t)))
          (lambda (reply error)
            (drover-with-reporting "remote items"
              (let* ((entry (drover-remote-items--entry key))
-                    (busy (> (or (plist-get entry :pending) 0) 0))
+                    (busy (> (drover-remote-items--pending entry) 0))
                     (list (cond (error nil)
                                 ;; A change asked meanwhile shows; its answer tells the list.
                                 (busy (plist-get entry :list))
@@ -963,17 +1051,60 @@ a list telling it may know more of them is asked again so, once."
                                                                  (drover-remote-items--offset peer)))))
                     (failure (cond (error error)
                                    ((eq list 'invalid) "it told a list of no known shape"))))
-               (cond
-                (failure
-                 (drover-remote-items--note key :asked nil :failure failure)
-                 (drover-items--changed key))
-                (busy (drover-remote-items--note key :asked nil)))
+               ;; A read asked since is still awaited.
+               (when (equal (plist-get (drover-remote-items--entry key) :asked) asked)
+                 (drover-remote-items--note key :asked nil))
+               (when failure
+                 (drover-remote-items--note key :failure failure)
+                 (drover-items--changed key)
+                 (drover-remote-items--retry key))
                (when (and (not failure) (not wait) (plist-get list :more))
-                 (when-let* ((session (drover-index-session key)))
-                   (drover-remote-items-read session nil t)))
+                 (drover-remote-items-read-key key nil t))
                (when callback
                  (funcall callback (if failure (list :failure failure) (list :list list)))))))
          (+ (float-time) drover-remote-request-timeout (if wait drover-remote-items-wait 0)))))))
+
+(defun drover-remote-items-read (session &optional callback wait)
+  "Ask the host of SESSION, another host's, for its list of items.
+CALLBACK and WAIT are as for `drover-remote-items-read-key', which see."
+  (drover-remote-items-read-key (drover-session-key session) callback wait))
+
+(defun drover-remote-items-want (key)
+  "Have the list of the session KEY, a key here, read unless it stands read.
+For a view drawing it: whenever the view is drawn, the list is read
+when it never was, is not being read, and no read of it failed.  A host
+that cannot tell it now is asked once it can."
+  (let ((entry (drover-remote-items--entry key)))
+    (unless (or (plist-get entry :read)
+                (drover-remote-items--asked-p entry)
+                (plist-get entry :failure))
+      (drover-remote-items-read-key key))))
+
+(defun drover-remote-items--retry (key)
+  "Read the list of the session KEY again later, its read having failed.
+Only a list never read that a view shows, whose line tells the failure:
+after each of `drover-remote-items-retry-delays', unless it was read or
+asked for meanwhile.  Its host granting access again, its list changing
+there and the user asking read it too."
+  (let* ((entry (drover-remote-items--entry key))
+         (tries (or (plist-get entry :tries) 0))
+         (delay (nth tries drover-remote-items-retry-delays)))
+    (when (and delay
+               (not (plist-get entry :read))
+               (fboundp 'drover-items-shows-p)
+               (drover-items-shows-p key))
+      (drover-remote-items--note key :tries (1+ tries))
+      (run-at-time delay nil
+                   (lambda ()
+                     (drover-with-reporting "remote items"
+                       ;; Unloaded meanwhile, it keeps no list.
+                       (let ((entry (and (featurep 'drover-remote-items)
+                                         (drover-remote-items--entry key))))
+                         (when (and entry
+                                    (plist-get entry :failure)
+                                    (not (plist-get entry :read))
+                                    (not (drover-remote-items--asked-p entry)))
+                           (drover-remote-items-read-key key)))))))))
 
 (defun drover-remote-items--answered (key name reply offset)
   "Take REPLY, the answer of the host NAME to a change of the list of KEY.
@@ -981,15 +1112,14 @@ Its list is kept once no other change asked is awaited.  OFFSET is how
 far NAME's clock is ahead.  Return the list kept; nil while another
 change is awaited, and for an answer without a list, as one given again
 after its stream ended."
-  (when (zerop (or (plist-get (drover-remote-items--entry key) :pending) 0))
+  (when (zerop (drover-remote-items--pending (drover-remote-items--entry key)))
     (let ((list (and (consp (plist-get reply :list))
                      (drover-remote-items--install key name (plist-get reply :list) offset))))
       (and (not (eq list 'invalid)) list))))
 
 (defun drover-remote-items--read-again (key)
-  "Ask its host again for the list of the session KEY, when it is listed still."
-  (when-let* ((session (drover-index-session key)))
-    (drover-remote-items-read session)))
+  "Ask its host again for the list of the session KEY, a key here."
+  (drover-remote-items-read-key key))
 
 (defun drover-remote-items--refused (reply)
   "Return why the host answering REPLY refused, lines, or nil when it did not.
@@ -1016,13 +1146,13 @@ is warned of, and the list read from there again."
          (title (drover-bound-line (format "%s" (drover-session-display-title session)) 60)))
     (when-let* ((item (drover-items--find (plist-get entry :list) number)))
       (plist-put item :goes goes))
-    (drover-remote-items--note key :pending (1+ (or (plist-get entry :pending) 0)))
+    (drover-remote-items--note key :pending (1+ (drover-remote-items--pending entry)) :since (float-time))
     (drover-items--changed key)
     (drover-remote--request
      peer (list :op "items-goes" :key (drover-remote--wire-key session) :n number :goes (symbol-name goes))
      (lambda (reply error)
        (drover-with-reporting "remote items"
-         (let ((pending (max 0 (1- (or (plist-get (drover-remote-items--entry key) :pending) 1)))))
+         (let ((pending (max 0 (1- (drover-remote-items--pending (drover-remote-items--entry key))))))
            (drover-remote-items--note key :pending pending)
            (when error
              (drover-warn "Item %d of %s goes where it went: %s" number title error))
@@ -1134,7 +1264,8 @@ refuses each item, strings, when that host refused the items."
          (+ (float-time) drover-remote-items-timeout))))))
 
 (defun drover-remote-items--peer-keys (name)
-  "Return the keys here of the lists read of the sessions of the host NAME."
+  "Return the keys here of the lists of the sessions of the host NAME.
+Those read, and those a view wanted while NAME could not tell them."
   (let ((backend (drover-remote--backend-name name))
         (keys nil))
     (maphash (lambda (key _entry)
@@ -1173,22 +1304,62 @@ began or ended are drawn again."
 ;;;###autoload
 (defun drover-remote-items-follow (peer)
   "Follow PEER's lists of items: the reviews waiting now, and each change.
-The lists read of its sessions are read again: they may have changed
-while it was not connected."
-  (let ((name (drover-remote--peer-name peer)))
+For the remote layer, as PEER grants this host access on the connection
+kept with it: as it connects, as it comes back, as its drover starts
+anew, updated perhaps to one keeping lists.  The lists of its sessions
+held here are read at once, those a view wanted while PEER could not
+tell them among them, and those read before, which may have changed
+meanwhile; none waits for its session to be listed here, PEER granting
+access before its sessions arrive.  A request to follow that fails is
+made again, after each of `drover-remote-items-retry-delays', while the
+connection stays."
+  (drover-remote-items--follow peer nil))
+
+(defun drover-remote-items--follow (peer again)
+  "Follow PEER's lists of items; AGAIN non-nil for a request made again.
+See `drover-remote-items-follow'."
+  (let* ((name (drover-remote--peer-name peer))
+         (connection (drover-remote--peer-connection peer))
+         (follow (gethash name drover-remote-items--follows)))
+    (when (timerp (plist-get follow :timer))
+      (cancel-timer (plist-get follow :timer)))
+    (puthash name (and again (list :tries (plist-get follow :tries))) drover-remote-items--follows)
+    (dolist (key (drover-remote-items--peer-keys name))
+      ;; While a change asked here is awaited, its answer tells the list.
+      (when (zerop (drover-remote-items--pending (drover-remote-items--entry key)))
+        (drover-remote-items-read-key key)))
     (drover-remote--request
      peer (list :op "items" :follow t)
      (lambda (reply error)
        (drover-with-reporting "remote items"
-         (unless error
+         (if error
+             (drover-remote-items--follow-again name connection)
+           (remhash name drover-remote-items--follows)
            (drover-remote-items--store-reviews name (plist-get reply :reviews)
-                                               (drover-remote-items--offset peer))
-           (dolist (key (drover-remote-items--peer-keys name))
-             (if-let* ((session (drover-index-session key)))
-                 (drover-remote-items-read session)
-               (unless (> (or (plist-get (drover-remote-items--entry key) :pending) 0) 0)
-                 (remhash key drover-remote-items--lists)))))))
-     (+ (float-time) drover-remote-request-timeout))))
+                                               (drover-remote-items--offset peer)))))
+     (+ (float-time) drover-remote-request-timeout)
+     ;; A stream that ended brings another grant, which follows anew.
+     t)))
+
+(defun drover-remote-items--follow-again (name connection)
+  "Ask the peer NAME to be followed again later, a request to having failed.
+After the next of `drover-remote-items-retry-delays', while CONNECTION,
+the one the request went by, is still the one kept with it: a peer that
+did not answer is told of no list changing, and tells no review."
+  (let* ((tries (or (plist-get (gethash name drover-remote-items--follows) :tries) 0))
+         (delay (nth tries drover-remote-items-retry-delays)))
+    (when delay
+      (puthash name
+               (list :tries (1+ tries)
+                     :timer (run-at-time
+                             delay nil
+                             (lambda ()
+                               (drover-with-reporting "remote items"
+                                 (when-let* ((peer (drover-remote--peer name))
+                                             ((eq connection (drover-remote--peer-connection peer)))
+                                             ((spyglass-connection-live-p connection)))
+                                   (drover-remote-items--follow peer t))))))
+               drover-remote-items--follows))))
 
 ;;;###autoload
 (defun drover-remote-items-on-message (peer message)
@@ -1208,7 +1379,7 @@ the review; a list read here that changed since is read again."
                  (entry (drover-remote-items--entry key)))
             ;; While a change asked here is awaited, its answer tells the list.
             (when (and entry
-                       (zerop (or (plist-get entry :pending) 0))
+                       (zerop (drover-remote-items--pending entry))
                        (not (and stamp (equal stamp (plist-get (plist-get entry :list) :stamp)))))
               (drover-remote-items--read-again key))))))))
 
@@ -1219,6 +1390,11 @@ The lists stay with the hosts keeping them."
   (remove-hook 'drover-changed-hook #'drover-remote-items--sessions-changed)
   (when (timerp drover-remote-items--timer)
     (cancel-timer drover-remote-items--timer))
+  (maphash (lambda (_name follow)
+             (when (timerp (plist-get follow :timer))
+               (cancel-timer (plist-get follow :timer))))
+           drover-remote-items--follows)
+  (clrhash drover-remote-items--follows)
   (setq drover-remote-items--timer nil
         drover-remote-items--changed nil)
   (when (eq (bound-and-true-p drover-list-review-function) #'drover-remote-items--row-review)

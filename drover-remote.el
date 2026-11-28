@@ -552,7 +552,8 @@ told nothing of it.")
   (peers (make-hash-table :test #'equal) :documentation "Peers by name.")
   (order nil :documentation "Names of the peers, in the order configured.")
   (hellos (make-hash-table :test #'eq :weakness 'key)
-          :documentation "The greeting of each connection's peer, a plist, by connection.")
+          :documentation "The greeting of each connection's peer, a plist, by connection.
+With :granted once the peer granted access on it.")
   (subs (make-hash-table :test #'eq :weakness 'key)
         :documentation "Peers subscribed, by connection.")
   (streams (make-hash-table :test #'eq :weakness 'key)
@@ -1524,7 +1525,6 @@ it dialed it, standing by."
 (defun drover-remote--use (state peer connection)
   "Have PEER's sessions come through CONNECTION, subscribing there.
 STATE is the remote layer's."
-  (ignore state)
   (drover-remote--reset-queue peer)
   (setf (drover-remote--peer-connection peer) connection
         (drover-remote--peer-heard peer) (float-time))
@@ -1547,7 +1547,28 @@ STATE is the remote layer's."
                                           :rev (drover-remote--peer-rev peer)))
     (drover-remote--resume peer)
     (drover-remote--reopen-mirrors peer)
-    (drover-remote--oc-resume peer)))
+    (drover-remote--oc-resume peer)
+    ;; A connection that granted access while another was kept grants it no more.
+    (when (plist-get (gethash connection (drover-remote--state-hellos state)) :granted)
+      (drover-remote--follow peer))))
+
+(defun drover-remote--follow (peer)
+  "Follow what PEER tells as it changes, on the connection kept with it.
+Its goals, while this host shows goals, and its lists of items: the
+reviews waiting, which rows show, and the lists views show.  As PEER
+grants this host access on that connection, and as a connection it
+granted access on before comes to be the one kept: PEER tells changes
+on the connection it was asked on, and what was asked on another is
+lost with it."
+  (unless (drover-remote--viewer-p peer)
+    (when (and (bound-and-true-p drover-goal-mode)
+               (drover-remote--capable-p peer "goals"))
+      (require 'drover-remote-goal)
+      (drover-remote-goal-follow peer))
+    (when (and (drover-remote--capable-p peer "items")
+               (not (eq (drover-remote--peer-granted peer) 'none)))
+      (require 'drover-remote-items)
+      (drover-remote-items-follow peer))))
 
 (defun drover-remote--resume (peer)
   "Ask PEER again, connected anew, what a stream ending lost.
@@ -6700,19 +6721,12 @@ when of that peer, opened here once started.  For
       (when (and (eq connection (drover-remote--peer-connection peer))
                  (not (drover-remote--new-refusal peer)))
         (drover-remote--catalog-ask peer nil nil #'ignore))
-      ;; Its goals, followed while this host shows goals.
-      (when (and (eq connection (drover-remote--peer-connection peer))
-                 (bound-and-true-p drover-goal-mode)
-                 (not (drover-remote--viewer-p peer))
-                 (drover-remote--capable-p peer "goals"))
-        (require 'drover-remote-goal)
-        (drover-remote-goal-follow peer))
-      ;; Its lists of items: the reviews waiting, which rows show.
-      (when (and (eq connection (drover-remote--peer-connection peer))
-                 (not (drover-remote--viewer-p peer))
-                 (drover-remote--capable-p peer "items"))
-        (require 'drover-remote-items)
-        (drover-remote-items-follow peer))))
+      ;; Granted on this connection: one kept later follows without another grant.
+      (when-let* ((hellos (drover-remote--state-hellos state))
+                  (hello (gethash connection hellos)))
+        (puthash connection (plist-put hello :granted t) hellos))
+      (when (eq connection (drover-remote--peer-connection peer))
+        (drover-remote--follow peer))))
    ((equal type "bye") (drover-remote--on-bye peer connection message))
    ((equal type "cvc") (drover-remote--cv-stop connection (plist-get message :id) nil))
    ((member type '("cvd" "cve"))

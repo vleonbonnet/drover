@@ -722,6 +722,30 @@ noted, and their cancellations."
       ("feature"
        ;; Whether the feature NAME is loaded here.
        (funcall reply (list :loaded (if (featurep (intern (plist-get args :name))) t :false))))
+      ("bounce"
+       ;; Its remote layer turned off, then on again AWAY seconds later,
+       ;; as its drover updated does; meanwhile the agent of session ID
+       ;; gives its list ITEMS, as for "items-set".
+       (funcall reply (list :ok t))
+       (let ((away (or (plist-get args :away) 0.5))
+             (id (plist-get args :id))
+             (items (plist-get args :items)))
+         (run-at-time 0.05 nil
+                      (lambda ()
+                        (drover-remote-mode -1)
+                        (when items
+                          (require 'drover-items)
+                          (drover-items-set
+                           (drover-index-session (cons 'fake id))
+                           (mapcar (lambda (item) (list :title (aref item 0) :status (intern (aref item 1))))
+                                   items)
+                           nil))
+                        (run-at-time away nil (lambda () (drover-remote-mode 1)))))))
+      ("caps"
+       ;; The capabilities it tells from now on, as an older drover updated:
+       ;; its peers learn them as it greets again, restarted.
+       (setq drover-remote-capabilities (append (plist-get args :caps) nil))
+       (funcall reply (list :ok t)))
       ("task-session"
        ;; Session ID serves the task of the heading HEADING.
        (require 'drover-task)

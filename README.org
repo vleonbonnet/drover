@@ -875,6 +875,8 @@ The host that runs a session keeps its list.  With =drover-remote-mode= (see [[*
 
 A list that changes on the owner shows on the other hosts without =g=: the owner tells the hosts that follow it, and each reads again the lists it showed.  The icon of a review shows on the session's row on every host.
 
+The side list needs no =g= when the link changes either.  While the owner cannot tell the list, a line says why: =Core is not connected=, or that Core runs an older drover.  The list shows by itself once the owner connects, comes back after its drover restarted, or tells that it keeps lists.  A read that failed is tried again after 5, 15 and 60 seconds (=drover-remote-items-retry-delays=) while the side list shows that session.
+
 A place goes to the owner as the Org ID of a heading, with its name.  The owner's agent writes the heading under that ID, so the owner must find a heading of that ID in its own Org files: both hosts must read the same Org file, as a file both sync.  For such a session, =C-c C-c= offers headings only: the top of a file has no ID.  The owner refuses a place that it does not find, a place in a file of its =drover-task-refused-files=, and a place that its Anvil does not write.  The refusal names the item and the reason, and nothing is sent.
 
 Each item shows the status that the owner computed, the title of its heading as the owner read it, and the sessions that the owner found serving it.  An owner that runs an older drover keeps no list for other hosts: the side list names that host and says to update drover there.  A host that the owner grants =read= access reads the lists and changes none.
