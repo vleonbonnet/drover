@@ -838,6 +838,14 @@ signal reading past its end."
         (aset whole index (aref record index)))
       whole)))
 
+(defun drover-model-short-name (name)
+  "Return model NAME without the family prefix every model of it shares.
+It is \"Opus 5.5\" for \"Claude Opus 5.5\", as opencode.el shows models
+in its mode line, so that session lists name a model alike whatever
+front end shows the session: drover takes every record's model in so
+\(see `drover--bound-record'), and pickers name models so."
+  (and name (replace-regexp-in-string "\\`Claude " "" name)))
+
 (defun drover--bound-record (record)
   "Return RECORD, or a copy of it whose texts are bounded, as drover takes it in.
 Its title and the other fields shown on a line are cut to their first
@@ -848,7 +856,8 @@ running to `drover-background-limit' lines, its brief to a line, its recap to
 `drover-brief-recap-lines' lines and what it tells of the whole session
 to as many lines and `drover-brief-session-limit' characters.  RECORD
 itself when within those, and of all the slots of a `drover-session'
-now (see `drover--whole-record'), unless `drover-brief-function' gives
+now (see `drover--whole-record'), its model named short (see
+`drover-model-short-name'), unless `drover-brief-function' gives
 it a brief (see `drover--briefed'), `drover-changes-function' what it
 changed (see `drover--with-changes') or the user chose otherwise of its
 notifications (see `drover--with-notify') or of its work left running
@@ -874,6 +883,11 @@ notifications (see `drover--with-notify') or of its work left running
         (line drover-session-host)
         (line drover-session-default-branch)
         (line drover-session-brief))
+      ;; Named alike, whatever its backend.
+      (let ((model (drover-session-model (or copy whole))))
+        (when (and (stringp model) (string-prefix-p "Claude " model))
+          (unless copy (setq copy (copy-sequence whole)))
+          (setf (drover-session-model copy) (drover-model-short-name model))))
       (let ((detail (drover-session-detail whole)))
         (when (and (stringp detail) (not (eq (drover-bound-text detail) detail)))
           (unless copy (setq copy (copy-sequence whole)))

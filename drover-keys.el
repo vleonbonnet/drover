@@ -2200,7 +2200,6 @@ inserted as transient inserts columns."
 (declare-function drover-prompt-effective-options "drover-prompt" (&optional buffer))
 (declare-function drover-model-name "drover-model" (model))
 (declare-function drover-model-id "drover-model" (model))
-(declare-function drover-model-short-name "drover-model" (name))
 (declare-function drover-model-default-variant "drover-model" (model))
 
 (defvar drover-dispatch-send-target-functions nil

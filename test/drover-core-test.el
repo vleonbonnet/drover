@@ -903,6 +903,15 @@ holds the identifiers its :session was asked for."
     (should-not (drover-recorded-title 'other "c1"))
     (should-not (drover-recorded-title 'fake "bad"))))
 
+(ert-deftest drover-test-model-short-name ()
+  "Every record's model is named alike as drover takes it in, whatever its backend."
+  (let ((record (drover-test-session "s" :model "Claude Opus 5.5")))
+    (should (equal (drover-session-model (drover--bound-record record)) "Opus 5.5"))
+    ;; The backend's own record stays as it made it.
+    (should (equal (drover-session-model record) "Claude Opus 5.5")))
+  (let ((record (drover-test-session "s" :model "GPT-5.5")))
+    (should (eq (drover--bound-record record) record))))
+
 (ert-deftest drover-test-history-days ()
   "A closed session idle past `drover-history-days' is an older one, whatever its harness.
 Its subagents go with it; a session working, waiting, with work left

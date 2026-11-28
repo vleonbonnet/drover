@@ -1348,7 +1348,8 @@ conversation; a turn is, from its prompt to its end."
 
 (ert-deftest drover-agent-shell-test-session-runs ()
   "A shell of an engine naming models bare tells no provider; without levels, no effort.
-A Claude model goes by its compact name, as in opencode.el's mode line."
+A Claude model goes by its compact name, as in opencode.el's mode line,
+once drover takes the record in, whatever its backend."
   (drover-agent-shell-test-with
     (let ((shell (drover-agent-shell-test-shell 'codex))
           (claude (drover-agent-shell-test-shell 'claude-code)))
@@ -1360,7 +1361,9 @@ A Claude model goes by its compact name, as in opencode.el's mode line."
         (should-not (drover-session-effort session)))
       (drover-agent-shell-test-initialize claude "abc")
       (drover-agent-shell-test-options claude '("model" "model" "claude opus" "claude opus"))
-      (should (equal (drover-session-model (drover-agent-shell-test-session claude)) "Opus")))))
+      (should (equal (drover-session-model (drover-agent-shell-test-session claude)) "Claude Opus"))
+      (should (equal (drover-session-model (drover--bound-record (drover-agent-shell-test-session claude)))
+                     "Opus")))))
 
 (ert-deftest drover-agent-shell-test-recorded-run ()
   "A shell of Claude Code tells the provider, context and cache its transcript tells.

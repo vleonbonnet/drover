@@ -1054,7 +1054,7 @@ again receives it whole, which is no activity of the conversation."
        :updated (cdr times)
        :created (car times)
        :agent (ignore-errors (agent-shell--current-mode-id state))
-       :model (drover-model-short-name (ignore-errors (agent-shell-get-model-name state)))
+       :model (ignore-errors (agent-shell-get-model-name state))
        :effort (car effort)
        :effort-default (cdr effort)
        :provider-name (or (drover-agent-shell--provider state) (plist-get run :provider-name))
