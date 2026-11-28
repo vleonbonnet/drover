@@ -97,7 +97,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 36))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 ;; Drover does not require claude-code-ide, so this file compiles
@@ -1969,7 +1969,8 @@ With several, the most recently used."
    :options #'drover-claude-code-ide--options
    :settable #'drover-claude-code-ide--settable
    :blocker #'drover-claude-code-ide--blocker
-   :submit #'drover-claude-code-ide--deliver)
+   :submit #'drover-claude-code-ide--deliver
+   :notice #'drover-claude-code-notice)
   ;; After live agent-shell shells, whose model identifiers their ACP
   ;; agent takes.
   (drover-register-model-source 'claude-code #'drover-claude-code-ide--models -5 t))

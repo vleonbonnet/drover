@@ -2735,7 +2735,10 @@ A refusal tells what the box or the cursor's line holds, bounded."
              (session (drover-claude-code-ide-test-session terminal))
              (ready nil) (outcome nil))
         (should (eq (drover-backend-property 'claude-code-ide :blocker) #'drover-claude-code-ide--blocker))
-        (should (eq (drover-backend-property 'claude-code-ide :submit) #'drover-claude-code-ide--deliver))
+        (should (eq (drover-notice-carried (drover-backend-property 'claude-code-ide :submit))
+                    #'drover-claude-code-ide--deliver))
+        ;; Its notices are left to Claude Code's hooks, when installed.
+        (should (eq (drover-backend-property 'claude-code-ide :notice) #'drover-claude-code-notice))
         (cl-letf (((symbol-function 'drover-claude-code-ide--input-box)
                    (lambda (_) (if ready '(:cursor 1 :line "● Done" :box t :text "" :lines 1)
                                  '(:cursor 1 :line "● Done")))))

@@ -95,7 +95,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 37))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 ;; Recent additions to opencode.el.
@@ -1752,6 +1752,53 @@ opened or not restored, ELSE gets a second argument, t.  The backend's
                     (settle else (opencode-error-describe error))))))
        (lambda (message) (settle else message t))))))
 
+(defvar drover-opencode--notices-posting (make-hash-table :test #'equal)
+  "The identifiers of the notices being posted to the service.")
+
+(defun drover-opencode--notice (session notices)
+  "Give the agent of SESSION each of NOTICES through the service.
+A notice is posted as a synthetic message that resumes nothing (POST
+/api/session/ID/synthetic, `resume' false, delivery `steer'): it starts
+no turn, changes neither the status nor the prompts pending, and reaches
+the agent in the running turn's next step, or with the next prompt
+steered in.  One posted is delivered; one the service refused is held
+no longer, and posted again with the next notice or prompt.  The
+identifiers of those being posted are returned.  The backend's :notice."
+  (let ((id (drover-session-id session))
+        (key (drover--conversation-key session))
+        (title (drover-bound-line (format "%s" (drover-session-display-title session)) 80)))
+    (dolist (notice notices)
+      (let ((notice-id (plist-get notice :id)))
+        (unless (gethash notice-id drover-opencode--notices-posting)
+          (puthash notice-id t drover-opencode--notices-posting)
+          (condition-case err
+              (opencode-request
+               'post (format "/api/session/%s/synthetic" id)
+               :directory (or (plist-get (opencode-state-get id) :directory) (drover-session-directory session))
+               :buffer nil
+               ;; No metadata: opencode.el reads a source or a job there as a job's end.
+               :body `((text . ,(plist-get notice :text))
+                       (description . "Notice from drover")
+                       (delivery . "steer")
+                       (resume . :false))
+               :then (lambda (_response)
+                       (drover-with-reporting "OpenCode notice"
+                         (remhash notice-id drover-opencode--notices-posting)
+                         (drover-notices-delivered key (list notice-id))))
+               :else (lambda (error)
+                       (drover-with-reporting "OpenCode notice"
+                         (remhash notice-id drover-opencode--notices-posting)
+                         (drover-notices-release key (list notice-id))
+                         (drover-warn "%s was not told a notice, which goes again with its next prompt: %s"
+                                      title (opencode-error-describe error)))))
+            (error (remhash notice-id drover-opencode--notices-posting)
+                   (drover-warn "%s was not told a notice, which goes again with its next prompt: %s"
+                                title (drover-error-message err)))))))
+    (seq-keep (lambda (notice)
+                (and (gethash (plist-get notice :id) drover-opencode--notices-posting)
+                     (plist-get notice :id)))
+              notices)))
+
 (defun drover-opencode--ready ()
   "Return non-nil once the registry lists the sessions the service runs.
 The backend's :ready."
@@ -2083,6 +2130,7 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :options #'drover-opencode--options
      :blocker #'drover-opencode--blocker
      :submit #'drover-opencode--submit
+     :notice #'drover-opencode--notice
      :goal-command #'drover-opencode--goal-command
      :goal-state #'drover-opencode--goal-state
      :ready #'drover-opencode--ready)))

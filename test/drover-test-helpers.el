@@ -284,6 +284,7 @@ PROPERTIES are more properties of `drover-register-backend', such as
          (drover--bulk-timer nil)
          (drover--bulk-due nil)
          (drover--notify-on (make-hash-table :test #'equal))
+         (drover--notices nil)
          (drover-test-sessions ,sessions)
          (drover-test-calls nil)
          (drover-test-backend-engines '(fake))
@@ -308,7 +309,7 @@ PROPERTIES are more properties of `drover-register-backend', such as
 (defmacro drover-test-with-state (&rest body)
   "Run BODY with `drover-state-directory' a fresh directory, deleted afterwards.
 What drover archived itself is read from there anew, and its warnings
-are given again."
+are given again; no notice is pending."
   (declare (indent 0) (debug t))
   `(let ((drover-state-directory (file-name-as-directory (make-temp-file "drover-state" t)))
          (drover--archive nil)
@@ -319,6 +320,7 @@ are given again."
          (drover--background-work-on nil)
          (drover--asked-choices (make-hash-table :test #'equal))
          (drover--auto-bury-off nil)
+         (drover--notices nil)
          (drover--choices-warned nil))
      (unwind-protect
          (progn ,@body)

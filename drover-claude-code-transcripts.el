@@ -91,7 +91,7 @@
 (require 'drover-command)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 37))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (declare-function drover-claude-code-ide-fork "drover-claude-code-ide" (session-id directory))
@@ -1889,6 +1889,8 @@ The first time, note it: replies before count as seen (see
    :delete #'drover-claude-code-transcripts--delete
    :fork #'drover-claude-code-transcripts--fork
    :fork-hidden #'drover-claude-code-transcripts--fork-hidden
+   ;; A conversation no front end shows runs in a terminal of its own.
+   :notice #'drover-claude-code-notice
    :supports #'drover-claude-code-transcripts--supports))
 
 (defun drover-claude-code-transcripts-install (front-end)

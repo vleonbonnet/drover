@@ -61,7 +61,7 @@
 (require 'drover-transcript)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 1))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (declare-function w32-read-registry "w32fns.c" (root key &optional name))
@@ -1239,6 +1239,158 @@ THEN gets ID, ELSE why it could not.  The engine's :import."
                                      (expand-file-name (concat id ".jsonl") bucket))
           (funcall then id))
       (error (funcall else (drover-error-message err)))))))
+
+;;;; Notices
+
+;; A notice (see `drover-notice') reaches a Claude Code conversation
+;; through two of the CLI's hooks, UserPromptSubmit and PostToolBatch,
+;; which add text to a prompt the user types and to a running turn,
+;; between two steps.  Drover writes the notices pending for a
+;; conversation to a file named after it; the hook program,
+;; etc/drover-notice-hook.mjs, takes the file away and returns its
+;; notices to the CLI.  A file gone tells they reached the agent.
+
+(defcustom drover-claude-code-notice-hooks nil
+  "Non-nil once Claude Code runs drover's notice hook on this host.
+The hook program, etc/drover-notice-hook.mjs of drover's repository, is
+installed in Claude Code's settings for the events UserPromptSubmit and
+PostToolBatch, with `drover-claude-code-notices-directory' as its
+argument (see `drover-claude-code-notice-hook-command').  Drover then
+leaves the notices of Claude Code's conversations to it (see
+`drover-notice'), those of claude-code-ide's terminals and those no
+front end shows: it writes them to a file of that directory, which the
+hook takes as the user sends a prompt in the terminal, or between two
+steps of a running turn.  A turn calling no tool gets a notice with the
+next prompt, and an idle session once the user prompts it.
+
+Nil, the default, as long as the hooks are not installed: a notice then
+waits for the next prompt drover itself sends the session, and goes
+with it."
+  :type 'boolean
+  :group 'drover)
+
+(defconst drover-claude-code--notice-id-regexp "\\`[A-Za-z0-9][A-Za-z0-9_-]\\{0,127\\}\\'"
+  "What the identifier of a conversation looks like, as a file is named after it.")
+
+(defun drover-claude-code-notices-directory ()
+  "Return the directory of the files of notices the hook program takes.
+In `drover-state-directory': the argument of the hook program."
+  (expand-file-name "claude-code-notices/" drover-state-directory))
+
+(defun drover-claude-code-notice-file (id)
+  "Return the file of the notices pending for the conversation ID."
+  (expand-file-name (concat id ".json") (drover-claude-code-notices-directory)))
+
+(defun drover-claude-code-notice-hook-program ()
+  "Return the hook program giving Claude Code its notices, or nil when not found.
+etc/drover-notice-hook.mjs of drover's repository, found beside the
+source of this file: a package manager linking its files from a
+checkout leads there.  One copying them, as Elpaca does where links are
+not to be had, keeps the checkout in a directory beside its builds,
+sources/ or repos/, of the package's name."
+  (when-let* ((library (or (locate-library "drover-claude-code.el") (locate-library "drover-claude-code")))
+              (directory (file-name-directory (file-truename library))))
+    (let* ((name (file-name-nondirectory (directory-file-name directory)))
+           (builds (file-name-parent-directory directory))
+           (beside (and builds (file-name-parent-directory builds))))
+      (seq-find #'file-readable-p
+                (mapcar (lambda (checkout) (expand-file-name "etc/drover-notice-hook.mjs" checkout))
+                        (cons directory
+                              (and beside
+                                   (list (expand-file-name (concat "sources/" name) beside)
+                                         (expand-file-name (concat "repos/" name) beside)))))))))
+
+(defun drover-claude-code-notice-hook-command ()
+  "Return the command of the two hooks giving Claude Code its notices.
+For the events UserPromptSubmit and PostToolBatch of Claude Code's
+settings: node, the hook program and the directory of this host's
+notices.  Signal an error when the program is not found."
+  (format "node %s %s"
+          (shell-quote-argument (or (drover-claude-code-notice-hook-program)
+                                    (error "No etc/drover-notice-hook.mjs beside drover's files: name it from drover's checkout")))
+          (shell-quote-argument (directory-file-name (drover-claude-code-notices-directory)))))
+
+(defun drover-claude-code--write-notices (file id notices)
+  "Write NOTICES, those pending for the conversation ID, to FILE, atomically.
+As JSON the hook program reads: {version, session, notices: [{id, text,
+at}]}.  Through a temporary file of the same directory, renamed over
+FILE, so that the hook never takes it half written."
+  (let ((directory (file-name-directory file))
+        (temporary nil))
+    (unwind-protect
+        (progn
+          (make-directory directory t)
+          (setq temporary (make-temp-file (expand-file-name ".notices-" directory) nil ".tmp"))
+          (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (insert (json-serialize
+                     `((version . 1)
+                       (session . ,id)
+                       (notices . ,(vconcat (mapcar (lambda (notice)
+                                                      `((id . ,(plist-get notice :id))
+                                                        (text . ,(plist-get notice :text))
+                                                        (at . ,(plist-get notice :at))))
+                                                    notices))))))
+            (let ((coding-system-for-write 'no-conversion))
+              (write-region nil nil temporary nil 'silent)))
+          (rename-file temporary file t)
+          (setq temporary nil))
+      (when temporary
+        (ignore-errors (delete-file temporary))))))
+
+(defun drover-claude-code--sweep-notices (id)
+  "Delete what a hook that never finished left of the conversation ID.
+The files of notices it took away more than a minute ago."
+  (dolist (file (ignore-errors
+                  (directory-files (drover-claude-code-notices-directory) t
+                                   (concat "\\`" (regexp-quote id) "\\.json\\..*\\.taken\\'") t)))
+    (when (> (- (float-time) (float-time (file-attribute-modification-time (file-attributes file)))) 60)
+      (ignore-errors (delete-file file)))))
+
+(defun drover-claude-code-notice (session notices)
+  "Leave NOTICES, pending for SESSION, to Claude Code's hooks.
+Return the identifiers of those held.
+SESSION shows a conversation of Claude Code.  The notices held before
+whose file is gone were taken by the hook program, and reached the
+agent: they are delivered.  With `drover-claude-code-notice-hooks', the
+others are written to the file of the conversation, anew, and held, for
+the hook to take as a prompt is typed or between two steps of a turn.
+Without it, with a conversation not known yet, or a file that cannot be
+written, none is held, and they go with the next prompt drover sends;
+a file left is removed, so that the hook takes nothing twice.  The
+:notice of the backends showing Claude Code's conversations (see
+`drover-register-backend')."
+  (let ((id (drover-session-engine-id session))
+        (key (drover--conversation-key session)))
+    (when (and (eq (drover-session-engine session) 'claude-code)
+               (stringp id)
+               (string-match-p drover-claude-code--notice-id-regexp id))
+      (let* ((file (drover-claude-code-notice-file id))
+             (unread (concat file ".bad"))
+             (held (seq-filter (lambda (notice) (plist-get notice :held)) notices)))
+        (cond
+         ;; The hook could not read it, and set it aside: nothing was delivered.
+         ((file-exists-p unread)
+          (ignore-errors (delete-file unread))
+          (drover-warn "Claude Code's hook could not read the notices of %s: they go with its next prompt"
+                       (drover-bound-line (format "%s" (drover-session-display-title session)) 80))
+          (setq notices nil))
+         ((and held (not (file-exists-p file)))
+          (drover-notices-delivered key (mapcar (lambda (notice) (plist-get notice :id)) held))
+          (setq notices (seq-remove (lambda (notice) (plist-get notice :held)) notices))))
+        (if (and drover-claude-code-notice-hooks notices)
+            (condition-case err
+                (progn
+                  (drover-claude-code--sweep-notices id)
+                  (drover-claude-code--write-notices file id notices)
+                  (mapcar (lambda (notice) (plist-get notice :id)) notices))
+              (error (drover-warn "The notices of a Claude Code conversation were not written for its hook: %s"
+                                  (drover-error-message err))
+                     (ignore-errors (delete-file file))
+                     nil))
+          (when (file-exists-p file)
+            (ignore-errors (delete-file file)))
+          nil)))))
 
 ;;;; Registration
 

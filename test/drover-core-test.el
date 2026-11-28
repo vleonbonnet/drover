@@ -4244,6 +4244,205 @@ They are newest first, as (TYPE MESSAGE LEVEL)."
         (should (equal messages '("Archived 1 session; failed for Bare x (Bare x cannot be archived before its conversation is known)")))
         (should (equal drover-test-calls '((:archive "a"))))))))
 
+;;;; Notices
+
+(defvar drover-test-submit-refusal nil
+  "What the :submit of `drover-test-with-notices' refuses prompts with, or nil.")
+
+(defmacro drover-test-with-notices (&rest body)
+  "Run BODY with the sessions a, of the conversation conv-a, and b, the state fresh.
+The fake backend takes prompts through :send and :submit, each noted in
+`drover-test-calls'; its :submit refuses with
+`drover-test-submit-refusal' when set.  `a' is the session a."
+  (declare (indent 0) (debug t))
+  `(drover-test-with-backend (list (drover-test-session "a" :engine 'fake :engine-id "conv-a")
+                                   (drover-test-session "b"))
+     (drover-test-with-state
+       (let ((drover-test-submit-refusal nil)
+             (a (car drover-test-sessions)))
+         (apply #'drover-register-backend 'fake
+                :submit (lambda (session text then else)
+                          (push (list :submit (drover-session-id session) text) drover-test-calls)
+                          (if drover-test-submit-refusal
+                              (funcall else drover-test-submit-refusal t)
+                            (funcall then)))
+                (alist-get 'fake drover--backends))
+         (ignore a)
+         ,@body))))
+
+(defun drover-test-notice-texts (session)
+  "Return the texts of the notices pending for SESSION, oldest first."
+  (mapcar (lambda (notice) (plist-get notice :text))
+          (drover-notices-pending (drover--conversation-key session))))
+
+(ert-deftest drover-test-notice-rides-the-next-prompt ()
+  "A notice is kept pending, never sent alone, and goes with the next prompt, whoever sends it."
+  (drover-test-with-notices
+    (let ((id (drover-notice a "  The user handed item 1 off.  ")))
+      (should (stringp id))
+      ;; Nothing went: it is no prompt.
+      (should-not drover-test-calls)
+      (should (equal (drover-test-notice-texts a) '("The user handed item 1 off.")))
+      (should (file-exists-p (drover-notices-file)))
+      (pcase-let ((`(,notice) (drover-notices-pending '(fake . "conv-a"))))
+        (should (equal (plist-get notice :id) id))
+        (should (numberp (plist-get notice :at)))
+        (should-not (plist-get notice :held))))
+    ;; A caller taking the operation, as the prompt and scheduled prompts do.
+    (funcall (drover-backend-property 'fake :send) a "Do this" 'token)
+    (should (equal drover-test-calls '((:send "a" "Do this\n\nThe user handed item 1 off." token))))
+    (should-not (drover-test-notice-texts a))
+    ;; Delivered once.
+    (funcall (drover-backend-property a :send) a "And that" 'token '(attachment))
+    (should (equal (car drover-test-calls) '(:send "a" "And that" token (attachment))))
+    ;; Several go together, with a prompt submitted, as agents and peers submit theirs.
+    (drover-notice a "Fact two.")
+    (drover-notice a "Fact three.")
+    (let ((taken nil))
+      (drover-backend-call a :submit "Go on  \n" (lambda () (setq taken t)) #'ignore)
+      (should taken))
+    (should (equal (car drover-test-calls) '(:submit "a" "Go on\n\nFact two.\n\nFact three.")))
+    (should-not (drover-test-notice-texts a))
+    ;; Another conversation's prompts carry none of them.
+    (drover-notice a "Fact four.")
+    (funcall (drover-backend-property 'fake :send) (drover-find 'fake "b") "Hello" nil)
+    (should (equal (car drover-test-calls) '(:send "b" "Hello" nil)))
+    (should (equal (drover-test-notice-texts a) '("Fact four.")))
+    ;; A slash command carries none, which would read as its argument.
+    (funcall (drover-backend-property 'fake :send) a "/compact" nil)
+    (should (equal (car drover-test-calls) '(:send "a" "/compact" nil)))
+    (should (equal (drover-test-notice-texts a) '("Fact four.")))
+    ;; Another front end showing the conversation carries it.
+    (drover-test-register-simple
+     'other (list (drover-session-create :backend 'other :id "x" :engine 'fake :engine-id "conv-a"))
+     :send (lambda (session text &rest _) (push (list :other (drover-session-id session) text) drover-test-calls)))
+    (drover-backend-call (drover-find 'other "x") :send "From the other" nil)
+    (should (equal (car drover-test-calls) '(:other "x" "From the other\n\nFact four.")))))
+
+(ert-deftest drover-test-notice-kept-across-a-restart ()
+  "The notices pending are in a file: an Emacs started anew sends them, and a prompt refused keeps them."
+  (drover-test-with-notices
+    (drover-notice a "Fact one.")
+    (drover-notice a "Fact two.")
+    ;; As Emacs starts again.
+    (setq drover--notices nil)
+    (should (equal (drover-test-notice-texts a) '("Fact one." "Fact two.")))
+    ;; A prompt its front end refuses leaves them pending.
+    (setq drover-test-submit-refusal "the session is gone")
+    (let ((refused nil))
+      (drover-backend-call a :submit "Go" #'ignore (lambda (why &rest _) (setq refused why)))
+      (should (equal refused "the session is gone")))
+    (should (equal (car drover-test-calls) '(:submit "a" "Go\n\nFact one.\n\nFact two.")))
+    (should (equal (drover-test-notice-texts a) '("Fact one." "Fact two.")))
+    (setq drover--notices nil)
+    (should (equal (drover-test-notice-texts a) '("Fact one." "Fact two.")))
+    ;; So does a send that signals.
+    (apply #'drover-register-backend 'fake :send (lambda (&rest _) (error "No service"))
+           (alist-get 'fake drover--backends))
+    (should-error (funcall (drover-backend-property 'fake :send) a "Go" nil))
+    (should (equal (drover-test-notice-texts a) '("Fact one." "Fact two.")))
+    ;; Sent, they leave the file.
+    (setq drover-test-submit-refusal nil)
+    (drover-backend-call a :submit "Go" #'ignore #'ignore)
+    (setq drover--notices nil)
+    (should-not (drover-test-notice-texts a))))
+
+(ert-deftest drover-test-notice-bounds ()
+  "A notice is a few lines, a conversation keeps the newest, and a file that does not read stays."
+  (drover-test-with-notices
+    (drover-notice a (concat (make-string 2000 ?x) "\nsecond\nthird\nfourth\nfifth"))
+    (let ((text (car (drover-test-notice-texts a))))
+      (should (<= (length text) (1+ drover-notice-limit)))
+      (should (string-prefix-p "xxxx" text)))
+    (should-error (drover-notice a "   "))
+    (dotimes (index 20)
+      (drover-notice a (format "Fact %d." index)))
+    (should (length= (drover-test-notice-texts a) drover-notices-conversation-limit))
+    (should (equal (car (last (drover-test-notice-texts a))) "Fact 19."))
+    ;; Registered again, an operation carries them once.
+    (drover-notices-delivered '(fake . "conv-a")
+                              (mapcar (lambda (notice) (plist-get notice :id))
+                                      (drover-notices-pending '(fake . "conv-a"))))
+    (should-not (drover-test-notice-texts a))
+    (apply #'drover-register-backend 'fake (alist-get 'fake drover--backends))
+    (drover-notice a "Once.")
+    (funcall (drover-backend-property 'fake :send) a "Go" nil)
+    (should (equal (car drover-test-calls) '(:send "a" "Go\n\nOnce." nil)))
+    (should (eq (drover-notice-carried (drover-notice-carried (drover-backend-property 'fake :send)))
+                (drover-notice-carried (drover-backend-property 'fake :send))))
+    ;; A file that does not read is told of, and never written over.
+    (let ((warnings nil))
+      (drover-test-write (drover-notices-file) "(:version 99")
+      (setq drover--notices nil)
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) warnings))))
+        (should-not (drover-test-notice-texts a))
+        (drover-notice a "Lost.")
+        (should (seq-some (lambda (warning) (string-match-p "notices pending were not read" warning)) warnings))
+        (should (equal (with-temp-buffer (insert-file-contents (drover-notices-file)) (buffer-string))
+                       "(:version 99"))))))
+
+(ert-deftest drover-test-notice-of-another-host ()
+  "The notices of another host's session are its host's: its proxy carries none, and keeps none."
+  (drover-test-with-notices
+    (let ((there (drover-session-create :backend 'remote:core :id '(fake . "a") :host "core"
+                                        :engine 'fake :engine-id "conv-a" :title "There"))
+          (sent nil))
+      (drover-test-register-simple 'remote:core (list there) :remote "core"
+                                   :send (lambda (_session text &rest _) (push text sent))
+                                   :submit (lambda (_session text then _else) (push text sent) (funcall then)))
+      (should (string-match-p "kept on its host" (cadr (should-error (drover-notice there "Fact.")))))
+      (should-not (drover-notices-pending (drover--conversation-key there)))
+      ;; Its operations are the proxy's own.
+      (let ((send (drover-backend-property 'remote:core :send)))
+        (should (eq (drover-notice-carried send) send)))
+      ;; A notice of this host's conversation of the same name stays here.
+      (drover-notice a "Fact of this host.")
+      (drover-backend-call there :send "Go" nil)
+      (drover-backend-call there :submit "On" #'ignore #'ignore)
+      (should (equal sent '("On" "Go")))
+      (should (equal (drover-test-notice-texts a) '("Fact of this host."))))))
+
+(ert-deftest drover-test-notice-delivered-by-a-front-end ()
+  "A front end delivering notices itself holds them: drover adds them to no prompt."
+  (drover-test-with-notices
+    (let ((offered nil)
+          (holding t))
+      (apply #'drover-register-backend 'fake
+             :notice (lambda (session notices)
+                       (push (cons (drover-session-id session)
+                                   (mapcar (lambda (notice) (cons (plist-get notice :text) (plist-get notice :held)))
+                                           notices))
+                             offered)
+                       (and holding (mapcar (lambda (notice) (plist-get notice :id)) notices)))
+             (alist-get 'fake drover--backends))
+      (let ((first (drover-notice a "Fact one.")))
+        ;; Offered as it is given, and held from then on.
+        (should (equal offered '(("a" ("Fact one."))))) 
+        (should (plist-get (car (drover-notices-pending '(fake . "conv-a"))) :held))
+        ;; A prompt carries none of what its front end holds, which is offered again first.
+        (funcall (drover-backend-property 'fake :send) a "Go" nil)
+        (should (equal (car drover-test-calls) '(:send "a" "Go" nil)))
+        (should (equal (car offered) '("a" ("Fact one." . t))))
+        ;; Held across a restart.
+        (setq drover--notices nil)
+        (should (plist-get (car (drover-notices-pending '(fake . "conv-a"))) :held))
+        ;; Delivered, it is pending no more.
+        (drover-notices-delivered '(fake . "conv-a") (list first))
+        (should-not (drover-test-notice-texts a)))
+      ;; One it cannot deliver goes with the next prompt.
+      (let ((second (drover-notice a "Fact two.")))
+        (drover-notices-release '(fake . "conv-a") (list second))
+        (should-not (plist-get (car (drover-notices-pending '(fake . "conv-a"))) :held))
+        (setq holding nil)
+        (funcall (drover-backend-property 'fake :send) a "Go" nil)
+        (should (equal (car drover-test-calls) '(:send "a" "Go\n\nFact two." nil))))
+      ;; A front end holding none leaves them to the prompts.
+      (drover-notice a "Fact three.")
+      (should-not (plist-get (car (drover-notices-pending '(fake . "conv-a"))) :held))
+      (drover-backend-call a :submit "Go" #'ignore #'ignore)
+      (should (equal (car drover-test-calls) '(:submit "a" "Go\n\nFact three."))))))
+
 ;;;; The default prompt buffer
 
 (ert-deftest drover-test-default-prompt-buffer-function ()

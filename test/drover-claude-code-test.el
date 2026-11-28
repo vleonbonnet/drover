@@ -866,5 +866,147 @@ serves and a model without effort.")
                (make-string 500 ?x) "\n"))
       (should-not (drover-claude-code-last-turn file)))))
 
+;;;; Notices
+
+(defconst drover-claude-code-test-conversation "0f1e2d3c-aaaa-bbbb-cccc-000000000001"
+  "The conversation of the session the tests of notices give them to.")
+
+(defmacro drover-claude-code-test-with-notices (&rest body)
+  "Run BODY with `session' showing a conversation of Claude Code, the state fresh.
+Its backend takes prompts, noted in `drover-test-calls', and leaves its
+notices to Claude Code's hooks, as the backends of Claude Code do;
+`file' is the file of its notices, `key' its conversation's key."
+  (declare (indent 0) (debug t))
+  `(drover-test-with-backend (list (drover-test-session "t" :engine 'claude-code
+                                                       :engine-id drover-claude-code-test-conversation))
+     (drover-test-with-state
+       (let* ((drover-claude-code-notice-hooks t)
+              (session (car drover-test-sessions))
+              (key (cons 'claude-code drover-claude-code-test-conversation))
+              (file (drover-claude-code-notice-file drover-claude-code-test-conversation)))
+         (apply #'drover-register-backend 'fake :notice #'drover-claude-code-notice
+                (alist-get 'fake drover--backends))
+         (ignore session key file)
+         ,@body))))
+
+(defun drover-claude-code-test-notices (file)
+  "Return the texts of the notices FILE holds, as the hook program reads it."
+  (let ((data (with-temp-buffer
+                (insert-file-contents file)
+                (json-parse-buffer :object-type 'alist :array-type 'list))))
+    (should (equal (alist-get 'version data) 1))
+    (should (equal (alist-get 'session data) drover-claude-code-test-conversation))
+    (mapcar (lambda (notice)
+              (should (stringp (alist-get 'id notice)))
+              (should (numberp (alist-get 'at notice)))
+              (alist-get 'text notice))
+            (alist-get 'notices data))))
+
+(ert-deftest drover-claude-code-test-notice-file ()
+  "With the hooks installed, the notices of a conversation are written to its file, anew as they come."
+  (drover-claude-code-test-with-notices
+    (should (equal file (expand-file-name (concat "claude-code-notices/" drover-claude-code-test-conversation ".json")
+                                          drover-state-directory)))
+    (drover-notice session "The user handed item 1 off: “café”.")
+    (should (equal (drover-claude-code-test-notices file) '("The user handed item 1 off: “café”.")))
+    ;; Held for the hook: kept in drover's own store, and added to no prompt.
+    (should (plist-get (car (drover-notices-pending key)) :held))
+    (funcall (drover-backend-property 'fake :send) session "Go" nil)
+    (should (equal (car drover-test-calls) '(:send "t" "Go" nil)))
+    ;; Written anew with the next, whole, never half written.
+    (drover-notice session "The user handed item 2 off.")
+    (should (equal (drover-claude-code-test-notices file)
+                   '("The user handed item 1 off: “café”." "The user handed item 2 off.")))
+    (should (equal (directory-files (drover-claude-code-notices-directory) nil "\\`[^.]")
+                   (list (concat drover-claude-code-test-conversation ".json"))))
+    ;; Held across a restart of Emacs.
+    (setq drover--notices nil)
+    (should (seq-every-p (lambda (notice) (plist-get notice :held)) (drover-notices-pending key)))
+    (should (length= (drover-notices-pending key) 2))))
+
+(ert-deftest drover-claude-code-test-notice-taken ()
+  "A file the hook took tells its notices reached the agent: they leave drover's store."
+  (drover-claude-code-test-with-notices
+    (drover-notice session "Fact one.")
+    (drover-notice session "Fact two.")
+    ;; The hook takes the file away, then reads it.
+    (rename-file file (concat file ".123.abc.taken"))
+    (delete-file (concat file ".123.abc.taken"))
+    ;; Drover learns it the next time it looks: as a prompt goes, which carries none of them.
+    (funcall (drover-backend-property 'fake :send) session "Go" nil)
+    (should (equal (car drover-test-calls) '(:send "t" "Go" nil)))
+    (should-not (drover-notices-pending key))
+    (should-not (file-exists-p file))
+    ;; Or as the next notice comes, written alone.
+    (drover-notice session "Fact three.")
+    (rename-file file (concat file ".124.abd.taken"))
+    (drover-notice session "Fact four.")
+    (should (equal (drover-claude-code-test-notices file) '("Fact four.")))
+    (should (equal (mapcar (lambda (notice) (plist-get notice :text)) (drover-notices-pending key))
+                   '("Fact four.")))
+    ;; What a hook that never finished left is swept once old.
+    (let ((left (concat file ".124.abd.taken")))
+      (should (file-exists-p left))
+      (set-file-times left (time-subtract nil 120))
+      (drover-notice session "Fact five.")
+      (should-not (file-exists-p left)))
+    ;; A file the hook could not read is set aside: nothing was delivered, and the prompts carry them.
+    (let ((warnings nil))
+      (rename-file file (concat file ".bad"))
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) warnings))))
+        (funcall (drover-backend-property 'fake :send) session "Go on" nil))
+      (should (equal (car drover-test-calls) '(:send "t" "Go on\n\nFact four.\n\nFact five." nil)))
+      (should (string-match-p "could not read the notices of Session t" (car warnings)))
+      (should-not (file-exists-p (concat file ".bad")))
+      (should-not (drover-notices-pending key)))))
+
+(ert-deftest drover-claude-code-test-notice-fallback ()
+  "Without the hooks, a notice waits for the next prompt drover sends, and no file is left for one."
+  (drover-claude-code-test-with-notices
+    (let ((drover-claude-code-notice-hooks nil))
+      (drover-notice session "Fact one.")
+      (should-not (file-exists-p file))
+      (should-not (plist-get (car (drover-notices-pending key)) :held))
+      (should-not drover-test-calls)
+      (funcall (drover-backend-property 'fake :send) session "Go" nil)
+      (should (equal (car drover-test-calls) '(:send "t" "Go\n\nFact one." nil)))
+      (should-not (drover-notices-pending key)))
+    ;; Turned off with a file written: the file goes, and the prompt carries its notices, once.
+    (drover-notice session "Fact two.")
+    (should (file-exists-p file))
+    (let ((drover-claude-code-notice-hooks nil))
+      (funcall (drover-backend-property 'fake :send) session "Go" nil)
+      (should (equal (car drover-test-calls) '(:send "t" "Go\n\nFact two." nil)))
+      (should-not (file-exists-p file))
+      (should-not (drover-notices-pending key)))
+    ;; Turned on with a notice pending: the next look writes it for the hook.
+    (let ((drover-claude-code-notice-hooks nil))
+      (drover-notice session "Fact three."))
+    (drover-notice session "Fact four.")
+    (should (equal (drover-claude-code-test-notices file) '("Fact three." "Fact four.")))
+    ;; A session whose conversation is not known yet, and one of another engine, fall back too.
+    (let ((unknown (drover-test-session "u" :engine 'claude-code))
+          (other (drover-test-session "o" :engine 'codex :engine-id "0f1e2d3c-aaaa-bbbb-cccc-000000000002")))
+      (setq drover-test-sessions (list session unknown other))
+      (drover-backend-changed 'fake)
+      (drover-notice unknown "For the unknown.")
+      (drover-notice other "For the other.")
+      (should-not (plist-get (car (drover-notices-pending '(fake . "u"))) :held))
+      (should-not (plist-get (car (drover-notices-pending (drover--conversation-key other))) :held))
+      (should (equal (directory-files (drover-claude-code-notices-directory) nil "\\`[^.]")
+                     (list (concat drover-claude-code-test-conversation ".json")))))))
+
+(ert-deftest drover-claude-code-test-notice-hook-command ()
+  "The hooks are off until installed, and their command names the program and this host's directory."
+  (should-not (eval (car (get 'drover-claude-code-notice-hooks 'standard-value)) t))
+  (let ((program (drover-claude-code-notice-hook-program))
+        (drover-state-directory "/state/of drover/"))
+    (should (equal (file-name-nondirectory program) "drover-notice-hook.mjs"))
+    (should (file-readable-p program))
+    (should (equal (drover-claude-code-notice-hook-command)
+                   (format "node %s %s" (shell-quote-argument program)
+                           (shell-quote-argument "/state/of drover/claude-code-notices"))))))
+
 (provide 'drover-claude-code-test)
 ;;; drover-claude-code-test.el ends here

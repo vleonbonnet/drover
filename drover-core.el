@@ -2263,6 +2263,27 @@ goal, where it has one, by the following operations, both optional.
              without a goal, :rounds and :max-rounds, the rounds run
              and their limit, :reason, a line; or (:failure MESSAGE).
 
+A notice tells a session a fact without starting a turn (see
+`drover-notice').  Drover keeps one pending, and adds it to the next
+prompt it sends the session: the :send and :submit registered here
+carry the notices pending, for every caller alike.  A proxy of another
+host's sessions (:remote) carries none, the notices being its owner's.
+A front end delivering notices itself says so with the following
+operation, optional.
+
+ :notice     Function of a SESSION and NOTICES, those pending for its
+             conversation, oldest first, each a plist of :id, :text,
+             :at, when it was given, and :held, non-nil when the front
+             end said before that it holds it.  It is called as a
+             notice is given and before drover sends SESSION a prompt,
+             and delivers them without starting a turn, now or later.
+             It returns the identifiers of the notices it holds: drover
+             adds those to no prompt, and any other to the next prompt
+             it sends.  It tells the notices delivered with
+             `drover-notices-delivered', and those it holds no longer
+             with `drover-notices-release', at once or later.  It must
+             never wait.
+
 A session's parent and subagents need no operation: drover finds them
 among the sessions through `drover-session-parent'.
 
@@ -2277,7 +2298,7 @@ with the properties of that file.  A backend registered after
 `drover-start' ran is started at once."
   (unless (functionp (plist-get properties :sessions))
     (error "Backend %s has no :sessions function" name))
-  (setf (alist-get name drover--backends) properties)
+  (setf (alist-get name drover--backends) (drover--carrying-notices properties))
   (when drover--running
     (drover--start-backend name))
   (drover-backend-changed name))
@@ -7520,6 +7541,273 @@ session at point."
                                                     (if on "keeps it working" "leaves it idle")))
                                 (lambda (why)
                                   (message "%s: background work unchanged: %s" title why)))))
+
+;;;; Notices
+
+;; A notice tells a session a fact, such as that the user handed an
+;; item of its list off to another session.  It is no prompt: it never
+;; starts a turn, and nothing waiting for the session waits for it.  It
+;; is kept pending for the session's conversation, in a file of
+;; `drover-state-directory', until it reaches the agent: with the next
+;; prompt drover sends the session, whoever sends it (see
+;; `drover--carrying-notices'), or through the session's front end, when
+;; it delivers notices itself (:notice of `drover-register-backend'), as
+;; OpenCode's joins a running turn.  A notice is never sent alone.
+
+(defconst drover-notices--version 1
+  "Version of the format of the file of the notices pending.")
+
+(defconst drover-notice-limit 600
+  "Characters at most of a notice.")
+
+(defconst drover-notice-lines 4
+  "Lines at most of a notice.")
+
+(defconst drover-notices-conversation-limit 12
+  "Notices pending for one conversation at most, the newest.
+Together they stay within the 10,000 characters one hook of Claude Code
+may add to a prompt.")
+
+(defconst drover-notices-limit 500
+  "Notices pending at most, the newest.")
+
+(cl-defstruct (drover--notices (:constructor drover--notices-make)
+                               (:copier nil))
+  "The notices pending for the sessions of this host."
+  (stamp (drover-layout 'drover--notices)
+         :documentation "The layout it was made of, see `drover-layout'.")
+  (pending (make-hash-table :test #'equal)
+           :documentation "The notices of each conversation, oldest first, by its key.
+Each a plist of :id, :text, :at and :held (see `drover-notice').")
+  (loaded nil :documentation "Non-nil once the file was read.")
+  (unreadable nil :documentation "Non-nil when the file did not read, and is never written over."))
+
+(drover-note-layout 'drover--notices)
+
+(defvar drover--notices nil
+  "The notices pending, a `drover--notices', or nil before they are read.")
+
+(defvar drover--notice-carriers (make-hash-table :test #'eq :weakness 'key)
+  "The operations `drover--carrying-notices' made, to the operation each wraps.
+They are not wrapped again.")
+
+(defun drover-notice-carried (operation)
+  "Return the operation a backend registered that OPERATION carries notices for.
+OPERATION is a backend's :send or :submit, as `drover-backend-property'
+returns it; itself when it carries none."
+  (gethash operation drover--notice-carriers operation))
+
+(defun drover-notices-file ()
+  "Return the file keeping the notices pending, in `drover-state-directory'."
+  (expand-file-name "notices.eld" drover-state-directory))
+
+(defun drover--notice-p (notice)
+  "Return non-nil when NOTICE is a notice, as the file keeps one."
+  (and (plistp notice)
+       (stringp (plist-get notice :id))
+       (stringp (plist-get notice :text))
+       (numberp (plist-get notice :at))))
+
+(defun drover--notices-table ()
+  "Return the notices pending by conversation, read from their file the first time.
+A file that does not read is told of, and never written over."
+  (unless (drover-layout-current-p drover--notices 'drover--notices)
+    (when drover--notices
+      (drover-stale-layout "the notices pending"))
+    (setq drover--notices (drover--notices-make)))
+  (let ((notices drover--notices))
+    (unless (drover--notices-loaded notices)
+      (setf (drover--notices-loaded notices) t)
+      (condition-case err
+          (dolist (entry (drover-read-data (drover-notices-file) drover-notices--version :conversations))
+            (pcase entry
+              (`(,(and key (pred drover--notify-key-p)) . ,(and kept (pred proper-list-p)))
+               (when-let* ((kept (seq-take (seq-filter #'drover--notice-p kept)
+                                           drover-notices-conversation-limit)))
+                 (puthash key
+                          (mapcar (lambda (notice)
+                                    (list :id (drover-bound-line (plist-get notice :id) 80)
+                                          :text (drover-bound-text (plist-get notice :text) drover-notice-lines
+                                                                   drover-notice-limit)
+                                          :at (plist-get notice :at)
+                                          :held (and (plist-get notice :held) t)))
+                                  kept)
+                          (drover--notices-pending notices))))))
+        (error (setf (drover--notices-unreadable notices) t)
+               (drover-warn "The notices pending were not read, and are not written over: %s"
+                            (drover-error-message err)))))
+    (drover--notices-pending notices)))
+
+(defun drover--notices-save ()
+  "Write the notices pending, the newest, warning when they cannot be."
+  (let ((table (drover--notices-table))
+        (entries nil)
+        (count 0))
+    (if (drover--notices-unreadable drover--notices)
+        (drover-warn "The file of the notices pending did not read: not writing over it")
+      (maphash (lambda (key notices) (push (cons key notices) entries)) table)
+      (setq entries (sort entries :key (lambda (entry) (plist-get (car (last (cdr entry))) :at)) :reverse t))
+      ;; The conversations given a notice longest ago go first.
+      (setq entries (seq-take-while (lambda (entry)
+                                      (<= (cl-incf count (length (cdr entry))) drover-notices-limit))
+                                    entries))
+      (maphash (lambda (key _notices)
+                 (unless (assoc key entries)
+                   (remhash key table)))
+               (copy-hash-table table))
+      (condition-case err
+          (drover-write-data (drover-notices-file) "Notices pending for sessions" drover-notices--version
+                             :conversations entries)
+        (error (drover-warn "The notices pending were not kept: %s" (drover-error-message err)))))))
+
+(defun drover-notices-pending (key)
+  "Return the notices pending for the conversation KEY, oldest first.
+KEY is the key of a conversation of this host (see
+`drover--conversation-key').  Each is a plist of :id, :text, :at, when
+it was given, and :held, non-nil while a front end holds it, to deliver
+it itself.  The list is a copy."
+  (copy-tree (gethash key (drover--notices-table))))
+
+(defun drover--notices-put (key notices)
+  "Keep NOTICES as those pending for the conversation KEY, and write the file."
+  (if notices
+      (puthash key notices (drover--notices-table))
+    (remhash key (drover--notices-table)))
+  (drover--notices-save))
+
+(defun drover-notices-delivered (key ids)
+  "Note that the notices IDS of the conversation KEY reached its agent.
+They are pending no longer.  For the front ends delivering notices
+themselves (see :notice in `drover-register-backend')."
+  (let ((notices (gethash key (drover--notices-table))))
+    (when (seq-some (lambda (notice) (member (plist-get notice :id) ids)) notices)
+      (drover--notices-put key (seq-remove (lambda (notice) (member (plist-get notice :id) ids)) notices)))))
+
+(defun drover-notices-release (key ids)
+  "Note that no front end holds the notices IDS of the conversation KEY any longer.
+They go with the next prompt drover sends a session of KEY.  For the
+front ends delivering notices themselves, when they cannot."
+  (drover--notices-hold key (seq-keep (lambda (notice)
+                                        (and (plist-get notice :held)
+                                             (not (member (plist-get notice :id) ids))
+                                             (plist-get notice :id)))
+                                      (gethash key (drover--notices-table)))))
+
+(defun drover--notices-hold (key ids)
+  "Mark the notices IDS of the conversation KEY held, and those alone."
+  (let ((notices (gethash key (drover--notices-table)))
+        (changed nil))
+    (dolist (notice notices)
+      (let ((held (and (member (plist-get notice :id) ids) t)))
+        (unless (eq held (and (plist-get notice :held) t))
+          (plist-put notice :held held)
+          (setq changed t))))
+    (when changed
+      (drover--notices-save))))
+
+(defun drover--notices-offer (session)
+  "Give the front end of SESSION the notices pending for its conversation.
+When it delivers notices itself (:notice of `drover-register-backend'):
+those it says it holds are held, the others not.  A front end that does
+not leaves them as they are, for the prompts drover sends."
+  (let* ((key (drover--conversation-key session))
+         (notices (drover-notices-pending key))
+         (function (and notices (drover-backend-property session :notice))))
+    (when (functionp function)
+      (let ((held (drover-with-reporting "notices"
+                    (funcall function session notices))))
+        (drover--notices-hold key (and (proper-list-p held) held))))))
+
+(defun drover-notice (session text)
+  "Tell SESSION, of this host, the notice TEXT, without starting a turn.
+TEXT, a line or two, tells a fact, such as that the user handed an item
+off.  It is kept pending for SESSION's conversation, across restarts,
+the newest `drover-notices-conversation-limit', and reaches its agent
+through its front end, when that delivers notices itself (see :notice
+in `drover-register-backend'), else with the next prompt drover sends
+SESSION, whoever sends it: it never goes alone, and nothing waits for
+it.  Return its identifier.  The notices of a session of another host
+are its host's to keep: signal an error."
+  (when (or (drover-session-host session) (drover-backend-property session :remote))
+    (error "The notices of %s are kept on its host" (drover-session-display-title session)))
+  (let* ((key (drover--conversation-key session))
+         (text (or (drover-bound-text (string-trim (substring-no-properties text))
+                                      drover-notice-lines drover-notice-limit)
+                   ""))
+         (id (format "%x-%x" (floor (* 1000 (float-time))) (random #x10000000)))
+         (notices (gethash key (drover--notices-table))))
+    (when (string-empty-p text)
+      (error "An empty notice tells nothing"))
+    (drover--notices-put key (last (append notices (list (list :id id :text text :at (float-time) :held nil)))
+                                   drover-notices-conversation-limit))
+    (drover--notices-offer session)
+    id))
+
+(defun drover--notices-claim (session text)
+  "Return TEXT, a prompt going to SESSION, with the notices riding with it.
+As (TEXT . RESTORE): the notices pending for SESSION's conversation that
+no front end holds follow TEXT, a blank line before each, and are
+pending no longer; RESTORE, a function of no argument, makes them
+pending again, for a prompt that did not go, nil when none rides.  The
+front end is given the notices first (see `drover--notices-offer').  A
+slash command carries none, which would read as its argument."
+  (if (or (not (stringp text))
+          (string-prefix-p "/" (string-trim-left text))
+          (not (drover-session-p session)))
+      (cons text nil)
+    (let ((key (drover--conversation-key session)))
+      (if (null (gethash key (drover--notices-table)))
+          (cons text nil)
+        (drover--notices-offer session)
+        (let* ((notices (gethash key (drover--notices-table)))
+               (riding (seq-remove (lambda (notice) (plist-get notice :held)) notices)))
+          (if (null riding)
+              (cons text nil)
+            (drover--notices-put key (seq-filter (lambda (notice) (plist-get notice :held)) notices))
+            (cons (concat (string-trim-right text) "\n\n"
+                          (mapconcat (lambda (notice) (plist-get notice :text)) riding "\n\n"))
+                  (lambda ()
+                    (drover--notices-put
+                     key (last (append riding (gethash key (drover--notices-table)))
+                               drover-notices-conversation-limit))))))))))
+
+(defun drover--carrying-notices (properties)
+  "Return PROPERTIES, a backend's, its :send and :submit carrying notices.
+Each adds the notices pending for its session to the prompt it is given
+\(see `drover--notices-claim'), for every caller, and makes them pending
+again when the prompt did not go: :send signaling, :submit calling its
+ELSE.  A proxy of another host's sessions (:remote) is left as it is:
+the notices of its sessions are their owner's."
+  (if (plist-get properties :remote)
+      properties
+    (let ((properties (copy-sequence properties))
+          (send (plist-get properties :send))
+          (submit (plist-get properties :submit)))
+      (when (and (functionp send) (not (gethash send drover--notice-carriers)))
+        (let ((carrier (lambda (session text &rest more)
+                         (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
+                           (condition-case err
+                               (apply send session text more)
+                             (error (when restore (funcall restore))
+                                    (signal (car err) (cdr err))))))))
+          (puthash carrier send drover--notice-carriers)
+          (setq properties (plist-put properties :send carrier))))
+      (when (and (functionp submit) (not (gethash submit drover--notice-carriers)))
+        (let ((carrier (lambda (session text then else)
+                         (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
+                           (condition-case err
+                               (funcall submit session text then
+                                        (if (and restore else)
+                                            (lambda (&rest why)
+                                              (drover-with-reporting "notices"
+                                                (funcall restore))
+                                              (apply else why))
+                                          else))
+                             (error (when restore (funcall restore))
+                                    (signal (car err) (cdr err))))))))
+          (puthash carrier submit drover--notice-carriers)
+          (setq properties (plist-put properties :submit carrier))))
+      properties)))
 
 ;;;; Text the user sent
 

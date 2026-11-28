@@ -3452,6 +3452,48 @@ Return a function telling how many times the backend called back."
           (should (string-match-p "Title ses_1 did not take the prompt: .*Gone; it is in the kill ring"
                                   (car warnings))))))))
 
+(ert-deftest drover-opencode-test-notice ()
+  "A notice goes to an OpenCode session as a synthetic message resuming nothing: no prompt is sent."
+  (drover-test-with-state
+    (drover-opencode-test-with-session
+      (let ((key '(opencode . "ses_1"))
+            (sent nil))
+        (cl-letf (((symbol-function 'opencode-session-send)
+                   (lambda (text &rest _) (push text sent))))
+          (drover-notice session "The user handed item 3 of this session's list off.")
+          ;; Through the service's endpoint: it starts no turn, and carries no metadata of a job.
+          (should (equal posts
+                         '(("/api/session/ses_1/synthetic"
+                            (text . "The user handed item 3 of this session's list off.")
+                            (description . "Notice from drover")
+                            (delivery . "steer")
+                            (resume . :false)))))
+          (should-not (plist-get (cdr (car pending)) :buffer))
+          (should-not sent)
+          ;; Held while the service takes it: a prompt going meanwhile carries none.
+          (should (plist-get (car (drover-notices-pending key)) :held))
+          (drover-backend-call session :send "Next" nil)
+          (should (equal sent '("Next")))
+          (should (length= posts 1))
+          ;; Taken, it is pending no more.
+          (answer)
+          (should-not (drover-notices-pending key))
+          (should-not warnings)
+          ;; One the service refuses is held no longer, and told of.
+          (drover-notice session "A second fact.")
+          (should (length= posts 2))
+          (let ((request (pop pending)))
+            (funcall (plist-get (cdr request) :else) (opencode-error--make :method 'post :message "down")))
+          (should (string-match-p "was not told a notice, which goes again with its next prompt: .*down" (car warnings)))
+          (should-not (plist-get (car (drover-notices-pending key)) :held))
+          ;; Its next prompt has it posted again, rather than carry it.
+          (drover-backend-call session :send "Again" nil)
+          (should (equal (car sent) "Again"))
+          (should (equal (alist-get 'text (cdr (car (last posts)))) "A second fact."))
+          (should (length= posts 3))
+          (answer)
+          (should-not (drover-notices-pending key)))))))
+
 (ert-deftest drover-opencode-test-check-and-send ()
   "A prompt runs the session's send checks and goes out literally with their metadata."
   (drover-opencode-test-with-session

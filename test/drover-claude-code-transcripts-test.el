@@ -1934,6 +1934,8 @@ until registered by hand."
       (drover-claude-code-transcripts-install 'other)
       (should (eq (drover-backend-property 'claude-code :recorded-times)
                   #'drover-claude-code-transcripts--times))
+      ;; A conversation no front end shows gets its notices through Claude Code's hooks.
+      (should (eq (drover-backend-property 'claude-code :notice) #'drover-claude-code-notice))
       (should (equal drover-claude-code-transcripts--users '(other test)))
       (should (eq drover-claude-code-transcripts--index index))
       (drover-claude-code-transcripts-uninstall 'other)
