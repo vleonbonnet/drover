@@ -1325,6 +1325,9 @@ A plist of :attempt, :at and :message, as its transcript tells it (see
 after it."
   (plist-get (drover-claude-code-transcripts--data id) :retry))
 
+(defvar drover-claude-code-transcripts--looked-for (make-hash-table :test #'equal)
+  "When the transcripts were last looked at for each conversation not read yet.")
+
 (defun drover-claude-code-transcripts--recorded-turn (id &optional since)
   "Return how the newest turn of conversation ID stands, as its transcript tells.
 A plist of :ended, what `drover-claude-code-transcripts-turn-ended'
@@ -1332,14 +1335,22 @@ tells, the turn's end or nil while it runs, :current, nil while the
 transcript changed since read, :background, its tasks started at
 SINCE or after (see `drover-claude-code-transcripts-background'), and
 :retry, the retry it waits for (see
-`drover-claude-code-transcripts-retry').  Nil when it was never read.
-The backend's :recorded-turn."
+`drover-claude-code-transcripts-retry').  Nil when it was never read:
+the transcripts are then looked at soon, a conversation new since the
+last look among them, which its front end asking about it is told of
+as it is read (see `drover-transcript-look-soon').  The backend's
+:recorded-turn."
   (let ((ended (drover-claude-code-transcripts-turn-ended id)))
-    (when (drover-claude-code-transcripts--data id)
-      (list :ended (and (consp ended) ended)
-            :current (not (eq ended 'unknown))
-            :background (drover-claude-code-transcripts-background id since)
-            :retry (drover-claude-code-transcripts-retry id)))))
+    (if (drover-claude-code-transcripts--data id)
+        (list :ended (and (consp ended) ended)
+              :current (not (eq ended 'unknown))
+              :background (drover-claude-code-transcripts-background id since)
+              :retry (drover-claude-code-transcripts-retry id))
+      (when-let* ((index (drover-claude-code-transcripts--current-index))
+                  ((> (- (float-time) (gethash id drover-claude-code-transcripts--looked-for 0)) 5)))
+        (puthash id (float-time) drover-claude-code-transcripts--looked-for)
+        (drover-transcript-look-soon index))
+      nil)))
 
 (defun drover-claude-code-transcripts-turn-ended (id)
   "Return how the newest turn of conversation ID ended, as its transcript tells.
