@@ -190,6 +190,10 @@ when there are several."
 (defvar-local drover-agent-shell--title nil
   "Title the user gave this shell's session, or nil.")
 
+(defvar-local drover-agent-shell--told-title nil
+  "The title last sent to this shell's agent, or nil.
+See `drover-agent-shell--tell-title'.")
+
 (defvar-local drover-agent-shell--project nil
   "Project of this shell, as (DIRECTORY . NAME), once looked up.")
 
@@ -908,8 +912,8 @@ and sessions are listed often."
 The title the user gave here, else its conversation's, as its engine
 records it and the shell's of a Claude terminal show it (see
 `drover-recorded-title'), else the ACP session's, else the buffer name,
-on one line.  A title given here stays the shell's: no agent takes one
-from agent-shell."
+on one line.  A title given here is the agent's too, as it takes it (see
+`drover-agent-shell--tell-title'), and shows here at once."
   (let ((title (or drover-agent-shell--title
                    (drover-recorded-title (drover-agent-shell--engine)
                                           (map-nested-elt state '(:session :id)))
@@ -1182,6 +1186,9 @@ viewport does."
         ('session-title-changed
          (when-let* ((session (drover-agent-shell--buffer-session)))
            (drover-follow-title session)))
+        ;; A title given before the session began.
+        ('init-session
+         (drover-agent-shell--tell-title (current-buffer)))
         ('session-selected
          ;; Another conversation, whose activity is its own.
          (setq drover-agent-shell--outcome nil
@@ -1562,7 +1569,34 @@ longer renames it."
           ;; A title given names the buffer, whatever its name.
           drover--given-buffer-name (buffer-name))
     (drover-follow-title (drover-agent-shell--buffer-session)))
+  (drover-agent-shell--tell-title buffer)
   (drover-backend-changed 'agent-shell (buffer-local-value 'drover-agent-shell--id buffer)))
+
+(defun drover-agent-shell--tell-title (buffer)
+  "Give the agent of the shell of BUFFER the title the user gave it, once.
+Through ACP's session/set_title, which the adapters of Claude Code and
+Codex take, storing it in the conversation as their CLIs' renames do:
+the CLIs' pickers, Claude's desktop app and drover's other front ends
+show it then.  Sent once the shell has a session, at once or as it
+begins, and once a title.  An agent refusing it is told of; the title
+stays the shell's."
+  (with-current-buffer buffer
+    (when-let* ((title drover-agent-shell--title)
+                ((not (equal title drover-agent-shell--told-title)))
+                (acp (drover-agent-shell--acp-session buffer)))
+      (setq drover-agent-shell--told-title title)
+      (acp-send-request
+       :client (car acp)
+       :request `((:method . "session/set_title")
+                  (:params . ((sessionId . ,(cdr acp)) (title . ,title))))
+       :on-success (lambda (_response)
+                     (drover-with-reporting "agent-shell title"
+                       (when (buffer-live-p buffer)
+                         (drover-backend-changed 'agent-shell (buffer-local-value 'drover-agent-shell--id buffer)))))
+       :on-failure (lambda (error &rest _)
+                     (drover-with-reporting "agent-shell title"
+                       (drover-warn "The agent of %s did not take the title (%s); only its shell shows it"
+                                    title (or (and (consp error) (map-elt error 'message)) error))))))))
 
 (defun drover-agent-shell--default-name-p (&optional buffer)
   "Return non-nil when the shell of BUFFER has the name agent-shell gives shells.

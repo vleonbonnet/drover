@@ -2304,6 +2304,47 @@ cancelled turn."
         (should (equal (drover-session-id renamed) (drover-session-id session)))
         (should (equal (drover-session-title renamed) "Fix the build"))))))
 
+(ert-deftest drover-agent-shell-test-rename-tells-the-agent ()
+  "A title given goes to the agent once, as soon as the shell has a session.
+A refusal is told, and the title stays the shell's."
+  (drover-agent-shell-test-with
+    (let ((requests nil))
+      (cl-letf (((symbol-function 'acp-send-request)
+                 (lambda (&rest arguments) (push arguments requests))))
+        ;; Renamed: the agent is told at once.
+        (let ((shell (drover-agent-shell-test-followed 'claude-code "renamed")))
+          (with-current-buffer shell
+            (map-put! agent-shell--state :client 'client))
+          (drover-rename (drover-agent-shell-test-session shell) "Fix the build")
+          (should (equal (mapcar (lambda (request) (plist-get request :request)) requests)
+                         '(((:method . "session/set_title")
+                            (:params (sessionId . "acp-session") (title . "Fix the build"))))))
+          (should (eq (plist-get (car requests) :client) 'client))
+          (funcall (plist-get (car requests) :on-success) nil)
+          ;; The same title again is not sent again.
+          (drover-agent-shell--tell-title shell)
+          (should (length= requests 1))
+          ;; Refused: told, the title kept.
+          (drover-rename (drover-agent-shell-test-session shell) "Fix the tests")
+          (funcall (plist-get (car requests) :on-failure) '((code . -32601) (message . "Method not found")) nil)
+          (should (equal drover-agent-shell-test--warnings
+                         '("The agent of Fix the tests did not take the title (Method not found); only its shell shows it")))
+          (should (equal (drover-session-title (drover-agent-shell-test-session shell)) "Fix the tests")))
+        ;; Given before the session began: sent as it begins.
+        (setq requests nil)
+        (let ((shell (drover-agent-shell-test-shell 'codex "starting")))
+          (with-current-buffer shell
+            (map-put! agent-shell--state :client 'client)
+            (drover-agent-shell--setup))
+          (drover-agent-shell--set-title shell "Probe the login")
+          (should-not requests)
+          (drover-agent-shell-test-initialize shell "thread-1")
+          (with-current-buffer shell
+            (drover-agent-shell--on-event '((:event . init-session))))
+          (should (equal (mapcar (lambda (request) (plist-get request :request)) requests)
+                         '(((:method . "session/set_title")
+                            (:params (sessionId . "thread-1") (title . "Probe the login")))))))))))
+
 (ert-deftest drover-agent-shell-test-viewport-shows-its-shell ()
   "A viewport tells drover it shows its shell's session, though it is not its buffer."
   (drover-agent-shell-test-with
