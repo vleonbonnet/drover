@@ -986,11 +986,7 @@ says so."
 Nil when its newest message ended no turn, or the user saw it since (see
 `drover-transcript-unseen-p'), as they do marking it seen, opening it,
 or looking at a front end following it."
-  (let ((outcome (plist-get data :outcome)))
-    (and (memq outcome '(done failed))
-         (drover-transcript-unseen-p drover-claude-code-transcripts--name (plist-get data :id)
-                                     (plist-get data :ended))
-         outcome)))
+  (drover-transcript-ended-unseen drover-claude-code-transcripts--name data))
 
 (defun drover-claude-code-transcripts--status (id &optional data)
   "Return (STATUS REQUESTS DETAIL BACKGROUND) of conversation ID, as run.
@@ -1382,34 +1378,22 @@ default, for a front end following it.  The backend's :recorded-run."
                                 :effort-default (drover-claude-code-default-effort-p model effort catalog)))
               (drover-claude-code-transcripts--ran-on data catalog)))))
 
-(defun drover-claude-code-transcripts--seen-now (id)
-  "Return when the user sees conversation ID now, as its transcript dates replies.
-Now, or its newest reply's time when later, as a clock ahead of this
-one dates it: the reply the user sees is seen."
-  (max (float-time) (or (plist-get (drover-claude-code-transcripts--data id) :ended) 0)))
-
 (defun drover-claude-code-transcripts--mark-seen (session)
   "Mark the ended turn of the conversation of SESSION seen.
 It is noted for good (see `drover-transcript-mark-seen'): the
 conversation idles.  The backend's :mark-seen."
   (let ((id (car (drover-claude-code-transcripts--split (drover-session-id session)))))
-    (when (drover-transcript-mark-seen drover-claude-code-transcripts--name id
-                                       (drover-claude-code-transcripts--seen-now id))
+    (when (drover-transcript-mark-turn-seen (drover-claude-code-transcripts--current-index) id
+                                            (drover-claude-code-transcripts--file id))
       (drover-backend-changed 'claude-code id))))
 
 (defun drover-claude-code-transcripts--recorded-seen (id)
   "Note that the user saw conversation ID, which a front end follows, idle.
-Noted only when a reply would otherwise show unseen once the front end
-lets it go, or the transcript changed since read, which may hold one: so
-that a front end reporting the same conversation over and over writes
-nothing.  The backend's :recorded-seen."
-  (let* ((file (drover-claude-code-transcripts--file id))
-         (data (and file (drover-transcript-lookup (drover-claude-code-transcripts--current-index) file))))
-    (when (or (null data)
-              (drover-claude-code-transcripts--unseen data)
-              (drover-transcript-check (drover-claude-code-transcripts--current-index) file))
-      (drover-transcript-mark-seen drover-claude-code-transcripts--name id
-                                   (drover-claude-code-transcripts--seen-now id)))))
+See `drover-transcript-note-followed-seen'.  The backend's
+:recorded-seen."
+  (drover-transcript-note-followed-seen (drover-claude-code-transcripts--current-index) id
+                                        (drover-claude-code-transcripts--file id)
+                                        #'drover-claude-code-transcripts--unseen))
 
 (defun drover-claude-code-transcripts--split (id)
   "Return (CONVERSATION . AGENT) of ID, AGENT nil for a conversation."

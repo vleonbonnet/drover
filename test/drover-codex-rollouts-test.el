@@ -432,6 +432,33 @@ told, and without the CLI they stay, which is told."
   (let ((session (drover-find 'codex id)))
     (list (drover-session-status session) (drover-session-since session) (drover-session-detail session))))
 
+(ert-deftest drover-codex-rollouts-test-front-end-saw ()
+  "A turn the user saw in a front end is seen once the front end lets it go.
+As for Claude Code's conversations: a front end following the
+conversation reports it idle once its turn was seen."
+  (drover-codex-rollouts-test-with
+    (let* ((start (+ (ffloor (float-time)) 10000))
+           (project (expand-file-name "work/" home))
+           (id drover-codex-rollouts-test-a)
+           (following nil))
+      (drover-fixture-codex id project :start start)
+      (drover-codex-rollouts-test-since (- start 100))
+      (drover-codex-rollouts-test-scan)
+      (cl-flet ((shell () (drover-session-create :backend 'shell :id "shell-1" :status 'idle
+                                                 :engine 'codex :engine-id id)))
+        (drover-test-register-simple 'shell (lambda () (and following (list (shell))))
+                                     :session (lambda (_id) (and following (shell))))
+        (drover-index)
+        (should (eq (drover-session-status (drover-index-session (cons 'codex id))) 'done))
+        ;; A shell follows it, its turn seen, then lets it go.
+        (setq following t)
+        (drover-backend-changed 'shell "shell-1")
+        (drover-changed-now)
+        (setq following nil)
+        (drover-backend-changed 'shell "shell-1")
+        (drover-changed-now)
+        (should (eq (drover-session-status (drover-index-session (cons 'codex id))) 'idle))))))
+
 (ert-deftest drover-codex-rollouts-test-turn-ended ()
   "A turn that completed unseen is done, one ending in an error failed, until seen.
 One the user interrupted, or cut in the middle, is idle; a turn of

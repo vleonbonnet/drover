@@ -1001,6 +1001,41 @@ of NAME, whichever is later."
   "Return non-nil when a reply at TIME of conversation ID of index NAME is unseen."
   (and (numberp time) (> time (drover-transcript-seen-time name id))))
 
+(defun drover-transcript-ended-unseen (name data)
+  "Return how the conversation of DATA ended, `done' or `failed', unless seen.
+NAME names its index.  Nil when its newest message ended no turn, or
+the user saw it since (see `drover-transcript-unseen-p'): marking it
+seen, opening it, or looking at a front end following it."
+  (let ((outcome (plist-get data :outcome)))
+    (and (memq outcome '(done failed))
+         (drover-transcript-unseen-p name (plist-get data :id) (plist-get data :ended))
+         outcome)))
+
+(defun drover-transcript-seen-now (data)
+  "Return when the user sees the conversation read as DATA now, as dated there.
+Now, or the time of its newest reply when later, as a clock ahead of
+this one dates it: the reply the user sees is seen.  DATA may be nil."
+  (max (float-time) (or (plist-get data :ended) 0)))
+
+(defun drover-transcript-mark-turn-seen (index id file)
+  "Mark the ended turn of conversation ID of INDEX seen, for good.
+FILE records it, or nil.  Return non-nil when that is later than noted:
+its backend then tells it changed.  A backend's :mark-seen."
+  (drover-transcript-mark-seen (drover-transcript-index-name index) id
+                               (drover-transcript-seen-now (and file (drover-transcript-lookup index file)))))
+
+(defun drover-transcript-note-followed-seen (index id file unseen)
+  "Note that the user saw conversation ID of INDEX, followed by a front end, idle.
+FILE records it, or nil.  Noted only when UNSEEN, a function of what
+was read of FILE, tells a reply would show unseen once the front end
+lets the conversation go, or FILE changed since read, which may hold
+one: a front end reporting the same conversation over and over writes
+nothing.  A backend's :recorded-seen."
+  (let ((data (and file (drover-transcript-lookup index file))))
+    (when (or (null data) (funcall unseen data) (drover-transcript-check index file))
+      (drover-transcript-mark-seen (drover-transcript-index-name index) id
+                                   (drover-transcript-seen-now data)))))
+
 (defun drover-transcript-mark-seen (name id &optional time)
   "Note that the user saw conversation ID of the index NAME at TIME.
 TIME defaults to now.  Return non-nil when that is later than noted."

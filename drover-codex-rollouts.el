@@ -462,12 +462,8 @@ appended to: Codex appends a line per name given."
 Nil when its newest event ended no turn, the user saw it since (see
 `drover-transcript-unseen-p'), or `codex exec' ran it, whose reply went
 to the program running it."
-  (let ((outcome (plist-get data :outcome)))
-    (and (memq outcome '(done failed))
-         (not (member (plist-get data :source) '("exec" "mcp")))
-         (drover-transcript-unseen-p drover-codex-rollouts--name (plist-get data :id)
-                                     (plist-get data :ended))
-         outcome)))
+  (and (not (member (plist-get data :source) '("exec" "mcp")))
+       (drover-transcript-ended-unseen drover-codex-rollouts--name data)))
 
 (defun drover-codex-rollouts--context-limit (data model)
   "Return the context window of the conversation of DATA, running MODEL, or nil.
@@ -597,30 +593,21 @@ backend's :recorded-run."
   (when-let* ((data (drover-codex-rollouts--data id)))
     (drover-codex-rollouts--ran-on data)))
 
-(defun drover-codex-rollouts--seen-now (id)
-  "Return when the user sees conversation ID now, as its rollout dates events.
-Now, or its newest event's time when later (see
-`drover-claude-code-transcripts--seen-now')."
-  (max (float-time) (or (plist-get (drover-codex-rollouts--data id) :ended) 0)))
-
 (defun drover-codex-rollouts--mark-seen (session)
   "Mark the ended turn of the conversation of SESSION seen, for good.
 The backend's :mark-seen."
   (let ((id (drover-session-id session)))
-    (when (drover-transcript-mark-seen drover-codex-rollouts--name id
-                                       (drover-codex-rollouts--seen-now id))
+    (when (drover-transcript-mark-turn-seen (drover-codex-rollouts--current-index) id
+                                            (drover-codex-rollouts--file id))
       (drover-backend-changed 'codex id))))
 
 (defun drover-codex-rollouts--recorded-seen (id)
   "Note that the user saw conversation ID, which a front end follows, idle.
-As `drover-claude-code-transcripts--recorded-seen' notes it.  The
-backend's :recorded-seen."
-  (let* ((file (drover-codex-rollouts--file id))
-         (data (and file (drover-transcript-lookup (drover-codex-rollouts--current-index) file))))
-    (when (or (null data)
-              (drover-codex-rollouts--unseen data)
-              (drover-transcript-check (drover-codex-rollouts--current-index) file))
-      (drover-transcript-mark-seen drover-codex-rollouts--name id (drover-codex-rollouts--seen-now id)))))
+See `drover-transcript-note-followed-seen'.  The backend's
+:recorded-seen."
+  (drover-transcript-note-followed-seen (drover-codex-rollouts--current-index) id
+                                        (drover-codex-rollouts--file id)
+                                        #'drover-codex-rollouts--unseen))
 
 (defun drover-codex-rollouts--session (id)
   "Return the record of conversation ID, as :sessions lists it, or nil.
