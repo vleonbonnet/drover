@@ -356,6 +356,95 @@ drover-remote-items-test.el reads and changes the lists of a host that answers."
                                    (should-not (drover-items-review-since
                                                 (drover-index-session '(remote:core . (opencode . "ses_1")))))))))
 
+;;;; The list as a table
+
+(ert-deftest drover-items-test-table ()
+  "Both tools answer the list as a Markdown table drover rendered, for the agent to print.
+A row an item: its number, its status after the side list's icon, its
+title, its link as kept, its sessions with their statuses, and its next
+step while it is open or blocked."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake :directory #'ignore)
+    (drover-items-test-with-tools
+      (let ((drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d"))))
+        ;; A session without a list has no table.
+        (should-not (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))))
+        (let* ((answer (drover-items-test-set
+                        `(((title . "Cache key") (status . "open") (next . "Measure it")
+                           (link . "[[https://example.com/cache][the bug]]"))
+                          ((title . "Vendor | terms") (status . "blocked") (next . "Ask again"))
+                          ((title . "Rotate the keys") (status . "scheduled") (next . "In December"))
+                          ((title . "Old fix") (status . "done") (next . "Nothing"))
+                          ((title . "Drop the cache") (status . "decided"))
+                          ;; A session and no heading.
+                          ((title . "Port the parser") (status . "open") (session . "fake/other"))
+                          ;; A heading, which sets its status: given open, it waits there.
+                          ((title . "Hear back") (status . "open") (heading . "H-WAITING")
+                           (link . ,(format "[[id:%s][Hear from the vendor]]" "H-WAITING"))))
+                        nil :json-false))
+               (table (alist-get 'table answer)))
+          (should (equal (split-string table "\n")
+                         '("| # | Status | Item | Link | Sessions | Next |"
+                           "|---|---|---|---|---|---|"
+                           "| 1 | o open | Cache key | [[https://example.com/cache][the bug]] |  | Measure it |"
+                           "| 2 | x blocked | Vendor \\| terms |  |  | Ask again |"
+                           "| 3 | s scheduled | Rotate the keys |  |  |  |"
+                           "| 4 | v done | Old fix |  |  |  |"
+                           "| 5 | d decided | Drop the cache |  |  |  |"
+                           "| 6 | o open | Port the parser |  | Session other (idle) |  |"
+                           "| 7 | x blocked | Hear back | [[id:H-WAITING][Hear from the vendor]] |  |  |")))
+          ;; The same from the tool that reads, as drover holds the list then.
+          (should (equal (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))) table))
+          (should (equal (alist-get 'count answer) 7))
+          (should (length= (alist-get 'items answer) 7)))
+        ;; What drover holds after the call: a heading done since, a session working, one serving the heading.
+        (drover-items-test-todo file "H-WAITING" "DONE")
+        (drover-task-note-session '(fake . "other") "H-WAITING")
+        (setq drover-test-sessions
+              (list (car drover-test-sessions)
+                    (drover-test-session "other" :engine 'fake :engine-id "conv-other" :status 'working)))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (let ((rows (split-string (alist-get 'table (drover-items-test-set
+                                                     '(((id . 2) (title . "Vendor terms") (status . "open")))
+                                                     nil :json-false))
+                                  "\n")))
+          (should (equal (nth 3 rows) "| 2 | o open | Vendor terms |  |  | Ask again |"))
+          (should (equal (nth 7 rows) "| 6 | o open | Port the parser |  | Session other (working) |  |"))
+          (should (equal (nth 8 rows)
+                         "| 7 | v done | Hear back | [[id:H-WAITING][Hear from the vendor]] | Session other (working) |  |")))
+        ;; An archived session is told so; past three, how many more.
+        (cl-letf (((symbol-function 'drover-items-sessions)
+                   (lambda (item)
+                     (and (eql (plist-get item :id) 1)
+                          (list (drover-test-session "a" :status 'working)
+                                (drover-test-session "b" :status 'waiting)
+                                (drover-test-session "c" :status 'idle :archived 1.0)
+                                (drover-test-session "d" :status 'idle)
+                                (drover-test-session "e" :status 'idle))))))
+          (should (string-search "| Session a (working); Session b (waiting); Session c (archived); +2 more |"
+                                 (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))))))
+        ;; An icon that is none leaves the word alone.
+        (let ((drover-items-status-icons nil))
+          (should (string-search "| 4 | done | Old fix |"
+                                 (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))))))
+        ;; Cut at its bound: whole rows, the last telling how many items were left out.
+        (let* ((whole (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))))
+               (drover-anvil-table-limit 330)
+               (cut (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))))
+               (rows (split-string cut "\n")))
+          (should (length> whole 330))
+          (should-not (length> cut 330))
+          ;; Three rows fit, with the row telling of the four others.
+          (should (equal (butlast rows) (seq-take (split-string whole "\n") 5)))
+          (should (equal (car (last rows)) "| … | | 4 more items, left out of this table | | | |"))
+          ;; The items themselves are all told.
+          (should (length= (alist-get 'items (drover-anvil-test-json (drover-anvil--tool-items))) 7))
+          ;; One left out is one item.
+          (let ((drover-anvil-table-limit (- (length whole) 10)))
+            (should (string-suffix-p "| … | | 1 more item, left out of this table | | | |"
+                                     (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))))))))))
+
 ;;;; The sessions serving a heading
 
 (ert-deftest drover-items-test-archived-sessions ()

@@ -1395,7 +1395,17 @@ told again, the user asking nothing."
       (should (equal (alist-get 'heading third)
                      '((id . "H-WAITING") (title . "Hear from the vendor") (found . t))))
       (should (equal (mapcar (lambda (session) (alist-get 'key session)) (alist-get 'sessions third))
-                     '("remote:agent/fake/s1"))))
+                     '("remote:agent/fake/s1")))
+      ;; The table, of what that host told: the status its heading gives, the session serving it there.
+      (let ((drover-items-status-icons '((open . "o") (blocked . "x") (done . "v"))))
+        (should (equal (split-string (alist-get 'table (drover-remote-items-test-tool
+                                                        #'drover-anvil--tool-items "remote:agent/fake/s0"))
+                                     "\n")
+                       '("| # | Status | Item | Link | Sessions | Next |"
+                         "|---|---|---|---|---|---|"
+                         "| 1 | o open | Cache key |  |  |  |"
+                         "| 2 | v done | Old fix |  |  |  |"
+                         "| 3 | x blocked | Vendor |  | Session s1 (idle) |  |")))))
     ;; Given there: one added, one updated, the others kept.
     (let* ((answer (drover-remote-items-test-tool
                     #'drover-anvil--tool-items-set
@@ -1407,7 +1417,9 @@ told again, the user asking nothing."
       (should (equal (mapcar (lambda (item) (alist-get 'id item)) items) '(1 2 3 4)))
       (should (equal (alist-get 'title (car items)) "Cache key, sharper"))
       (should (equal (alist-get 'status (car items)) "blocked"))
-      (should (equal (alist-get 'next (nth 3 items)) "Check it there")))
+      (should (equal (alist-get 'next (nth 3 items)) "Check it there"))
+      ;; And the table of the list as kept there.
+      (should (string-search "| From another host |  |  | Check it there |" (alist-get 'table answer))))
     (let ((there (drover-remote-items-test-there)))
       (should (equal (mapcar #'cadr there) '("Cache key, sharper" "Old fix" "Vendor" "From another host")))
       (should (equal (nth 2 (car there)) "blocked")))

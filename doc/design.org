@@ -1544,6 +1544,16 @@ An item tells a session without a heading too: the one it records (=:session=), 
 
 The answer, as =drover-session-items= gives it, tells each item's computed status, its heading's title and whether it was found, the session it records, by its link, its sessions, one archived told as such, where it goes (=subagent= among the places) and whether the user chose that, its place and when it was sent.  =drover-session-items= looks for the headings not found first, so that its statuses are the headings'.
 
+Both answers also carry =table=, the list as a Markdown table (=drover-anvil--items-table=).  The user asked that =/threads= show the list in the conversation once drover took it, to quote a line of it without going to the side list.  A front end such as a Claude Code terminal shows only what the agent prints, so the agent must print it; but the first design failed because a table the agent writes is the agent's memory (see above).  So drover renders the table from what it holds after the call, and the agent prints it as returned.
+
+| Choice             | Built                                                                                                                                         | Why                                                                                     |
+|--------------------+-----------------------------------------------------------------------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------|
+| What a row holds   | number, status, title, link, sessions with their statuses, next step while the item is open or blocked (=drover-anvil--table-row=)           | what the user reads to choose a line to quote; the note and the place stay in =items=   |
+| The status         | the side list's icon, then the word; an icon set to nothing leaves the word                                                                   | the conversation then reads as the side list does, and the word survives a font without the icon |
+| The link           | as the item holds it, an Org link                                                                                                             | the user's sessions show Org links, and a row quoted keeps a link that opens            |
+| A cell             | one line, a bar escaped                                                                                                                       | a bar or a newline would break the row                                                  |
+| The bound          | 12,000 characters (=drover-anvil-table-limit=), whole rows, the last telling how many items were left out                                     | the agent prints every character; 100 rows may reach 170 kB by the bounds of their fields |
+
 The descriptions of both tools, and the notes of their answers, say what each does and nothing more.  They told agents to hand drover the list "rather than print it", that the user's choices "come back as a prompt", and where an item could go: an agent reading them acted on it before the user asked.  A test reads the descriptions Anvil serves, and fails on a word of handing off.
 
 ** Reviews

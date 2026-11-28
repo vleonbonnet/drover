@@ -1435,6 +1435,19 @@ Both tools serve a session of another host, by its key, such as =remote:core/ope
 
 =drover-session-items= returns the list of a session, the caller's by default.  Each item tells its number (=id=), =title=, =status=, =link=, =next=, =note=, =heading= (its ID, title, and whether drover found it), the =session= it records, by its link, its =sessions= (the one it records, then those serving its heading, each with its key, link, title and status, and =archived= for one archived since), where it goes (=goes=: =keep=, =subagent=, =session=, =fork= or =save=, or =none= for an item done or decided), whether you chose that (=chosen_by=: =user=, or =default= while it stays unchosen), the =place= of its heading, and when it was =sent=.  The tool waits up to ten seconds for the archived sessions that a harness is fetching.
 
+Both tools also return =table=: the list as a Markdown table that drover rendered.  It is for the agent to print exactly as returned, so that you read the list in the conversation and can quote a row of it.  The text is what drover holds after the call, not what the agent remembers.
+
+| Column     | What it holds                                                                                              |
+|------------+------------------------------------------------------------------------------------------------------------|
+| =#=        | the item's number                                                                                          |
+| =Status=   | the icon of its status in the side list (=drover-items-status-icons=), then the word; the heading's status for an item with a heading |
+| =Item=     | its title                                                                                                  |
+| =Link=     | its link as the item holds it, an Org link such as =[[id:ID][title]]=                                       |
+| =Sessions= | the session that took it and those serving its heading, each with its status, =archived= for one archived; three named, then how many more |
+| =Next=     | its next step, while it is open or blocked                                                                 |
+
+The table holds 12,000 characters at most (=drover-anvil-table-limit=).  Past that, its last row tells how many items were left out; =items= still holds them all.  A session without a list has no table.
+
 ** Forks
 
 =drover-session-fork= forks through the session's harness: OpenCode's service, a new claude-code-ide terminal (for a conversation of Claude Code no front end shows too), agent-shell when its agent forks.  The fork holds the conversation so far.  Its first prompt is the original's, so =task= links it to its heading (see [[*Sessions of tasks, and projects][Sessions of tasks, and projects]]).  A session whose harness cannot fork, such as Codex's or another host's, is refused, the harness named, and nothing else starts in its place.
