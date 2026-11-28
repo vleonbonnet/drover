@@ -2768,11 +2768,9 @@ See `drover-remote-test-opened'."
       (kill-buffer mirror))))
 
 (ert-deftest drover-remote-test-send-to-a-turn-running ()
-  "A prompt sent to another host's session whose turn runs waits there, queued, and goes once it ends: never lost, said so."
+  "A prompt sent to another host's session whose turn runs goes at once, as one sent there does."
   (skip-unless (drover-remote-test--ptys-p))
   (drover-remote-test-with nil
-    ;; Its conversations linked, as a terminal's of Claude Code are: the
-    ;; queue there names them.
     (drover-remote-test-start-full dir "DROVER_AGENT_LINKABLE=1")
     (drover-remote-test-command "sessions" :n 3)
     (drover-remote-test-command "terminal" :id "s1")
@@ -2792,23 +2790,50 @@ See `drover-remote-test-opened'."
       (cl-letf (((symbol-function 'message)
                  (lambda (format-string &rest args)
                    (when format-string (push (apply #'format format-string args) messages)))))
-        (funcall (drover-backend-property 'remote:agent :send) session "after the turn, please" nil)
+        (funcall (drover-backend-property 'remote:agent :send) session "during the turn, please" nil)
+        (drover-remote-test-wait (lambda () (seq-some (lambda (text) (string-match-p "took the prompt" text)) messages)))
+        (should (member "Session s1 took the prompt" messages))
+        ;; Its front end has it, the turn still running: nothing waits in that host's queue.
+        (should (equal (nth 2 (car (drover-remote-test-calls "send"))) "during the turn, please"))
+        (should (eq (drover-session-status (drover-remote-test-session "s1")) 'working))
+        (drover-remote-test-settle 0.5)
+        (should-not (seq-some (lambda (text) (string-match-p "queued" text)) messages))
+        (should (length= (drover-remote-test-calls "send") 1))))))
+
+(ert-deftest drover-remote-test-send-to-a-draft ()
+  "A prompt sent to another host's session whose buffer cannot take it waits there, queued.
+It goes once the buffer can take it: never lost, said so once."
+  (skip-unless (drover-remote-test--ptys-p))
+  (drover-remote-test-with nil
+    ;; Its conversations linked, as a terminal's of Claude Code are: the
+    ;; queue there names them.
+    (drover-remote-test-start-full dir "DROVER_AGENT_LINKABLE=1")
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-command "terminal" :id "s1")
+    (drover-remote-test-command "blocker" :id "s1" :why "a draft is in its input")
+    (drover-remote-test-synced 2)
+    (let ((session (drover-remote-test-session "s1"))
+          (messages nil))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (when format-string (push (apply #'format format-string args) messages)))))
+        (funcall (drover-backend-property 'remote:agent :send) session "after the draft, please" nil)
         (drover-remote-test-wait (lambda () (seq-some (lambda (text) (string-match-p "queued the prompt" text)) messages)))
         (should (seq-some (lambda (text)
-                            (string-match-p "on agent queued the prompt: its turn runs: the prompt goes once it ends"
-                                            text))
+                            (string-search "on agent queued the prompt: it cannot take a prompt now (a draft is in its input): the prompt goes once it can"
+                                           text))
                           messages))
         ;; Said once: neither taken, nor told again in a note.
         (drover-remote-test-settle 0.5)
         (should-not (seq-some (lambda (text) (string-match-p "took the prompt\\|queued there" text)) messages))
-        ;; Not sent over the turn.
+        ;; Not sent over the draft.
         (should-not (drover-remote-test-calls "send"))
-        ;; Its turn over there: delivered from that host's queue.
-        (drover-remote-test-command "change" :ids ["s1"] :status "idle" :now t)
+        ;; The draft gone there: delivered from that host's queue.
+        (drover-remote-test-command "blocker" :id "s1")
         (drover-remote-test-wait (lambda () (drover-remote-test-calls "send")) 20)
-        (should (equal (nth 2 (car (drover-remote-test-calls "send"))) "after the turn, please"))))))
+        (should (equal (nth 2 (car (drover-remote-test-calls "send"))) "after the draft, please"))))))
 
-(ert-deftest drover-remote-test-send-to-a-turn-older-viewer ()
+(ert-deftest drover-remote-test-send-to-a-draft-older-viewer ()
   "A viewer of an older drover, told nothing queued in the answer, gets a note saying the prompt waits."
   (skip-unless (drover-remote-test--ptys-p))
   (let ((drover-remote-capabilities (remove "queued" drover-remote-capabilities)))
@@ -2816,41 +2841,45 @@ See `drover-remote-test-opened'."
       (drover-remote-test-start-full dir "DROVER_AGENT_LINKABLE=1")
       (drover-remote-test-command "sessions" :n 2)
       (drover-remote-test-command "terminal" :id "s1")
+      (drover-remote-test-command "blocker" :id "s1" :why "a draft is in its input")
       (drover-remote-test-synced 2)
       (let ((session (drover-remote-test-session "s1"))
             (messages nil))
-        (should (eq (drover-session-status session) 'working))
         (cl-letf (((symbol-function 'message)
                    (lambda (format-string &rest args)
                      (when format-string (push (apply #'format format-string args) messages)))))
-          (funcall (drover-backend-property 'remote:agent :send) session "after the turn, please" nil)
-          (drover-remote-test-wait (lambda () (seq-some (lambda (text) (string-match-p "runs a turn on agent" text)) messages)))
-          (should (seq-some (lambda (text) (string-match-p "the prompt goes once it ends, queued there" text)) messages))
+          (funcall (drover-backend-property 'remote:agent :send) session "after the draft, please" nil)
+          (drover-remote-test-wait (lambda () (seq-some (lambda (text) (string-match-p "queued there" text)) messages)))
+          (should (seq-some (lambda (text)
+                              (string-search "Session s1 on agent cannot take a prompt now (a draft is in its input): it goes once it can, queued there"
+                                             text))
+                            messages))
           (drover-remote-test-settle 0.5)
           (should-not (drover-remote-test-calls "send")))))))
 
-(ert-deftest drover-remote-test-send-to-a-turn-unlinked ()
-  "A prompt for another host's session whose turn runs, its conversation not known yet, is refused there, saying why, and kept here."
+(ert-deftest drover-remote-test-send-to-a-draft-unlinked ()
+  "A prompt for another host's session that cannot take it, its conversation not known yet, is refused.
+The owner says why, and the prompt is kept here."
   (skip-unless (drover-remote-test--ptys-p))
   (drover-remote-test-with nil
     (drover-remote-test-start-full dir)
     (drover-remote-test-command "sessions" :n 2)
     (drover-remote-test-command "terminal" :id "s1")
+    (drover-remote-test-command "blocker" :id "s1" :why "a draft is in its input")
     (drover-remote-test-synced 2)
     (let ((session (drover-remote-test-session "s1"))
           (kill-ring nil)
           (messages nil))
-      (should (eq (drover-session-status session) 'working))
       (cl-letf (((symbol-function 'message)
                  (lambda (format-string &rest args)
                    (when format-string (push (apply #'format format-string args) messages)))))
-        (drover-prompt-send-to session "not over the turn")
+        (drover-prompt-send-to session "not over the draft")
         (drover-remote-test-wait (lambda () (seq-some (lambda (text) (string-match-p "did not take the prompt" text)) messages)))
         (should (seq-some (lambda (text)
-                            (string-match-p "its turn runs, and its conversation is not known yet to queue the prompt; it is in the kill ring"
+                            (string-match-p "a draft is in its input, and its conversation is not known yet to queue the prompt; it is in the kill ring"
                                             text))
                           messages))
-        (should (equal (car kill-ring) "not over the turn"))
+        (should (equal (car kill-ring) "not over the draft"))
         (should-not (drover-remote-test-calls "send"))))))
 
 (ert-deftest drover-remote-test-send-hands-off-once-taken ()

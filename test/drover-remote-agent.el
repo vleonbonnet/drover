@@ -138,6 +138,9 @@
 (defvar drover-remote-agent--handed nil
   "What \"hands-on-ret\" saw, latest first: lists (\"typed\" PEER ID) and (\"here\" ID HOW).")
 
+(defvar drover-remote-agent--blockers (make-hash-table :test #'equal)
+  "Why a session's buffer cannot take a prompt now, by identifier: \"blocker\" sets it.")
+
 (defvar drover-remote-agent--hold nil
   "Non-nil while confirmations are held; then the functions confirming, newest first.")
 
@@ -387,6 +390,8 @@ directory named \"fail\"; in one named \"slow\", a second later."
    :submit (lambda (session text then _else)
              (push (vector "send" (drover-session-id session) text) drover-remote-agent--calls)
              (drover-remote-agent--confirm then))
+   ;; A draft in its input, as a front end tells one.
+   :blocker (lambda (session) (gethash (drover-session-id session) drover-remote-agent--blockers))
    ;; Options applied as a front end would, the agent changing at once.
    :apply-options (lambda (session options then &optional _else)
                     (push (vector "options" (drover-session-id session)
@@ -596,6 +601,13 @@ noted, and their cancellations."
                (cl-incf count))))
          (when (plist-get args :now) (drover-changed-now))
          (funcall reply (list :changed count))))
+      ("blocker"
+       ;; The buffer of session ID cannot take a prompt now, WHY saying
+       ;; why, as a draft in its input has it; without WHY, it can again.
+       (if (plist-get args :why)
+           (puthash (plist-get args :id) (plist-get args :why) drover-remote-agent--blockers)
+         (remhash (plist-get args :id) drover-remote-agent--blockers))
+       (funcall reply (list :ok t)))
       ("add"
        (seq-doseq (id (plist-get args :ids))
          (drover-remote-agent--set id (drover-remote-agent--session
