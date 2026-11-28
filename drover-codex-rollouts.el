@@ -481,15 +481,10 @@ effective_context_window_percent), as Codex computes it."
 
 (defun drover-codex-rollouts--provider (data)
   "Return the provider of the conversation of DATA, as arguments of a record.
-The one its session's metadata names, OpenAI unless another is told."
-  (let ((id (or (plist-get data :provider-id) "openai")))
-    (drover-transcript-provider id (pcase id
-                                     ("openai" "OpenAI")
-                                     ("azure" "Azure")
-                                     ("ollama" "Ollama")
-                                     ("lmstudio" "LM Studio")
-                                     ("oss" "OSS")
-                                     (_ id)))))
+The one its session's metadata names, else Codex's default, named as
+Codex names it (see `drover-codex-provider-name')."
+  (let ((id (or (plist-get data :provider-id) drover-codex-default-provider)))
+    (drover-transcript-provider id (drover-codex-provider-name id))))
 
 (defun drover-codex-rollouts--ran-on (data &optional models)
   "Return what the conversation of DATA ran on, as arguments of a record.

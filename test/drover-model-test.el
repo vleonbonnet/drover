@@ -18,6 +18,7 @@
 ;;; Code:
 
 (require 'drover-test-helpers)
+(require 'drover-selection)
 (require 'drover-model)
 
 (defmacro drover-model-test-reading (answers &rest body)
@@ -36,6 +37,26 @@ table's metadata."
        ,@body)))
 
 ;;;; Models
+
+(ert-deftest drover-model-test-engine-providers ()
+  "An engine names its providers, which drover maps both ways, whatever the engine."
+  (drover-test-with-engines
+    (drover-test-register-engine 'native :providers '(("acme" . "Acme Cloud") ("local" . "Local"))
+                                 :default-provider "acme")
+    (drover-test-register-engine 'endpoint :providers '(("acme" . "Acme Cloud")))
+    (should (equal (drover-engine-provider-id 'native "Acme Cloud") "acme"))
+    (should (equal (drover-engine-provider-name 'native "local") "Local"))
+    ;; Unlisted: the name or identifier itself.
+    (should (equal (drover-engine-provider-id 'native "Other") "Other"))
+    (should (equal (drover-engine-provider-name 'native "other") "other"))
+    ;; Unnamed: the default, or none, as a custom endpoint's.
+    (should (equal (drover-engine-provider-id 'native nil) "acme"))
+    (should (equal (drover-engine-provider-name 'native nil) "Acme Cloud"))
+    (should-not (drover-engine-provider-id 'endpoint nil))
+    (should-not (drover-engine-provider-name 'endpoint nil))
+    ;; The selection asks the engine.
+    (should (equal (drover-selection-provider 'native (drover-model-create :id "m" :provider-name "Local"))
+                   "local"))))
 
 (ert-deftest drover-model-test-engines-for ()
   "Qualified engines run any provider's model; the others their family's."

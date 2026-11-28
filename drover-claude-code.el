@@ -997,6 +997,15 @@ supports; a model without effort levels runs none."
        supported
        (seq-some (lambda (layer) (alist-get 'maxEffortLevel (cdr layer))) layers)))))
 
+(defconst drover-claude-code-providers
+  '(("anthropic" . "Anthropic")
+    ("amazon-bedrock" . "Amazon Bedrock")
+    ("google-vertex-anthropic" . "Google Vertex AI")
+    ("azure-anthropic" . "Azure AI Foundry"))
+  "Claude Code's providers, by OpenCode's identifier, and their names.
+The names `drover-claude-code--provider-name' gives; the engine's
+:providers (see `drover-register-engine').")
+
 (defun drover-claude-code--provider-name (layers)
   "Return the serving provider named by the environment and settings LAYERS.
 A custom endpoint tells no provider identity, so returns nil."
@@ -1408,7 +1417,9 @@ a file left is removed, so that the hook takes nothing twice.  The
                           :changes #'drover-claude-code-changes
                           :export #'drover-claude-code--export
                           :import #'drover-claude-code--import
-                          :record-directory #'drover-claude-code--record-directory))
+                          :record-directory #'drover-claude-code--record-directory
+                          ;; A custom endpoint tells none: no default.
+                          :providers drover-claude-code-providers))
 
 (drover-claude-code--register)
 

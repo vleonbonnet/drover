@@ -69,16 +69,7 @@ the identity returned here is canonicalized."
 A native engine may know its provider by name without accepting a
 provider-qualified model identifier."
   (or (drover-model-provider-id model)
-      (pcase engine
-        ('codex (let ((name (drover-model-provider-name model)))
-                  (if (member name '(nil "OpenAI")) "openai" name)))
-        ('claude-code (pcase (drover-model-provider-name model)
-                        ("Anthropic" "anthropic")
-                        ("Amazon Bedrock" "amazon-bedrock")
-                        ("Google Vertex AI" "google-vertex-anthropic")
-                        ("Azure AI Foundry" "azure-anthropic")
-                        (name name)))
-        ('gemini-cli "google"))))
+      (drover-engine-provider-id engine (drover-model-provider-name model))))
 
 (defun drover-selection-effort (variant)
   "Return the effort symbol the native VARIANT describes."

@@ -102,6 +102,21 @@ Codex's models cache.  The effort is a symbol."
               ((stringp level)))
     (intern level)))
 
+(defconst drover-codex-providers
+  '(("openai" . "OpenAI") ("azure" . "Azure") ("ollama" . "Ollama")
+    ("lmstudio" . "LM Studio") ("oss" . "OSS"))
+  "Codex's providers: its model_provider values, and their names.
+The engine's :providers (see `drover-register-engine').")
+
+(defconst drover-codex-default-provider "openai"
+  "The provider of a Codex model whose settings name none.")
+
+(defun drover-codex-provider-name (id)
+  "Return the name of Codex's provider ID, its default's without ID.
+As `drover-codex-providers' names it, else ID itself."
+  (let ((id (or id drover-codex-default-provider)))
+    (or (alist-get id drover-codex-providers nil nil #'equal) id)))
+
 (defun drover-codex-model (id &optional config name)
   "Return the `drover-model' of Codex model ID.
 Codex's models cache names it and gives its reasoning levels as
@@ -111,7 +126,7 @@ is the effort a new session runs it at with CONFIG, Codex's settings
   (let ((entry (drover-codex--catalog-model id))
         (provider (cdr (assoc "model_provider" config))))
     (drover-model-create
-     :provider-name (if (member provider '(nil "openai")) "OpenAI" provider)
+     :provider-name (drover-codex-provider-name provider)
      :id id
      :name (or (alist-get 'display_name entry) name)
      :variants (mapcar (lambda (level) (list (intern (alist-get 'effort level))))
@@ -604,7 +619,9 @@ arrived.  THEN gets ID, ELSE why it could not.  The engine's :import."
                           :changes #'drover-codex-changes
                           :export #'drover-codex--export
                           :import #'drover-codex--import
-                          :record-directory #'drover-codex--record-directory))
+                          :record-directory #'drover-codex--record-directory
+                          :providers drover-codex-providers
+                          :default-provider drover-codex-default-provider))
 
 (drover-codex--register)
 

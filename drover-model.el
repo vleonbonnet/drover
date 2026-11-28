@@ -351,6 +351,15 @@ NAME is the agent program sessions run, such as `opencode',
              `drover-review-fetch' tells them, or (:failure MESSAGE).
              It must never wait.  The review of a session shows them
              (see `drover-review').
+ :providers  The providers the engine runs models through, an alist
+             (ID . NAME): their identifiers, as OpenCode spells them,
+             and the names the engine's records and settings give
+             them (see `drover-engine-provider-id' and
+             `drover-engine-provider-name').
+ :default-provider
+             The identifier of the provider serving a model whose
+             provider the engine names none of, or nil when such a
+             provider is unknown, as a custom endpoint's.
 
 Every property is optional.  Registering NAME again replaces its
 properties and keeps its place."
@@ -377,6 +386,21 @@ others in the order they registered."
 (defun drover-engine-property (engine property)
   "Return PROPERTY of ENGINE, nil when ENGINE is not registered."
   (plist-get (alist-get engine drover--engines) property))
+
+(defun drover-engine-provider-id (engine name)
+  "Return the identifier of the provider ENGINE names NAME, or nil.
+As ENGINE's :providers tell it; NAME itself when they do not list it,
+an identifier already; without NAME, ENGINE's :default-provider."
+  (if name
+      (or (car (rassoc name (drover-engine-property engine :providers))) name)
+    (drover-engine-property engine :default-provider)))
+
+(defun drover-engine-provider-name (engine id)
+  "Return the name ENGINE gives the provider of identifier ID, or nil.
+As ENGINE's :providers tell it; ID itself when they do not list it;
+without ID, that of ENGINE's :default-provider."
+  (let ((id (or id (drover-engine-property engine :default-provider))))
+    (and id (or (alist-get id (drover-engine-property engine :providers) nil nil #'equal) id))))
 
 (defun drover-engine-build-agent (engine)
   "Return the agent a session of ENGINE switches to, to carry out its plan, or nil.

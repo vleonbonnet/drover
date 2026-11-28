@@ -85,7 +85,7 @@
       (should (equal (drover-model-id model) "o4-mini"))
       ;; A provider other than OpenAI names itself; without a cache
       ;; entry, the model has no name nor default, and unknown variants.
-      (should (equal (drover-model-label model) "azure: o4-mini"))
+      (should (equal (drover-model-label model) "Azure: o4-mini"))
       (should-not (drover-model-variants model))
       (should-not (drover-model-variants-known model))
       (should-not (drover-model-default-variant model))

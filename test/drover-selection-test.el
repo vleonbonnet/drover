@@ -9,6 +9,7 @@
 (require 'drover-selection)
 (require 'drover-prompt)
 (require 'drover-schedule)
+(require 'drover-claude-code)
 
 (defmacro drover-selection-test-with (&rest body)
   "Run BODY with Astra offered by two engines and two providers."
@@ -150,6 +151,8 @@ catalogs; the boundary cases keep normalization from merging editions.")
           (result (drover-selection-resolve 'claude-code saved nil (list native) t)))
      (should (eq (plist-get (plist-get result :options) :model) native))
      (should (equal (drover-model-id-for native 'claude-code 'agent-shell) "opus"))
+     ;; As the engine registered names its providers.
+     (drover-claude-code--register)
      (should (equal (drover-selection-providers (list (list 'claude-code native)) "claude-opus-5.5")
                     '(("Anthropic" . "anthropic"))))
      (let ((drover-selection-model-aliases '((("custom" . "deployment") . "claude-opus-5.5"))))

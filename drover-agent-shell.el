@@ -1986,7 +1986,8 @@ see `drover-recorded-run'.  The backend's :caches."
    :submit #'drover-agent-shell--deliver)
   ;; Another package may describe Gemini CLI better: keep its registration.
   (unless (memq 'gemini-cli (drover-engines))
-    (drover-register-engine 'gemini-cli :label "Gemini CLI")
+    (drover-register-engine 'gemini-cli :label "Gemini CLI"
+                            :providers '(("google" . "Google")) :default-provider "google")
     (setq drover-agent-shell--gemini-registered t))
   (pcase-dolist (`(,engine ,depth ,function) drover-agent-shell--model-sources)
     (drover-register-model-source engine function depth t))
