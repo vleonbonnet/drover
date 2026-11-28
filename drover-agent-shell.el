@@ -95,7 +95,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 37))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 39))
   (load "drover-core" nil t))
 
 ;; Drover does not require agent-shell, so this file compiles without
@@ -1708,21 +1708,20 @@ the shell goes.  The backend's :close."
         (setq drover-agent-shell--held nil))
       (drover-agent-shell--close buffer))))
 
-(defun drover-agent-shell--delete (session)
+(defun drover-agent-shell--delete (session &optional then else)
   "Delete SESSION for good, through its agent, then close its shell.
 The agent deletes the session as ACP's session/delete asks, all it
 keeps of it included, such as Claude Code's transcripts; an agent that
 cannot is reported, and its shell kept.  The request is answered later:
-the shell goes once the agent deleted the session.  Codex's agent
-leaves the conversations of its subagents, which drover then deletes
-with Codex's CLI (see `drover-codex-rollouts-delete-subagents').  The
-backend's :delete."
+the shell goes once the agent deleted the session, then THEN is called;
+ELSE, with what was refused, a string, when the agent refused.  What an
+agent leaves, such as Codex's conversations of subagents, drover deletes
+then (see `drover-recorded-deleted').  The backend's :delete, which
+confirms (:delete-confirms)."
   (let* ((buffer (drover-agent-shell--live-buffer session))
          (title (drover-session-display-title session))
          (acp (or (drover-agent-shell--acp-session buffer)
-                  (user-error "%s has no session to delete yet" title)))
-         (codex (and (eq (drover-session-engine session) 'codex)
-                     (or (drover-session-engine-id session) (cdr acp)))))
+                  (user-error "%s has no session to delete yet" title))))
     (acp-send-request
      :client (car acp)
      :request (acp-make-session-delete-request :session-id (cdr acp))
@@ -1730,12 +1729,15 @@ backend's :delete."
                    (drover-with-reporting "agent-shell delete"
                      (when (buffer-live-p buffer)
                        (drover-agent-shell--close buffer))
-                     (when codex
-                       (drover-codex-rollouts-delete-subagents codex title))))
+                     (when then
+                       (funcall then))))
      :on-failure (lambda (error &rest _)
                    (drover-with-reporting "agent-shell delete"
-                     (drover-warn "The agent of %s did not delete its session (%s); its shell stays"
-                                  title (or (and (consp error) (map-elt error 'message)) error)))))))
+                     (let ((refusal (format "its agent did not delete its session (%s); its shell stays"
+                                            (or (and (consp error) (map-elt error 'message)) error))))
+                       (if else
+                           (funcall else refusal)
+                         (drover-warn "Could not delete %s: %s" title refusal))))))))
 
 (defun drover-agent-shell--supports (session operation)
   "Return non-nil when OPERATION applies to SESSION.
@@ -1970,6 +1972,7 @@ see `drover-recorded-run'.  The backend's :caches."
    :fork-hidden #'drover-agent-shell--fork-hidden
    :compact #'drover-agent-shell--compact
    :delete #'drover-agent-shell--delete
+   :delete-confirms t
    :supports #'drover-agent-shell--supports
    :engines #'drover-agent-shell--engines
    :create #'drover-agent-shell--create

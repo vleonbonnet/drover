@@ -75,7 +75,7 @@
 (require 'drover-command)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 28))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 39))
   (load "drover-core" nil t))
 
 (defcustom drover-codex-program "codex"
@@ -916,17 +916,24 @@ Without the CLI, they stay, which a warning tells."
                             (drover-codex-rollouts--look-soon)))))
             (next ids)))))))
 
-(defun drover-codex-rollouts--delete (session)
+(defun drover-codex-rollouts--delete (session &optional then else)
   "Delete the conversation of SESSION with \"codex delete --force\".
 Drover asked the user already: without --force, the CLI refuses to
 delete without a terminal to ask in.  A CLI too old to know --force
-deletes without it.  Once it is deleted, its subagents' conversations
-are too (see `drover-codex-rollouts-delete-subagents').  The backend's
-:delete."
-  (let ((id (drover-session-id session))
-        (title (drover-session-display-title session)))
-    (drover-codex-rollouts--run session "delete" "deleted" '("--force")
-                                (lambda () (drover-codex-rollouts-delete-subagents id title)))))
+deletes without it.  THEN is called once it is deleted, ELSE with what
+the CLI said when it could not.  Drover then deletes the conversations
+of its subagents, as for any front end deleting a conversation of
+Codex (see `drover-recorded-deleted').  The backend's :delete, which
+confirms (:delete-confirms)."
+  (let ((title (drover-session-display-title session)))
+    (drover-codex-rollouts--call
+     "delete" (drover-session-id session) '("--force")
+     (lambda (failure)
+       (unwind-protect
+           (cond ((not failure) (when then (funcall then)))
+                 (else (funcall else failure))
+                 (t (drover-warn "Codex could not delete %s: %s" title failure)))
+         (drover-codex-rollouts--look-soon))))))
 
 (defun drover-codex-rollouts--supports (_session operation)
   "Return non-nil when OPERATION applies, as the backend's :supports.
@@ -953,6 +960,7 @@ The first time, note it: replies before count as seen (see
    :recorded-times #'drover-codex-rollouts--times
    :recorded-run #'drover-codex-rollouts--recorded-run
    :recorded-seen #'drover-codex-rollouts--recorded-seen
+   :recorded-deleted #'drover-codex-rollouts-delete-subagents
    :start #'drover-codex-rollouts--start
    :sessions #'drover-codex-rollouts--sessions
    :session #'drover-codex-rollouts--session
@@ -968,6 +976,7 @@ The first time, note it: replies before count as seen (see
    :archive #'drover-codex-rollouts--archive
    :unarchive #'drover-codex-rollouts--unarchive
    :delete #'drover-codex-rollouts--delete
+   :delete-confirms t
    :supports #'drover-codex-rollouts--supports))
 
 (defun drover-codex-rollouts--save ()

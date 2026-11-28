@@ -2112,13 +2112,15 @@ cancelled turn."
             (funcall (plist-get request :on-failure) '((code . -32601) (message . "Method not found")) nil)
             (should (buffer-live-p shell))
             (should (equal drover-agent-shell-test--warnings
-                           '("The agent of deleting did not delete its session (Method not found); its shell stays")))
+                           '("Could not delete deleting: its agent did not delete its session (Method not found); its shell stays")))
             ;; Deleted: the shell goes.
             (funcall (plist-get request :on-success) nil)
             (should-not (buffer-live-p shell))))))))
 
 (ert-deftest drover-agent-shell-test-delete-codex-subagents ()
-  "A Codex conversation deleted by its agent has its subagents' deleted then, and only it."
+  "A Codex conversation deleted by its agent has its subagents' deleted then, and only it.
+Not by agent-shell: by drover, as for any front end (see
+`drover-recorded-deleted')."
   (drover-agent-shell-test-with
     (let ((requests nil)
           (subagents nil))

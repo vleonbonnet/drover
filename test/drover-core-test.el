@@ -903,6 +903,40 @@ holds the identifiers its :session was asked for."
     (should-not (drover-recorded-title 'other "c1"))
     (should-not (drover-recorded-title 'fake "bad"))))
 
+(ert-deftest drover-test-recorded-deleted ()
+  "A conversation deleted, whatever its front end, has what its engine leaves deleted.
+Once its deletion is confirmed, by the backends recording its engine;
+not when refused, nor for a session of another host, whose host does."
+  (drover-test-with-backend nil
+    (drover-test-with-state
+      (let ((deleted nil)
+            (answer nil))
+        (drover-test-register-simple 'records #'ignore :recorded '(fake)
+                                     :recorded-deleted (lambda (id title) (push (list id title) deleted)))
+        (drover-test-register-simple 'front #'ignore
+                                     :delete (lambda (_session then else) (setq answer (cons then else)))
+                                     :delete-confirms t)
+        (let ((session (drover-session-create :backend 'front :id "s1" :title "Shell"
+                                              :engine 'fake :engine-id "c1")))
+          (drover-delete-session session)
+          (should-not deleted)
+          (funcall (car answer))
+          (should (equal deleted '(("c1" "Shell"))))
+          ;; Refused: nothing more.
+          (setq deleted nil)
+          (drover-delete-session session nil #'ignore)
+          (funcall (cdr answer) "refused")
+          (should-not deleted)
+          ;; Another host's: its host deletes it, then the rest.
+          (drover-delete-session (drover-session-create :backend 'front :id "s2" :title "Remote"
+                                                        :engine 'fake :engine-id "c2" :host "reaver"))
+          (funcall (car answer))
+          (should-not deleted))
+        ;; Of another engine, or not known yet: nothing to tell.
+        (drover-recorded-deleted 'other "c1" "Other")
+        (drover-recorded-deleted 'fake nil "Unknown")
+        (should-not deleted)))))
+
 (ert-deftest drover-test-restore-older-recorded ()
   "A conversation drover archived is restored when a recording backend lists it among older ones."
   (drover-test-with-backend nil

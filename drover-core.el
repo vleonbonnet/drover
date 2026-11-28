@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 38
+(defconst drover-core-generation 39
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -2092,6 +2092,12 @@ PROPERTIES is a plist of:
              `drover--note-followed').  It must answer at once, and
              report no change: no record of its own is listed while a
              front end follows the conversation.
+ :recorded-deleted
+             Function of an engine identifier and a title, called once
+             a session of this host deleted that conversation, whatever
+             its front end, to delete what its engine leaves of it,
+             such as the conversations of its subagents (see
+             `drover-recorded-deleted').  It must not wait.
 
 The search of sessions (`drover-search') matches what records tell,
 and asks backends for more through the following operations, both
@@ -2652,6 +2658,17 @@ stands before."
                                      (funcall function engine-id))))
                   (and (stringp title) (not (string-blank-p title)) title)))
               (drover--recording-backends engine))))
+
+(defun drover-recorded-deleted (engine engine-id title)
+  "Tell the backends recording ENGINE that its conversation ENGINE-ID was deleted.
+TITLE names it.  Each deletes what the engine leaves of it (see
+:recorded-deleted in `drover-register-backend'): any front end deleting
+a conversation deletes the same, whoever knows what remains."
+  (when (and engine engine-id)
+    (dolist (backend (drover--recording-backends engine))
+      (when-let* ((function (drover-backend-property backend :recorded-deleted)))
+        (drover-with-reporting "recorded deleted"
+          (funcall function engine-id title))))))
 
 (defun drover--note-followed (record)
   "Tell the backends recording the conversation of RECORD that the user saw it.
@@ -7699,12 +7716,16 @@ Drover then forgets it: the records of it fetched as older or archived,
 and its conversation in drover's own archive.  THEN, if any, is called
 with no argument once SESSION is deleted; ELSE with a message, if the
 backend refused, which is otherwise told as a warning.  A backend
-confirming deletions (:delete-confirms) tells later."
+confirming deletions (:delete-confirms) tells later.  Once deleted, what
+its engine leaves of the conversation is too (see
+`drover-recorded-deleted'), by its host for a session of another."
   (let ((title (drover-session-display-title session)))
     (drover--call-confirming
      session :delete
      (lambda ()
        (drover-with-reporting "delete"
+         (unless (drover-session-host session)
+           (drover-recorded-deleted (drover-session-engine session) (drover-session-engine-id session) title))
          (drover--forget-fetched session)
          (drover--archive-forget session)
          (drover--close-cancel session)

@@ -311,7 +311,8 @@ without a terminal to ask in otherwise, as its version 0.166 does."
         (should (string-match-p "\\`Codex could not unarchive" (car warnings)))))))
 
 (ert-deftest drover-codex-rollouts-test-delete-older-cli ()
-  "A Codex CLI too old to know --force deletes without it; another refusal is told."
+  "A Codex CLI too old to know --force deletes without it; another refusal is told.
+The deletion is confirmed once the CLI ran, a refusal with what it said."
   (drover-codex-rollouts-test-with
     (let* ((project (expand-file-name "work/" home))
            (log (expand-file-name "codex.log" home))
@@ -323,37 +324,46 @@ without a terminal to ask in otherwise, as its version 0.166 does."
                                                  "[ \"$2\" != %s ]\n")
                                          (shell-quote-argument log) drover-codex-rollouts-test-b)))
            (warnings nil)
-           (messages nil))
+           (outcomes nil))
       (drover-fixture-codex drover-codex-rollouts-test-a project)
       (drover-fixture-codex drover-codex-rollouts-test-b project :start 1790000100.0)
       (drover-codex-rollouts-test-scan)
       (cl-letf (((symbol-function 'drover-warn)
-                 (lambda (format &rest args) (push (apply #'format-message format args) warnings)))
-                ((symbol-function 'drover-message)
-                 (lambda (format &rest args) (push (apply #'format-message format args) messages))))
-        (drover-codex-rollouts--delete (drover-find 'codex drover-codex-rollouts-test-a))
+                 (lambda (format &rest args) (push (apply #'format-message format args) warnings))))
+        (drover-codex-rollouts--delete (drover-find 'codex drover-codex-rollouts-test-a)
+                                       (lambda () (push 'deleted outcomes))
+                                       (lambda (message) (push message outcomes)))
+        (should-not outcomes)
         (should (drover-test-wait-commands))
         (should (equal (split-string (with-temp-buffer (insert-file-contents log) (buffer-string)) "\n" t)
                        (list (concat "delete --force " drover-codex-rollouts-test-a)
                              (concat "delete " drover-codex-rollouts-test-a))))
         (should-not warnings)
-        (should (equal (length messages) 1))
-        (should (string-prefix-p "Codex deleted" (car messages)))
+        (should (equal outcomes '(deleted)))
         ;; Refused once run without --force, it is told, and not run again.
         (delete-file log)
-        (drover-codex-rollouts--delete (drover-find 'codex drover-codex-rollouts-test-b))
+        (setq outcomes nil)
+        (drover-codex-rollouts--delete (drover-find 'codex drover-codex-rollouts-test-b)
+                                       (lambda () (push 'deleted outcomes))
+                                       (lambda (message) (push message outcomes)))
         (should (drover-test-wait-commands))
         (should (equal (split-string (with-temp-buffer (insert-file-contents log) (buffer-string)) "\n" t)
                        (list (concat "delete --force " drover-codex-rollouts-test-b)
                              (concat "delete " drover-codex-rollouts-test-b))))
+        (should-not warnings)
+        (should (equal outcomes '("exit status 1")))
+        ;; Asked with no one to tell, it warns.
+        (drover-codex-rollouts--delete (drover-find 'codex drover-codex-rollouts-test-b))
+        (should (drover-test-wait-commands))
         (should (equal (length warnings) 1))
         (should (string-match-p "\\`Codex could not delete" (car warnings)))))))
 
 (ert-deftest drover-codex-rollouts-test-delete-subagents ()
   "Deleting a conversation deletes its subagents' conversations then, and theirs.
 Guardian's reviews among them, one after the other, once it is gone;
-another conversation's stay.  A refusal is told, and without the CLI
-they stay, which is told."
+another conversation's stay.  As any session of Codex deleted does,
+whatever its front end (see `drover-recorded-deleted').  A refusal is
+told, and without the CLI they stay, which is told."
   (drover-codex-rollouts-test-with
     (let* ((project (expand-file-name "work/" home))
            (log (expand-file-name "codex.log" home))
@@ -384,7 +394,7 @@ they stay, which is told."
                  (lambda (format &rest args) (push (apply #'format-message format args) warnings)))
                 ((symbol-function 'drover-message)
                  (lambda (format &rest args) (push (apply #'format-message format args) messages))))
-        (drover-codex-rollouts--delete (drover-find 'codex a))
+        (drover-delete-session (drover-find 'codex a))
         (should (drover-test-wait-commands))
         (let ((deleted (mapcar (lambda (line) (car (last (split-string line))))
                                (split-string (with-temp-buffer (insert-file-contents log) (buffer-string))
@@ -394,14 +404,13 @@ they stay, which is told."
           (should (equal (sort (copy-sequence (cdr deleted)) #'string<) (list spawned review nested)))
           (should (< (seq-position deleted spawned) (seq-position deleted nested))))
         (should-not warnings)
-        (should (equal (reverse messages)
-                       '("Codex deleted Parent A" "Codex deleted the 3 subagent conversations of Parent A")))
+        (should (equal messages '("Codex deleted the 3 subagent conversations of Parent A")))
         ;; One refused: told, with what went wrong.
         (delete-file log)
         (setq messages nil)
-        (drover-codex-rollouts--delete (drover-find 'codex b))
+        (drover-delete-session (drover-find 'codex b))
         (should (drover-test-wait-commands))
-        (should (equal (reverse messages) '("Codex deleted Parent B")))
+        (should-not messages)
         (should (equal warnings
                        '("Codex could not delete 1 of the 2 subagent conversations of Parent B: exit status 1")))
         ;; Without the CLI, they stay, and it is told, its quotes as the
