@@ -251,7 +251,7 @@ ITEMS is a list of alists, as JSON objects arrive."
                       "#2 \"Odd\" has the status started"
                       "#3 \"Unknown\" has no field priority"
                       "#4 \"Gone\" updates item 9, which the list does not hold"
-                      "#5 \"Where\" has no field proposal: an item has title, status, link, next, note, heading, id"
+                      "#5 \"Where\" has no field proposal: an item has title, status, link, next, note, heading, session, id"
                       "#6 has no title"
                       "#7 is not an object"))
         (should (string-search told why))))
@@ -569,6 +569,15 @@ characters, one column wide in every Emacs."
             (set-frame-parameter nil 'drover-list-sidebar-aside nil)
             (set-frame-parameter nil 'drover-list-sidebar-kept nil)
             (set-frame-size (selected-frame) (car size) (cdr size))))))))
+
+(defun drover-items--handed-over-result (session target)
+  "Return what handing a piece of SESSION over to TARGET keeps, with no item matched."
+  (let ((result nil))
+    (cl-letf (((symbol-function 'drover-cheap-generate)
+               (lambda (_prompt _system callback &rest _) (funcall callback (list :text "0")) #'ignore)))
+      (drover-items-hand-over session "One more piece." (drover-items-session-of target)
+                              (lambda (kept) (setq result kept))))
+    result))
 
 (defun drover-items-test-view ()
   "Show the side list of items, select it, and return its buffer."
@@ -1027,6 +1036,146 @@ window shows; and so while it is itself selected, or a minibuffer is."
       (should (equal (seq-subseq (member " Title" (drover-items-test-lines)) 1 3)
                      '(" Rename every option of the" " list to its plain name"))))))
 
+(ert-deftest drover-items-test-session-field ()
+  "An item records the session working on it, given by its key or its link, and tells it as its session."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake :directory #'ignore)
+    (drover-items-test-with-tools
+      (let* ((answer (drover-items-test-set
+                      '(((title . "By key") (status . "open") (session . "fake/other"))
+                        ((title . "By link") (status . "open") (session . "[[agent-session:fake/conv-other][The other]]"))
+                        ((title . "By none") (status . "open")))
+                      nil :json-false))
+             (items (drover-items-test-items answer)))
+        ;; Kept as its conversation, whatever named it, and told with its status, though no heading tells it.
+        (dolist (number '(1 2))
+          (let ((item (alist-get number items)))
+            (should (equal (alist-get 'session item) "agent-session:fake/conv-other"))
+            (should-not (alist-get 'heading item))
+            (pcase-let ((`(,session) (alist-get 'sessions item)))
+              (should (equal (alist-get 'key session) "fake/other"))
+              (should (equal (alist-get 'link session) "agent-session:fake/conv-other"))
+              (should (equal (alist-get 'title session) "Session other"))
+              (should (equal (alist-get 'status session) "idle")))))
+        (should-not (alist-get 'session (alist-get 3 items)))
+        (should-not (alist-get 'sessions (alist-get 3 items))))
+      ;; Its status is the session's now.
+      (setq drover-test-sessions
+            (list (car drover-test-sessions)
+                  (drover-test-session "other" :engine 'fake :engine-id "conv-other" :status 'working)))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (let ((session (car (alist-get 'sessions (alist-get 1 (drover-items-test-items
+                                                             (drover-anvil-test-json (drover-anvil--tool-items))))))))
+        (should (equal (alist-get 'status session) "working")))
+      ;; Kept in the file, read again.
+      (let ((key (drover-items--key (drover-index-session '(fake . "me")))))
+        (setq drover-items--table nil)
+        (should (equal (plist-get (drover-items--find (drover-items--list key) 1) :session)
+                       '(:engine fake :id "conv-other" :host nil :title "Session other"))))
+      ;; A session drover does not know is refused, named; nothing is kept.
+      (let ((why (drover-items-test-refusal '(((id . 3) (title . "By none") (status . "open") (session . "fake/nobody"))
+                                              ((title . "Made up") (status . "open")
+                                               (session . "agent-session:fake/conv-nobody"))
+                                              ((title . "No text") (status . "open") (session . 7))))))
+        (should (string-search "#1 \"By none\" names a session drover does not know, fake/nobody: give the key or the link of a session, as drover-sessions tells them" why))
+        (should (string-search "#2 \"Made up\" names a session drover does not know, agent-session:fake/conv-nobody" why))
+        (should (string-search "#3 \"No text\" has a session that is no text" why)))
+      ;; Given empty, it is cleared; left out, it stays.
+      (let ((items (drover-items-test-items
+                    (drover-items-test-set '(((id . 1) (title . "By key") (status . "open") (session . ""))
+                                             ((id . 2) (title . "By link, renamed") (status . "blocked")))
+                                           nil :json-false))))
+        (should-not (alist-get 'session (alist-get 1 items)))
+        (should-not (alist-get 'sessions (alist-get 1 items)))
+        (should (equal (alist-get 'session (alist-get 2 items)) "agent-session:fake/conv-other")))
+      ;; A session gone since is still told, by the title it had, as archived.
+      (setq drover-test-sessions (list (car drover-test-sessions)))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (pcase-let ((`(,session) (alist-get 'sessions (alist-get 2 (drover-items-test-items
+                                                                 (drover-anvil-test-json (drover-anvil--tool-items)))))))
+        (should (equal (alist-get 'title session) "Session other"))
+        (should (eq (alist-get 'archived session) t))
+        (should-not (alist-get 'key session))))))
+
+(ert-deftest drover-items-test-handed-over-with-a-heading ()
+  "A piece whose item has a heading is tracked by the heading: its session serves it, and nothing is written."
+  (drover-items-test-with-view
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (let ((org (with-current-buffer (find-buffer-visiting file) (buffer-string))))
+        (setq drover-handoff-test-model "3")
+        (drover-handoff-over (list (cons s1 "The vendor never answered.")) s2 "Session s2")
+        (should (drover-handoff-test-wait (lambda () (drover-handoff-test-notices s1))))
+        ;; The titles of the items not done, with their numbers, are what the model is given.
+        (should (string-prefix-p "Items:\n1. Cache key\n3. Vendor\n4. Rename\n5. Benchmark\n\nPiece:\n"
+                                 (car (car drover-handoff-test-model-asked))))
+        (let ((item (drover-items--find (drover-items-list-of s1) 3)))
+          ;; The session is linked to the heading as its task, and the item records none.
+          (should-not (plist-get item :session))
+          (should (equal (plist-get item :heading) "H-WAITING"))
+          (should (equal (drover-task-id-of (drover-index-session '(fake . "s2"))) "H-WAITING"))
+          (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "s2")))))
+        ;; Drover wrote no heading, and nothing on the one it has.
+        (should (equal (with-current-buffer (find-buffer-visiting file) (buffer-string)) org))
+        (should-not (buffer-modified-p (find-buffer-visiting file)))
+        (should (length= (plist-get (drover-items-list-of s1) :items) 5))
+        (should (equal (drover-handoff-test-notices s1)
+                       '("The user handed item 3 of this session's list, \"Vendor\", off to another session: [[agent-session:handfake/conv-2][Session s2]].  This notice needs no reply.")))
+        (should (equal (car drover-handoff-test-messages)
+                       "Session s1 is told that item 3, Vendor, went to Session s2"))
+        ;; The side list shows the session at the end of the item's line.
+        (with-current-buffer (drover-items-test-view)
+          (should (member "= x 3 Vendor ·" (drover-items-test-lines))))
+        ;; A piece of an item without a heading: the item records the session, shown alike.
+        (setq drover-handoff-test-model "1")
+        (drover-handoff-over (list (cons s1 "The cache key ignores the host.")) s2 "Session s2")
+        (should (drover-handoff-test-wait (lambda () (length= (drover-handoff-test-notices s1) 2))))
+        (should (equal (drover-items-session-link
+                        (plist-get (drover-items--find (drover-items-list-of s1) 1) :session))
+                       "agent-session:handfake/conv-2"))
+        (with-current-buffer (drover-items-test-view)
+          (should (member "= o 1 Cache key ·" (drover-items-test-lines)))
+          (goto-char (oref (drover-items--section 1) start))
+          (let ((at (1- (line-end-position))))
+            (should (eq (get-text-property at 'face) 'opencode-session-status-idle))
+            (should (equal (get-text-property at 'help-echo) "Session s2: Idle")))
+          ;; Its details name it.
+          (magit-section-toggle (drover-items--section 1))
+          (should (equal (seq-subseq (member " Link" (drover-items-test-lines)) 3 5)
+                         '(" Session" " · Session s2"))))
+        ;; Its glyph follows the session's status.
+        (setq drover-test-sessions
+              (list s1 (drover-test-session "s2" :status 'working :engine 'handfake :engine-id "conv-2")))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (with-current-buffer (drover-items-test-view)
+          (should (member "= o 1 Cache key ◐" (drover-items-test-lines))))))))
+
+(ert-deftest drover-items-test-handed-over-model-silent ()
+  "A cheap model that never answers holds nothing back: the piece becomes an item, past its time."
+  (drover-items-test-with-view
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (let ((drover-items-match-timeout 0.3)
+            (cancelled nil)
+            (kept nil))
+        (cl-letf (((symbol-function 'drover-cheap-generate)
+                   (lambda (&rest _) (lambda () (setq cancelled t)))))
+          (drover-items-hand-over s1 "The parser drops commas." (drover-items-session-of s2)
+                                  (lambda (result) (setq kept result)))
+          ;; Nothing is waited for.
+          (should-not kept)
+          (should (drover-handoff-test-wait (lambda () kept) 5)))
+        (should cancelled)
+        (should (equal kept '(:number 6 :title "The parser drops commas." :added t)))
+        (should (equal (plist-get (drover-items--find (drover-items-list-of s1) 6) :session)
+                       '(:engine handfake :id "conv-2" :host nil :title "Session s2")))
+        ;; A list that is full, none of its items done, keeps no more: said, nothing lost.
+        (drover-items-set s1 (list (list :id 2 :title "Old fix" :status 'open)) nil)
+        (let ((drover-items-limit 6))
+          (should (string-match-p "the list holds 6 items at most"
+                                  (plist-get (drover-items--handed-over-result s1 s2) :failure))))))))
+
 (ert-deftest drover-items-test-moves-and-choices ()
   "Keys move between items; left and right change where one goes, a subagent among the places."
   (drover-items-test-with-view
@@ -1125,31 +1274,37 @@ window shows; and so while it is itself selected, or a minibuffer is."
 (ert-deftest drover-items-test-prompt ()
   "The default prompt stands alone: it names no skill, and tells every step for each place."
   (drover-items-test-with-view
-    (let* ((session (drover-find 'fake "s1"))
-           (text (drover-items-prompt-text nil session)))
+    (let ((text (drover-items-prompt-text nil)))
       (should (string-prefix-p "I chose where these items of the list of this session go:\n\n" text))
       (should-not (string-match-p "skill" text))
       (should-not (string-match-p "%[ik]" text))
       (dolist (told '(;; A subagent, which the agent starts and manages itself.
                       "An item that goes to a subagent:\n\n1. Run the item in a subagent that you start and manage yourself.  Write no Org heading for it.\n2. Brief the subagent so that the brief reads alone.\n3. Answer the questions of the subagent yourself.\n4. Report the result of the subagent in this session.\n5. Update the status of the item with `drover-session-items-set`, `review` false.\n"
-                      "An item that goes to a new session or to a fork, or that is saved for later:\n"
-                      "1. Write its Org heading with `org-add-todo`, with the place given as its `parent_uri`.  The tool gives the heading its ID.  An item whose heading is written already keeps that heading.\n"
-                      "2. Write the body of the heading as a brief that reads alone, for a reader who saw nothing of this conversation.  The brief holds the goal, what is known with paths and links, the decisions already made, the limits, when the item is done, and a report paragraph.\n"
-                      ;; The session an item goes to reports to this one, by its key.
-                      "3. Write the report paragraph for the session that takes the item: \"When the item is done or blocked, send one message to the session `fake/s1` with `drover-session-send`.  Then set the state of this heading.\"\n"
-                      "4. For a new session, call `drover-task-start` with the ID of the heading, `repo` or `directory`, and `agent`.\n"
-                      "5. For a fork, call `drover-session-fork` with the ID of the heading as `task`, `agent`, and a `prompt` that names the item and links the heading."
+                      ;; A new session or a fork starts from a prompt the agent writes, and gets no heading.
+                      "An item that goes to a new session or to a fork:\n"
+                      "1. Write the first prompt of its session yourself, so that it reads alone for a reader who saw nothing of this conversation: the goal, what is known with paths and links, the decisions already made, the limits, and when it is done.\n"
+                      "2. For a new session, call `drover-session-create` with that prompt, `directory`, and `agent`.\n"
+                      "3. For a fork, call `drover-session-fork` with `agent` and a `prompt` that names the item.  A fork starts from this whole conversation, so only that prompt tells the fork which item is its own.  A refused fork ends that item: say so, and start nothing in its place.\n"
                       ;; The agent chooses whether the session plans or builds.
-                      "6. Choose `agent` yourself: `build` when the research is done and the brief says what to build, `plan` when design decisions remain.\n"
-                      "7. For an item saved for later, start nothing.\n"
-                      "8. Record the heading on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, its `heading`, and `review` false.\n"
-                      "Done when each item has its heading and its session, or its subagent ran, and your reply holds the link of each heading, `[[id:ID][title]]`, and of each new session, the `link` that the tool returned."))
-        (should (string-search told text)))
-      (let ((drover-items-prompt "%i -> %k (100%%)"))
-        (should (equal (drover-items-prompt-text nil session) " -> fake/s1 (100%)"))))))
+                      "4. Choose `agent` yourself: `build` when the research is done and the prompt says what to build, `plan` when design decisions remain.\n"
+                      ;; An item that has a heading keeps it, and starts from it.
+                      "5. Write no Org heading.  An item that has a heading keeps it, and starts from it: for a new session, call `drover-task-start` with the ID of the heading, `repo` or `directory`, and `agent`, instead of `drover-session-create`; for a fork, give the ID of the heading as `task`.\n"
+                      "6. Do not ask the session to report back.\n"
+                      "7. Record the session on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, the `key` or the `link` of the session as `session`, and `review` false.\n"
+                      ;; Saved for later, it gets a heading at the place the user chose.
+                      "An item saved for later:\n\n1. Write its Org heading with `org-add-todo`, with the place given as its `parent_uri`.  The tool gives the heading its ID.\n2. Write the body of the heading as a brief that reads alone, for a reader who saw nothing of this conversation.  The brief holds the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.\n3. Start nothing.\n4. Record the heading on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, its `heading`, and `review` false.\n"
+                      "Done when each item has its session or its heading, or its subagent ran, and your reply holds the link of each new session, the `link` that the tool returned, and of each heading written, `[[id:ID][title]]`."))
+        (ert-info (told :prefix "Told: ")
+          (should (string-search told text))))
+      ;; No session reports to this one, and none but an item saved gets a heading.
+      (should-not (string-search "drover-session-send" text))
+      (should-not (string-search "report paragraph" text))
+      (should (length= (split-string text "org-add-todo") 2))
+      (let ((drover-items-prompt "%i -> (100%%)"))
+        (should (equal (drover-items-prompt-text nil) " -> (100%)"))))))
 
 (ert-deftest drover-items-test-apply ()
-  "Applying asks the place of each heading once, the last offered, and tells the session where each item goes."
+  "Applying asks a place for the items saved for later alone, and tells the session where each item goes."
   (drover-items-test-with-view
     (drover-items-test-choose 1 'session)
     (drover-items-test-choose 3 'fork)
@@ -1160,11 +1315,10 @@ window shows; and so while it is itself selected, or a minibuffer is."
            (windows (window-list)))
       (with-current-buffer view
         (drover-items-apply))
-      ;; A place for the items leaving without a heading, the one chosen last offered:
-      ;; none for the one whose heading is written, nor for the one a subagent takes.
-      (should (equal (mapcar #'car (reverse asked))
-                     '("Item 1, Cache key, its heading goes under" "Item 5, Benchmark, its heading goes under")))
-      (should (equal (mapcar #'cadr (reverse asked)) '(nil "work.org/Projects/Notes/")))
+      ;; A place for the item saved for later, which gets a heading: none for the one
+      ;; going to a new session, the one whose heading is written, nor the one a subagent takes.
+      (should (equal (mapcar #'car (reverse asked)) '("Item 5, Benchmark, its heading goes under")))
+      (should (equal (mapcar #'cadr (reverse asked)) '(nil)))
       ;; Targets of the current buffer, an Org one.
       (should (eq (nth 2 (car asked)) (find-buffer-visiting file)))
       ;; The place, a heading, has an ID now, the one thing drover wrote.
@@ -1175,16 +1329,20 @@ window shows; and so while it is itself selected, or a minibuffer is."
         (should id)
         (let ((text (drover-handoff-test-take)))
           (should (string-prefix-p "I chose where these items of the list of this session go:\n\n" text))
-          (should (string-search (format "- Item 1, \"Cache key\" (open): to a new session.  Its heading goes under `org-id://%s` (the heading \"work.org/Projects/Notes\").\n  Link: [[https://example.com/cache][the bug]]\n  Next step: Measure it\n" id)
+          ;; A new session gets no heading: nothing is said of one.
+          (should (string-search "- Item 1, \"Cache key\" (open): to a new session.\n  Link: [[https://example.com/cache][the bug]]\n  Next step: Measure it\n"
                                  text))
-          (should (string-search "- Item 3, \"Vendor\" (blocked): to a fork of this session.  Its heading is [[id:H-WAITING][Hear from the vendor]], written already.\n" text))
+          ;; One that has a heading keeps it, and starts from it.
+          (should (string-search "- Item 3, \"Vendor\" (blocked): to a fork of this session.  It has a heading, [[id:H-WAITING][Hear from the vendor]]: start it from that heading.\n" text))
           ;; A subagent takes it: no place, no heading.
           (should (string-search "- Item 4, \"Rename\" (open): to a subagent of this session.\n" text))
-          (should (string-search (format "- Item 5, \"Benchmark\" (open): saved for later.  Its heading goes under `org-id://%s`" id) text))
+          (should (string-search (format "- Item 5, \"Benchmark\" (open): saved for later.  Its heading goes under `org-id://%s` (the heading \"work.org/Projects/Notes\").\n" id)
+                                 text))
           (should (string-search "  Note: Later\n  on" text))
           ;; Done, it goes nowhere: the prompt leaves it out.
           (should-not (string-search "Old fix" text))
-          (should (string-search "send one message to the session `fake/s1` with `drover-session-send`" text))))
+          ;; No session is told to report back.
+          (should-not (string-search "drover-session-send" text))))
       ;; The prompt went in no window of its own; the side list stays.
       (should (equal (window-list) windows))
       (should (window-live-p (drover-items--side-window)))

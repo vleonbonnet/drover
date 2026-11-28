@@ -88,7 +88,7 @@
 (require 'opencode-look)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 38))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (autoload 'drover-next "drover-attention" nil t)
@@ -116,6 +116,7 @@
 (autoload 'drover-goal "drover-goal" nil t)
 (autoload 'drover-wrap-up "drover-wrap-up" nil t)
 (autoload 'drover-handoff "drover-handoff" nil t)
+(autoload 'drover-handoff-quote-here "drover-handoff")
 (autoload 'drover-items "drover-items" nil t)
 (autoload 'drover-goal-list "drover-goal" nil t)
 (autoload 'drover-fanout "drover-fanout" nil t)
@@ -676,10 +677,10 @@ SESSION awaits, as the user may choose."
                            (when handed-off
                              (drover-note-handed-off session 'build 'drover)))))
 
-;;;; Handing an item off
+;;;; Handing a piece off
 
 (defun drover-handoff-p (session)
-  "Return non-nil when SESSION may be asked to hand an item off.
+  "Return non-nil when SESSION may be asked to hand a piece of its work off.
 See `drover-handoff': its backend takes the prompts drover submits, as
 those scheduled."
   (and session (drover-supports-p session :submit)))
@@ -716,11 +717,13 @@ alone, which its host told."
           (concat "Items" (propertize " review" 'face 'transient-value))
         "Items"))))
 
-(defvar drover-dispatch-region nil
-  "The text of the region where the dispatch menu was called, or nil.
-Bound while the menu runs, in a list shown beside, a command taking a
-text from where the user is, as `drover-handoff' takes its item: the
-command runs in the list's window, where a region selects sessions.")
+(defvar drover-dispatch-quote nil
+  "The context quoted where the dispatch menu was called, or nil.
+The region there, else the line at point, as drover's prompt quotes
+them (see `drover-handoff-quote-here').  Bound while the menu runs, in
+a list shown beside, a command taking a text from where the user is, as
+`drover-handoff' takes its piece: the command runs in the list's
+window, where a region selects sessions.")
 
 ;;;; Session keys
 
@@ -1175,21 +1178,16 @@ the list the menu acts on (see `drover--dispatch-in-list')."
     (apply #'drover--dispatch-in-list function arguments)))
 
 (defun drover--dispatch-handoff (function &rest arguments)
-  "Apply FUNCTION to ARGUMENTS in the list the menu acts on, the region kept.
+  "Apply FUNCTION to ARGUMENTS in the list the menu acts on, the piece kept.
 As `drover--dispatch-in-list' applies it, for `drover-handoff': while
-the menu acts on a list in another window, the text of the region of
-the current buffer is `drover-dispatch-region', and the region ends
-once it was read."
-  (let* ((origin (current-buffer))
-         (drover-dispatch-region
-          (and (drover--dispatch-window)
-               (not (drover-session-list-p))
-               (use-region-p)
-               (buffer-substring-no-properties (region-beginning) (region-end)))))
-    (prog1 (apply #'drover--dispatch-in-list function arguments)
-      (when (and drover-dispatch-region (buffer-live-p origin))
-        (with-current-buffer origin
-          (deactivate-mark))))))
+the menu acts on a list in another window, the region of the current
+buffer, else its line at point, quoted as the prompt quotes them, is
+`drover-dispatch-quote', and the region ends once it was read."
+  (let ((drover-dispatch-quote
+         (and (drover--dispatch-window)
+              (not (drover-session-list-p))
+              (drover-handoff-quote-here))))
+    (apply #'drover--dispatch-in-list function arguments)))
 
 (defun drover--run-local-hook (hook)
   "Run the functions of HOOK local to the current buffer, not the global ones."

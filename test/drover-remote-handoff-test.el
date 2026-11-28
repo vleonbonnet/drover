@@ -1,0 +1,361 @@
+;;; drover-remote-handoff-test.el --- Tests for pieces handed over between hosts  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Valentin Leon
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Handing a piece off when the user writes on one host about a session
+;; another host runs, through two batch Emacs: this one, where the
+;; user writes, and the agent of test/drover-remote-agent.el, which
+;; owns the sessions s0 and s1, their lists of items, its cheap model,
+;; answering what the tests say, and their notices.  The user writes
+;; the prompt: a session of the agent quoted here has its piece noted
+;; there, and its notice kept there, which goes with its next prompt.
+;; The agent writes the prompt: the lines /handoff are replaced here,
+;; or there for a peer that asks, as a phone does.  What a phone sends
+;; is asked as a phone asks it.
+
+;;; Code:
+
+(require 'drover-remote-test)
+(require 'drover-remote-items-test)
+(require 'drover-remote-handoff)
+(require 'drover-handoff)
+(require 'drover-prompt)
+
+(defconst drover-remote-handoff-test-notice
+  "The user handed item %d of this session's list, \"%s\", off to another session: %s.  This notice needs no reply."
+  "The notice a session is given, for `format'.")
+
+(defmacro drover-remote-handoff-test-with (environment &rest body)
+  "Run BODY as `drover-remote-items-test-with' does, with a session of this host, t.
+ENVIRONMENT is the agent's more.  The session t runs the conversation
+conv-t of the engine fake, which links name here; questions are
+answered yes, noted in `asked'; the agent's session s0 holds a list of
+three items, 1, open, 2, done, and 3, whose heading waits."
+  (declare (indent 1) (debug t))
+  `(drover-test-with-engines
+     (drover-remote-items-test-with ,environment
+       (let ((asked nil)
+             (drover-prompt-buffer-name "*drover remote hand-off test*")
+             (drover-prompt-require-features nil)
+             (drover-prompt-new-targets nil)
+             (org-mode-hook nil)
+             (kill-ring nil))
+         (drover-test-register-engine 'fake :directory #'ignore)
+         (setq drover-test-sessions (list (drover-test-session "t" :engine 'fake :engine-id "conv-t" :status 'idle)))
+         (drover-backend-changed 'fake)
+         (drover-changed-now)
+         (drover-remote-items-test-give)
+         (unwind-protect
+             (cl-letf (((symbol-function 'y-or-n-p) (lambda (question) (push question asked) t))
+                       ((symbol-function 'drover-prompt--schedule-refresh) #'ignore))
+               ,@body)
+           (when-let* ((prompt (get-buffer drover-prompt-buffer-name)))
+             (kill-buffer prompt)))))))
+
+(defun drover-remote-handoff-test-notices (&optional id)
+  "Return the notices pending for the agent's session ID, s0 by default, as (TEXT HELD)."
+  (mapcar (lambda (notice) (list (aref notice 0) (eq (aref notice 1) t)))
+          (plist-get (drover-remote-test-command "notices" :id (or id "s0")) :notices)))
+
+(defun drover-remote-handoff-test-sessions (&optional id)
+  "Return the session each item of the agent's session ID, s0 by default, records there."
+  (mapcar (lambda (session) (and (stringp session) session))
+          (plist-get (drover-remote-test-command "item-sessions" :id (or id "s0")) :sessions)))
+
+(defun drover-remote-handoff-test-model (answer)
+  "Have the agent's cheap model answer ANSWER, nil for a failure; return what it was asked since."
+  (append (plist-get (drover-remote-test-command "cheap-model" :answer (or answer :false)) :asked) nil))
+
+(defun drover-remote-handoff-test-send (target text)
+  "Send TEXT, in Org, from drover's prompt to TARGET, which the picker answers."
+  (with-current-buffer (drover-prompt-buffer t)
+    (setq default-directory temporary-file-directory)
+    (erase-buffer)
+    (insert text)
+    (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) target)))
+      (drover-prompt-submit))))
+
+(ert-deftest drover-remote-handoff-test-source-there ()
+  "A session of another host quoted here has its piece noted there, and its notice kept there."
+  (drover-remote-handoff-test-with nil
+    (let ((s0 (drover-remote-items-test-session))
+          (target (drover-find 'fake "t")))
+      (drover-remote-handoff-test-model "1")
+      (drover-remote-handoff-test-send
+       target
+       (concat (format "From agent session %s:\n#+begin_src markdown\nThe cache key ignores the host.\n#+end_src\n\n"
+                       (drover-session-link s0))
+               "Fix this here."))
+      ;; Asked here, in the command; the prompt went as written, to this host's session.
+      (should (equal asked '("Tell Session s0 that the piece quoted from it went to Session t? ")))
+      (should (equal (car drover-test-calls)
+                     '(:send "t" "From agent session [[agent-session://agent/fake/s0][Session s0]]:\n```markdown\nThe cache key ignores the host.\n```\n\nFix this here."
+                             fake-token)))
+      ;; Its host is not waited for: told once it answered.
+      (should (drover-remote-test-wait
+               (lambda () (drover-remote-items-test-told "\\`Session s0 is told that item 1, Cache key, went to Session t\\'"))))
+      ;; There: its own cheap model was given the piece and its items not done.
+      (should (equal (drover-remote-handoff-test-model "1")
+                     '("Items:\n1. Cache key\n3. Vendor\n\nPiece:\nThe cache key ignores the host.")))
+      ;; The item records the session, named with its host.
+      (should (equal (drover-remote-handoff-test-sessions) '("agent-session://viewer/fake/conv-t" nil nil)))
+      ;; The notice is kept there, and started no turn.
+      (should (equal (drover-remote-handoff-test-notices)
+                     (list (list (format drover-remote-handoff-test-notice 1 "Cache key"
+                                         "[[agent-session://viewer/fake/conv-t][Session t]]")
+                                 nil))))
+      (should-not (drover-remote-test-calls "send"))
+      ;; Nothing of it is kept here.
+      (should-not (file-exists-p (drover-items-file)))
+      (should-not (drover-notices-pending '(fake . "conv-t")))
+      (should-not (drover-notices-pending (drover--conversation-key s0)))
+      ;; Read from there, the item tells this host's session, with its status here.
+      (let ((item (car (plist-get (drover-remote-items-test-read) :items))))
+        (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "t")))))
+      ;; The next prompt its session is sent, from here, carries the notice, added there.
+      (drover-handoff s0 "The parser drops commas.")
+      (should (drover-remote-test-wait (lambda () (drover-remote-test-calls "send"))))
+      (let ((text (nth 2 (car (drover-remote-test-calls "send")))))
+        ;; Its line /handoff was replaced here, with this host's instruction.
+        (should (string-prefix-p (concat "```\nThe parser drops commas.\n```\n\n" (drover-handoff-instruction-text))
+                                 text))
+        (should (string-suffix-p (concat "\n\n" (format drover-remote-handoff-test-notice 1 "Cache key"
+                                                        "[[agent-session://viewer/fake/conv-t][Session t]]"))
+                                 text)))
+      (should-not (drover-remote-handoff-test-notices)))))
+
+(ert-deftest drover-remote-handoff-test-items-there ()
+  "Its host finds the item: one with a heading is tracked by it, a piece of none becomes an item."
+  (drover-remote-handoff-test-with nil
+    (let ((s0 (drover-remote-items-test-session))
+          (s1 (drover-remote-test-session "s1"))
+          (target (drover-find 'fake "t"))
+          (told nil))
+      (cl-flet ((over (piece to)
+                  (setq told nil)
+                  (drover-remote-handoff-over s0 piece (drover-items-session-of to)
+                                              (lambda (kept) (setq told kept)))
+                  ;; Nothing is waited for.
+                  (should-not told)
+                  (should (drover-remote-test-wait (lambda () told)))
+                  told))
+        ;; An item with a heading: the session serves the heading there, and the item records none.
+        (drover-remote-handoff-test-model "3")
+        (should (equal (over "The vendor never answered." target) '(:number 3 :title "Vendor" :added nil)))
+        (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil)))
+        (let ((third (nth 2 (plist-get (drover-remote-items-test-read) :items))))
+          (should (member '(fake . "t") (mapcar #'drover-session-key (drover-items-sessions third)))))
+        ;; No item is about it: a new one, titled from the piece.
+        (drover-remote-handoff-test-model "0")
+        (should (equal (over "The retry loop never stops.\nIt spins." s1)
+                       '(:number 4 :title "The retry loop never stops." :added t)))
+        ;; The session that took it is the owner's own: named without a host there.
+        (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil "agent-session:fake/s1")))
+        ;; The model failing there: a new item as well.
+        (drover-remote-handoff-test-model nil)
+        (should (equal (over "The parser drops commas." target)
+                       '(:number 5 :title "The parser drops commas." :added t)))
+        (should (equal (mapcar #'car (drover-remote-handoff-test-notices))
+                       (list (format drover-remote-handoff-test-notice 3 "Vendor"
+                                     "[[agent-session://viewer/fake/conv-t][Session t]]")
+                             (format drover-remote-handoff-test-notice 4 "The retry loop never stops."
+                                     "[[agent-session:fake/s1][Session s1]]")
+                             (format drover-remote-handoff-test-notice 5 "The parser drops commas."
+                                     "[[agent-session://viewer/fake/conv-t][Session t]]"))))
+        ;; A session telling no conversation cannot be named for another host.
+        (setq told nil)
+        (drover-remote-handoff-over s0 "A piece." (list :key '(fake . "bare") :title "Bare")
+                                    (lambda (kept) (setq told kept)))
+        (should (string-match-p "tells no conversation yet" (plist-get told :failure)))
+        (should-not (drover-remote-test-calls "send"))))))
+
+(ert-deftest drover-remote-handoff-test-phone ()
+  "What a phone sends: a request `handoff' for a session quoted, and a prompt whose lines its host replaces."
+  (skip-unless (drover-remote-test--ptys-p))
+  (drover-remote-handoff-test-with '("DROVER_AGENT_VIEWERS=viewer" "DROVER_AGENT_ACCESS=act")
+    (drover-remote-test-command "terminal" :id "s0")
+    (let ((key ["fake" "s0"]))
+      (drover-remote-handoff-test-model "1")
+      ;; The user writes the prompt: once it went, the session quoted is told through its host.
+      (pcase-let ((`(,reply ,error)
+                   (drover-remote-items-test-ask
+                    (list :op "handoff" :id "phone-h1" :key key :piece "The cache key ignores the host."
+                          :to "agent-session:fake/s1" :title "Session s1"))))
+        (should-not error)
+        (should (equal reply '(:n 1 :ti "Cache key" :added :false))))
+      (should (equal (drover-remote-handoff-test-sessions) '("agent-session:fake/s1" nil nil)))
+      (should (equal (drover-remote-handoff-test-notices)
+                     (list (list (format drover-remote-handoff-test-notice 1 "Cache key"
+                                         "[[agent-session:fake/s1][Session s1]]")
+                                 nil))))
+      ;; Asked again, its answer lost, it is told what was done, and nothing is noted twice.
+      (pcase-let ((`(,reply ,error)
+                   (drover-remote-items-test-ask
+                    (list :op "handoff" :id "phone-h1" :key key :piece "The cache key ignores the host."
+                          :to "agent-session:fake/s1" :title "Session s1"))))
+        (should-not error)
+        (should (equal reply '(:n 1 :ti "Cache key" :added :false))))
+      (should (length= (drover-remote-handoff-test-notices) 1))
+      ;; What it asks is checked.
+      (dolist (bad `(((:op "handoff" :key ,key :piece "A piece." :to "agent-session:fake/s1") . "no identifier")
+                     ((:op "handoff" :id "phone-h2" :key ["fake" "none"] :piece "A piece." :to "agent-session:fake/s1")
+                      . "no such session here")
+                     ((:op "handoff" :id "phone-h3" :key ,key :piece "  " :to "agent-session:fake/s1") . "no piece")
+                     ((:op "handoff" :id "phone-h4" :key ,key :piece "A piece." :to "fake/s1")
+                      . "the session that took the piece is named by no link")
+                     ((:op "handoff" :id "phone-h5" :key ,key :piece "A piece."
+                           :to "agent-session:no-such-engine-anywhere/x")
+                      . "the session that took the piece is named by no link")))
+        (should (equal (cadr (drover-remote-items-test-ask (car bad))) (cdr bad))))
+      (should (length= (drover-remote-handoff-test-notices) 1))
+      ;; The agent writes the prompt: a prompt asking for it has its lines /handoff replaced there.
+      (pcase-let ((`(,reply ,error)
+                   (drover-remote-items-test-ask
+                    (list :op "act" :id "phone-a1" :action "send" :keys (vector key)
+                          :args (list :text "> The parser drops commas.\n\n/handoff to fork" :handoff t)))))
+        (should-not error)
+        (should (equal (plist-get reply :out) [t])))
+      (should (drover-remote-test-wait (lambda () (drover-remote-test-calls "send"))))
+      (let ((text (nth 2 (car (drover-remote-test-calls "send")))))
+        (should (string-prefix-p "> The parser drops commas.\n\nHand the piece quoted above off to a fork of this session:\n"
+                                 text))
+        ;; And it carried the notice pending for its session.
+        (should (string-suffix-p "This notice needs no reply." text)))
+      (should-not (drover-remote-handoff-test-notices))
+      ;; Without asking, its prompt goes as written.
+      (drover-remote-items-test-ask
+       (list :op "act" :id "phone-a2" :action "send" :keys (vector key)
+             :args (list :text "> The parser drops commas.\n\n/handoff")))
+      (should (drover-remote-test-wait (lambda () (length= (drover-remote-test-calls "send") 2))))
+      (should (equal (nth 2 (car (last (drover-remote-test-calls "send")))) "> The parser drops commas.\n\n/handoff")))))
+
+(ert-deftest drover-remote-handoff-test-read-access ()
+  "A host granted read access notes nothing there."
+  (drover-remote-handoff-test-with '("DROVER_AGENT_ACCESS=read")
+    (let ((s0 (drover-remote-items-test-session))
+          (told nil))
+      (should (equal (drover-remote-handoff-refusal s0) "agent grants this host read access"))
+      (drover-handoff-over (list (cons s0 "A piece.")) (drover-find 'fake "t") "Session t")
+      (should (equal (drover-remote-items-test-told "is not told")
+                     "Session s0 is not told its piece went to Session t: agent grants this host read access"))
+      ;; Asked all the same, as a peer of an older drover's might, it is refused there.
+      (pcase-let ((`(,_reply ,error)
+                   (drover-remote-items-test-ask
+                    (list :op "handoff" :id "viewer-h1" :key ["fake" "s0"] :piece "A piece."
+                          :to "agent-session:fake/s1"))))
+        (setq told error))
+      (should (string-match-p "has read access" told))
+      (should-not (drover-remote-handoff-test-notices))
+      (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil))))))
+
+(ert-deftest drover-remote-handoff-test-older-peer ()
+  "A host whose drover notes no piece handed over is asked nothing, and named, with what to do."
+  (drover-remote-handoff-test-with
+      '("DROVER_AGENT_CAPS=actions,bye,grant,mirror,unsent,search,clone,new,task,jobs,opts,items")
+    (let ((s0 (drover-remote-items-test-session))
+          (why "agent runs an older drover, which notes no piece handed over for other hosts: update it there"))
+      (should-not (drover-remote--capable-p (drover-remote--peer "agent") "handoff"))
+      (should (equal (drover-remote-handoff-refusal s0) why))
+      (drover-handoff-over (list (cons s0 "A piece.")) (drover-find 'fake "t") "Session t")
+      (should (equal (drover-remote-items-test-told "is not told")
+                     (concat "Session s0 is not told its piece went to Session t: " why)))
+      ;; An agent giving an item its session is refused too, rather than have it dropped unsaid.
+      (let ((refusal (cadr (should-error
+                            (drover-anvil--tool-items-set
+                             (vector '((title . "With a session") (status . "open") (session . "fake/t")))
+                             "remote:agent/fake/s0" :json-false)))))
+        (should (equal refusal (concat "remote:agent/fake/s0 runs on agent, which keeps its list: " why))))
+      ;; Without one, its items go as before.
+      (should (drover-remote-items-test-tool #'drover-anvil--tool-items-set
+                                             (vector '((title . "Plain") (status . "open")))
+                                             "remote:agent/fake/s0" :json-false)))))
+
+(ert-deftest drover-remote-handoff-test-session-of-an-item-given ()
+  "An agent here gives an item of another host's list its session: named there by its link, its host told."
+  (drover-remote-handoff-test-with nil
+    (let ((answer (drover-remote-items-test-tool
+                   #'drover-anvil--tool-items-set
+                   (vector '((id . 1) (title . "Cache key") (status . "open") (session . "fake/t"))
+                           '((title . "Of the agent") (status . "open") (session . "remote:agent/fake/s1")))
+                   "remote:agent/fake/s0" :json-false)))
+      (should (equal (alist-get 'outcome answer) "kept"))
+      (should (equal (drover-remote-handoff-test-sessions)
+                     '("agent-session://viewer/fake/conv-t" nil nil "agent-session:fake/s1")))
+      ;; Told back with the list: this host's own session, and the owner's.
+      (let ((items (alist-get 'items answer)))
+        (should (equal (alist-get 'key (car (alist-get 'sessions (nth 0 items)))) "fake/t"))
+        (should (equal (alist-get 'key (car (alist-get 'sessions (nth 3 items)))) "remote:agent/fake/s1")))
+      ;; One the owner does not know is refused there, named.
+      (let ((refusal (cadr (should-error
+                            (drover-remote-items-test-tool
+                             #'drover-anvil--tool-items-set
+                             (vector '((title . "Made up") (status . "open") (session . "agent-session:fake/nobody")))
+                             "remote:agent/fake/s0" :json-false)))))
+        (should (string-search "#1 \"Made up\" names a session drover does not know, agent-session:fake/nobody" refusal))))))
+
+(ert-deftest drover-remote-handoff-test-claude-code-there ()
+  "The notice of a Claude Code session of another host is written there, for its hooks."
+  (drover-remote-handoff-test-with nil
+    (let* ((conversation "0f1e2d3c-aaaa-bbbb-cccc-0000000000aa")
+           (file (plist-get (drover-remote-test-command "claude-notices" :id "s1" :conversation conversation
+                                                        :hooks t)
+                            :file))
+           (told nil))
+      (should (drover-remote-test-wait
+               (lambda () (eq (drover-session-engine (drover-remote-test-session "s1")) 'claude-code))))
+      (should (eq (plist-get (drover-remote-test-command "file-info" :file file) :size) :false))
+      (drover-remote-handoff-over (drover-remote-test-session "s1") "The cache key ignores the host."
+                                  (drover-items-session-of (drover-find 'fake "t"))
+                                  (lambda (kept) (setq told kept)))
+      (should (drover-remote-test-wait (lambda () told)))
+      (should (equal told '(:number 1 :title "The cache key ignores the host." :added t)))
+      ;; Its owner wrote the file its hook takes, and holds the notice: no prompt carries it.
+      (should (string-suffix-p (concat "claude-code-notices/" conversation ".json") file))
+      (should (natnump (plist-get (drover-remote-test-command "file-info" :file file) :size)))
+      (should (equal (drover-remote-handoff-test-notices "s1")
+                     (list (list (format drover-remote-handoff-test-notice 1 "The cache key ignores the host."
+                                         "[[agent-session://viewer/fake/conv-t][Session t]]")
+                                 t))))
+      ;; Nothing is written on this host.
+      (should-not (file-exists-p (drover-claude-code-notices-directory))))))
+
+(ert-deftest drover-remote-handoff-test-turn-travels ()
+  "A record tells the status of its turn when its status shows another, and a peer reads it."
+  (drover-test-with-state
+    (drover-test-with-backend (list (drover-test-session "a" :status 'done :since 5.0 :engine-id "e-a"
+                                                         :background '("Probe")))
+      (let ((plain (drover-remote-encode-record '(fake . "a") (drover-index-session '(fake . "a")))))
+        (should-not (plist-member plain :turn)))
+      (drover-set-background-work (drover-index-session '(fake . "a")) t)
+      (drover-changed-now)
+      (let* ((record (drover-index-session '(fake . "a")))
+             (wire (drover-remote-encode-record '(fake . "a") record))
+             (there (drover-remote-decode-record wire "agent" 'remote:agent 0)))
+        (should (equal (plist-get wire :status) "working"))
+        (should (equal (plist-get wire :turn) "done"))
+        ;; Shown as working there too, its turn over: nothing waits for its work.
+        (should (eq (drover-session-status there) 'working))
+        (should (eq (drover-session-turn-status there) 'done))
+        (should-not (drover-session-turn-open-p there))
+        (should-not (drover-session-working-p there)))
+      ;; A value that is no status tells none.
+      (let ((there (drover-remote-decode-record (list :k ["fake" "a"] :status "idle" :turn 7) "agent" 'remote:agent 0)))
+        (should (eq (drover-session-turn-status there) 'idle))))))
+
+(provide 'drover-remote-handoff-test)
+;;; drover-remote-handoff-test.el ends here

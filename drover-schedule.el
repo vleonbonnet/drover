@@ -82,6 +82,7 @@
   (load "drover-core" nil t))
 
 (defvar vertico-preselect)
+(autoload 'drover-handoff-expand-sent "drover-handoff")
 
 ;;;; Options
 
@@ -1646,8 +1647,10 @@ one whose conversation's identifier is not known yet."
 The session is chosen first, then the time, which offers the end of
 the session's turn while one runs, whatever its front end.  Its text,
 or its active region, goes with the agent, model and effort chosen in
-it, and leaves the prompt as a send does; an empty prompt is read
-instead.  A prompt with attachments is refused: the queue keeps text."
+it, and leaves the prompt as a send does, its lines /handoff replaced
+as a send replaces them (see `drover-handoff-expand-sent'); an empty
+prompt is read instead.  A prompt with attachments is refused: the
+queue keeps text."
   (let* ((prompt (current-buffer))
          (content (drover-prompt-content prompt))
          ;; The queue keeps text, which a label alone is.
@@ -1660,7 +1663,8 @@ instead.  A prompt with attachments is refused: the queue keeps text."
          (chosen (drover-schedule-read-when
                   (and (drover-session-turn-open-p session) t)))
          (text (if content
-                   (plist-get content :text)
+                   ;; Its lines /handoff, as a send replaces them.
+                   (drover-handoff-expand-sent (plist-get content :text))
                  (drover-schedule-read-prompt (drover-schedule-default-prompt chosen))))
          (options (drover-prompt-explicit-options prompt)))
     (drover-prompt-options-for session options t)

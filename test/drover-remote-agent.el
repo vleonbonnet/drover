@@ -41,7 +41,9 @@
 ;; DROVER_AGENT_PERMISSIONS `drover-permissions-directory'.
 ;; On command it keeps lists of items for its sessions, as their agents
 ;; give them, and writes Org files of its own for their headings and
-;; places, its ID locations and agenda its own.
+;; places, its ID locations and agenda its own; its cheap model answers
+;; what a command says, and it tells the notices pending for a session,
+;; which Claude Code's hooks take on command.
 ;; With DROVER_AGENT_OPENCODE set, it runs a fake OpenCode service
 ;; (test/drover-fake-opencode.el), which opencode.el finds as its
 ;; service, and a backend `opencode' of its sessions, which drover's
@@ -94,6 +96,9 @@
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
 (declare-function drover-items-set "drover-items" (session items review))
 (declare-function drover-items-list-of "drover-items" (session))
+(declare-function drover-items-session-link "drover-items" (session))
+(declare-function drover-claude-code-notice-file "drover-claude-code" (id))
+(defvar drover-claude-code-notice-hooks)
 (declare-function drover-task-note-session "drover-task" (key id))
 (declare-function drover-fake-opencode-start "drover-fake-opencode" (directory))
 (declare-function drover-fake-opencode-add "drover-fake-opencode" (id title))
@@ -128,6 +133,9 @@
 
 (defvar drover-remote-agent--push-status 200
   "The HTTP status the stand-in push server answers.")
+
+(defvar drover-remote-agent--model-asked nil
+  "What its cheap model's stand-in was asked, newest first: \"cheap-model\" sets it.")
 
 (defvar drover-remote-agent--calls nil
   "The actions the fake backend performed, newest first, as [ACTION ID ARGUMENT].")
@@ -719,6 +727,55 @@ noted, and their cancellations."
                                                       (symbol-name (car (plist-get item :sent)))
                                                     :false)))
                                         (plist-get list :items)))))))
+      ("notices"
+       ;; The notices pending for session ID: each as [TEXT HELD].
+       (let ((record (drover-index-session (cons 'fake (plist-get args :id)))))
+         (funcall reply
+                  (list :notices (vconcat (mapcar (lambda (notice)
+                                                    (vector (plist-get notice :text)
+                                                            (if (plist-get notice :held) t :false)))
+                                                  (and record
+                                                       (drover-notices-pending
+                                                        (drover--conversation-key record)))))))))
+      ("item-sessions"
+       ;; The session each item of the list of session ID records: its
+       ;; link, as agents give it, false for none.
+       (require 'drover-items)
+       (let* ((record (drover-index-session (cons 'fake (plist-get args :id))))
+              (list (and record (drover-items-list-of record))))
+         (funcall reply
+                  (list :sessions (vconcat (mapcar (lambda (item)
+                                                     (or (and (plist-get item :session)
+                                                              (drover-items-session-link (plist-get item :session)))
+                                                         :false))
+                                                   (plist-get list :items)))))))
+      ("cheap-model"
+       ;; Its cheap model answers ANSWER, later, or fails without one;
+       ;; what it was asked since is told.
+       (require 'drover-cheap)
+       (let ((answer (plist-get args :answer))
+             (asked drover-remote-agent--model-asked))
+         (setq drover-remote-agent--model-asked nil)
+         (fset 'drover-cheap-generate
+               (lambda (prompt _system callback &rest _)
+                 (push prompt drover-remote-agent--model-asked)
+                 (run-at-time 0.02 nil callback
+                              (if answer (list :text answer) (list :failure "no model answers")))
+                 #'ignore))
+         (funcall reply (list :asked (vconcat (reverse asked))))))
+      ("claude-notices"
+       ;; Session ID shows the conversation CONVERSATION of Claude Code,
+       ;; whose notices its hooks take when HOOKS: where their file is.
+       (require 'drover-claude-code)
+       (setq drover-claude-code-notice-hooks (and (plist-get args :hooks) t))
+       (apply #'drover-register-backend 'fake :notice #'drover-claude-code-notice
+              (alist-get 'fake drover--backends))
+       (let ((id (plist-get args :id)))
+         (drover-remote-agent--set id (drover-remote-agent--with
+                                       (gethash id drover-remote-agent--sessions)
+                                       :engine 'claude-code :engine-id (plist-get args :conversation))))
+       (drover-changed-now)
+       (funcall reply (list :file (drover-claude-code-notice-file (plist-get args :conversation)))))
       ("feature"
        ;; Whether the feature NAME is loaded here.
        (funcall reply (list :loaded (if (featurep (intern (plist-get args :name))) t :false))))

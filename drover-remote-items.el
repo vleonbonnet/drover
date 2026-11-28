@@ -87,7 +87,7 @@
 (declare-function drover-items--needs-place-p "drover-items" (item))
 (declare-function drover-items--table-lists "drover-items" (cl-x) t)
 (declare-function drover-items-heading-told "drover-items" (item))
-(declare-function drover-items-heading-sessions "drover-items" (item))
+(declare-function drover-items-sessions "drover-items" (item))
 (declare-function drover-items-item-status "drover-items" (item))
 (declare-function drover-items-closed-p "drover-items" (item))
 (declare-function drover-items-want-archived "drover-items" (list))
@@ -123,7 +123,8 @@
   "Sessions at most whose review waiting a host tells its peers.")
 
 (defconst drover-remote-items-sessions-limit 10
-  "Sessions serving its heading a host tells of an item at most.")
+  "Sessions a host tells of an item at most.
+The one that took it, then those serving its heading.")
 
 (defconst drover-remote-items-places-limit 30
   "Headings at most a host offers a peer as places.")
@@ -211,7 +212,7 @@ A line; changing a list takes `act' access, as sending a prompt does."
 (defun drover-remote-items--wire-item (item)
   "Return ITEM, of a list of this host, as it travels to peers.
 With the status this host computes of it, what it found of its heading
-and the sessions serving it."
+and its sessions, the one that took it and those serving its heading."
   (let ((told (drover-items-heading-told item))
         (link (plist-get item :link))
         (place (plist-get item :place))
@@ -238,7 +239,7 @@ and the sessions serving it."
                     (vector (symbol-name (car sent)) (cdr sent))
                   :false)
             :ss (vconcat (mapcar #'drover-remote-items--wire-session
-                                 (seq-take (drover-items-heading-sessions item)
+                                 (seq-take (drover-items-sessions item)
                                            drover-remote-items-sessions-limit)))
             :c (or (drover-remote--number (plist-get item :created)) :false)
             :u (or (drover-remote--number (plist-get item :updated)) :false)))))
@@ -950,8 +951,7 @@ lists of `drover-items')."
              :updated (drover-remote--time (plist-get data :u) offset)
              :there (list :host name
                           :found (eq (plist-get data :hf) t)
-                          :sessions (and heading
-                                         (drover-remote-items--decode-sessions name (plist-get data :ss)))))))))
+                          :sessions (drover-remote-items--decode-sessions name (plist-get data :ss))))))))
 
 (defun drover-remote-items--decode (name data offset)
   "Return DATA, a list the host NAME told, as a list of `drover-items', or nil.

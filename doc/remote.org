@@ -912,7 +912,7 @@ The list of a session's items (see design.org, [[file:design.org::*The items of 
 | request =items-goes=   | =key=, =n=, the number of an item, =goes=, one of =keep=, =subagent=, =session=, =fork= and =save=: answered {=list=}                                                                                                                                                                                                                                    | act    |
 | request =items-places= | =key=: answered {=places=}, [{=id=, =name=}], 30 at most: the headings the owner offers as places                                                                                                                                                                                                                                                        | act    |
 | request =items-apply=  | =id=, =key=, =places=, [{=n=, =id=, =name=}], one for each item that needs a place: answered {=sent=, how many items the session was told of, =waits=, true when the prompt waits for the session's turn to end, =list=}, or {=refused=}, lines.  The same =id= applies once                                                                               | act    |
-| request =items-set=    | =id=, =key=, =items=, the items an agent gives, =review=, false to ask for no review: answered {=kept=, how many items were given, =list=}, or {=refused=}, lines, one for each item refused.  The same =id= keeps once                                                                                                                                    | act    |
+| request =items-set=    | =id=, =key=, =items=, the items an agent gives, each with the fields the tool takes, =session= among them from a peer telling =handoff=, a link naming its host, =review=, false to ask for no review: answered {=kept=, how many items were given, =list=}, or {=refused=}, lines, one for each item refused.  The same =id= keeps once                                                                                                                                    | act    |
 
 A key is =[BACKEND, ID]=, as records name sessions.  A time is the owner's clock, in seconds since the epoch: the viewer subtracts the clock offset of the connection.
 
@@ -941,10 +941,10 @@ An item:
 | =g=         | where the user said it goes, or false while unchosen: it then stays in its session.  An item =done= or =decided= goes nowhere, whatever =g= tells    |
 | =pl=        | the place of its heading, {=uri=, =name=, =id=, an Org ID or false}, or false                                                                        |
 | =sn=        | =[GOES, TIME]=, where it went as its session was told last, and when, or false                                                                       |
-| =ss=        | the sessions serving its heading, 10 at most: {=k=, the session's key on its host, or false, =h=, that host when it is not the owner, else false, =ti=, =st=, =ar=, true for an archived one} |
+| =ss=        | its sessions, 10 at most: the one that took it, which an item without a heading may tell too, then those serving its heading.  Each {=k=, the session's key on its host, or false, =h=, that host when it is not the owner, else false, =ti=, =st=, =ar=, true for an archived one} |
 | =c=, =u=    | when it was made and changed                                                                                                                         |
 
-The session is to be told of an item when =g= is =subagent=, =session=, =fork= or =save=, =sn= does not hold the same place already, and the item is not saved with a heading.  Such an item needs a place when =g= is not =subagent= and =h= is false.  The owner computes both again (=drover-items--to-send-p=, =drover-items--needs-place-p=).
+The session is to be told of an item when =g= is =subagent=, =session=, =fork= or =save=, =sn= does not hold the same place already, and the item is not saved with a heading.  Such an item needs a place when =g= is =save= and =h= is false: an item saved for later gets a heading, and an item that goes to a subagent, a new session or a fork gets none.  The owner computes both again (=drover-items--to-send-p=, =drover-items--needs-place-p=).
 
 Whatever a peer sends is checked as it comes, and whatever the owner answers too.  The owner takes 100 items and 100 places at most, a field of 4000 characters at most, cut, then bounded as for its own agents, numbers as natural numbers, an Org ID of the shape of one, a place of a name of 1000 characters.  The viewer (=drover-remote-items--decode=) keeps an item only with a number and a status among the five, drops a number told twice, bounds each text as drover bounds its own items, and interns only the names of statuses, places and backends.
 
@@ -961,7 +961,7 @@ A place travels as the Org ID of a heading, with the name the user's completion 
 
 The owner refuses: an ID of which it finds no heading (=item 1: Core finds no heading of ID … in its Org files=), a heading in a file of its =drover-task-refused-files=, and a heading in a file its Anvil does not write.  A heading the viewer just gave an ID reaches the owner only once the file synced: the refusal says so by the first reason, and applying again works later.  The name told is kept on the item as its place's name; without one, the owner uses the heading's title.
 
-A phone has no refile targets.  It gives, for each item that needs a place, one of two things.  The first is the =id= of one of the places the owner offers (=items-places=): the heading of the task the session serves, the places the list's items have, then the places chosen last on the owner (=drover-handoff-places=), which a place a peer gave joins.  The second is =id= false: the place is left to the session's agent, and the prompt says =where this work keeps its tasks=, as a hand-off without a place does.  An item that needs a place and has no entry in =places= is refused, =… needs a place for the heading of item 1: read its list again=: the list changed since the peer read it.
+A phone has no refile targets.  It gives, for each item that needs a place, one of two things.  The first is the =id= of one of the places the owner offers (=items-places=): the heading of the task the session serves, the places the list's items have, then the places chosen last on the owner (=drover-handoff-places=), which a place a peer gave joins.  The second is =id= false: the place is left to the session's agent, and the prompt says =where this work keeps its tasks=.  An item that needs a place and has no entry in =places= is refused, =… needs a place for the heading of item 1: read its list again=: the list changed since the peer read it.
 
 ** The owner
 
@@ -1103,7 +1103,26 @@ The phone reads and changes the list of a session's items with the requests of [
 | offer places                    | request =items-places= {=key=}                                                                                    | {=places=: [{=id=, =name=}]}                                                                                              |
 | apply                           | request =items-apply= {=id=, =key=, =places=: [{=n=, =id=}]}, =id= an identifier of its own, the same when asked again | {=sent=, =waits=, =list=}; {=refused=: [lines]} to show; after a reconnection, {=sent=, =waits=} alone: read the list again |
 
-A place is, for each item with =g= of =session=, =fork= or =save=, without =h=, and not sent there already: the =id= of a place the host offers, or =id= false, which leaves the place to the session's agent.  The push tells nothing of lists: a review does not make its session need the user, on the phone as on the desktop (see design.org, Reviews), so the phone learns of a review once connected.
+A place is, for each item with =g= of =save=, without =h=, and not sent there already: the =id= of a place the host offers, or =id= false, which leaves the place to the session's agent.  The push tells nothing of lists: a review does not make its session need the user, on the phone as on the desktop (see design.org, Reviews), so the phone learns of a review once connected.
+
+** Handing a piece off
+
+The phone hands a piece of a session off in the two ways a host does (see [[*Handing a piece off between hosts, as built][Handing a piece off between hosts]]).  Nothing is built for it in =drover-android=, which this repository does not hold: its client does not send these yet.  What it must do:
+
+| To                                                         | The phone sends                                                                                                                                                                         | It receives                                                                                                              |
+|------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------|
+| have a session's agent hand a piece off                    | action =send= on the session, =args= {=text=, =handoff=: true}.  =text= is the piece quoted, then a line =/handoff=, or =/handoff to fork=, alone                                        | {=out=: [true]}, as for any prompt; with =queued= and =waits= as the host tells them                                     |
+| do the same for a piece the user selected, as =h= does     | the same action: =text= is the selection, each line begun with =>=, a blank line, then =/handoff=                                                                                        | the same                                                                                                                 |
+| send a prompt the user wrote that quotes another session   | the prompt, as any: action =send=, or request =new= for a new session.  Nothing in it changes                                                                                             | as for any prompt; for =new=, the session's =key=, =engine= and =eid=                                                    |
+| tell a session quoted that its piece went                  | once the prompt went, and the user said yes: request =handoff= {=id=, =key=, =piece=, =to=, =title=} to the host of the session quoted, =id= an identifier of its own, the same when asked again | {=n=, =ti=, =added=}: the item's number and title, and whether it is new; an error line otherwise                        |
+
+Three things are the phone's to do, as they are a host's where the user writes.
+
+- It asks the user, for each session quoted other than the target, whether to tell it.  It knows what it quoted: the host reads no prompt for that.
+- It names the session that took the piece by its link, =to=: =agent-session://HOST/ENGINE/ID=, =HOST= the host that runs it, as records name hosts, =ENGINE= and =ID= the record's =engine= and =engine-id=.
+- It sends =handoff= to the host that runs the session quoted, which may be another host than the target's.
+
+The host does the rest: it replaces the lines with its own =drover-handoff-instruction=, finds the piece's item with its cheap model, keeps the list, and keeps and delivers the notice.  The phone receives no notice: a notice is for the agent.  It sees the outcome in the list of the session quoted (request =items=): the item's =ss= tells the session that took it.
 
 ** Scheduled prompts
 
@@ -1190,6 +1209,49 @@ The owner found a key's record among its listed and fetched sessions only, and i
 | the owner                  | checks it again: an archived session that may not is refused, =it is archived, and its front end takes no prompt without its buffer=, before any queue                        |
 
 Tests: =drover-remote-test-send-to-archived= offers the agent's archived session, which its lists never fetched, and the agent takes the prompt; without the owner's served records it fails.  =drover-remote-test-send-to-archived-older-owner= offers nothing of an owner without the capability, its sessions in use still taking prompts.
+
+* Handing a piece off between hosts, as built
+
+A piece of a session goes to another session in two ways (see design.org, [[file:design.org::*Handing a piece off][Handing a piece off]]).  Both work when the user writes on one host about a session that another host runs.  The host where the user writes is the viewer here, and the host that runs the session is its owner.
+
+| Step                                                        | Where                                                                          |
+|-------------------------------------------------------------+--------------------------------------------------------------------------------|
+| the lines =/handoff= of a prompt are replaced               | the viewer, with its own =drover-handoff-instruction=, before the prompt travels |
+| the user is asked about each session quoted                 | the viewer                                                                     |
+| the piece's item is found, by the cheap model               | the owner of the session quoted                                                |
+| the list is kept                                            | the owner                                                                      |
+| the notice is kept, and given to the agent                  | the owner                                                                      |
+| the file for Claude Code's hooks is written                 | the owner                                                                      |
+
+| What                    | Shape                                                                                                                                                                                                                                                                             | Access |
+|-------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+--------|
+| capability =handoff=    | told by a host that does what follows for its peers                                                                                                                                                                                                                               | -      |
+| request =handoff=       | =id=, =key=, a session of the owner, =piece=, the text quoted from it, 20000 characters at most, =to=, the link of the session that took it, =title=, that session's title: answered {=n=, the number of the piece's item, =ti=, its title, =added=, true for a new item}.  The same =id= notes once | act    |
+| action =send=, =handoff= | =args= may hold =handoff=: true.  The owner then replaces the lines =/handoff= of =text= with its own instruction before it submits the prompt                                                                                                                                  | act    |
+| request =items-set=, =session= | an item may give =session=, the session working on it: a link naming its host                                                                                                                                                                                              | act    |
+| record =turn=           | the status of the session's turn, when its =status= shows another, as =working= for work an ended turn left running (see [[*Notifications, as built][Notifications, as built]], =background-work=); left out otherwise                                                              | -      |
+
+=to= is =agent-session:ENGINE/ID= for a session of the owner, or =agent-session://HOST/ENGINE/ID=, =HOST= naming the host that runs it: the viewer's own name for one of its sessions.  The owner reads it with no =intern=: the engine must be one it knows by name.  A =HOST= that names the owner is left out; one that names a peer of the owner becomes that peer's name there.
+
+** The owner
+
+The owner performs =handoff= from a timer, out of the stream's filter, in =drover-quietly= (=drover-remote-handoff--note=).  It does what it does for its own user (=drover-handoff-note=): its cheap model finds the item, the item records the session, or the session is linked to the item's heading, and the session quoted is given its notice.  The request carries an identifier, as =items-set= does: the owner keeps its outcome and answers it to a request asked again after its stream ended, so a piece is never noted twice.  It may take a minute, the time its cheap model has.
+
+It fails with one line when the session is not served, the piece is blank, =to= names no session, or its list cannot keep one more item.  A peer of =read= access is refused, as for a prompt.
+
+The owner keeps the notice (=drover-notice=, in its =notices.eld=) and delivers it: at once to a session of OpenCode, through the file its hooks take to one of Claude Code, with the next prompt it sends otherwise.  A prompt that a peer sends is such a prompt: the owner adds the notices pending to it (=:submit= as registered, see design.org, Notices).  The proxy of a peer's sessions adds none, on any host.
+
+** The viewer
+
+=drover-remote-handoff-over= asks, never waiting: its callback gets what was noted, and the user is told on one line, =Session s0 is told that item 1, Cache key, went to Session t=, or why not.  A session that tells no conversation yet cannot be named for another host: the viewer waits for it, 120 s at most (=drover-handoff-name-wait=), then says so.
+
+A peer that tells no =handoff= is asked nothing.  The line says =Core runs an older drover, which notes no piece handed over for other hosts: update it there=.  =drover-session-items-set= refuses an item giving =session= for such a host's list with the same sentence, rather than have that host keep the item and drop its session unsaid.  The lines =/handoff= need nothing of the owner: the viewer replaces them, and the owner takes the prompt as any.
+
+=h= on a session of another host sends its prompt as before: scheduled there =when turn ends= while its turn runs, else submitted.  The turn is the turn itself: a record's =turn= tells it when the user chose there that work left running shows as working, so the prompt waits no longer for a background subagent of a session of another host.  An owner that tells no =turn= tells its =status= alone, and the viewer reads that.
+
+** Tests
+
+=drover-remote-handoff-test.el= runs two batch Emacs, the agent keeping the lists, the notices and a stand-in of its cheap model.  It covers: a session of the agent quoted in a prompt sent to a session of this host, the question asked here, the item found and the notice kept there, nothing kept here, and the notice riding with the next prompt sent from here, whose line =/handoff= this host replaced; an item with a heading, a piece of no item, the model failing there; what a phone sends, =handoff= asked twice noting once, its bad requests refused by name, and a prompt whose lines the agent replaces when asked, not otherwise; a host of =read= access; an older peer named; the session an agent here gives an item there; a Claude Code session of the agent, its file written there for the hooks; and a record's =turn= encoded and read.
 
 * Notifications, as built
 

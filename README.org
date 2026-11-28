@@ -164,7 +164,7 @@ In every list of sessions (drover's list, and the lists of other front ends that
 | =x= | =drover-delete=            | delete it for good, after confirmation                         |
 | =z= | =drover-archive-toggle=    | archive it, and close its buffer; restore it when archived     |
 | =Z= | =drover-wrap-up=           | have it clean up after itself, then archive and close it       |
-| =h= | =drover-handoff=           | have it hand one item of its work off to a session of its own  |
+| =h= | =drover-handoff=           | have it hand a piece of its work off to a session of its own (see [[*Handing a piece off][Handing a piece off]]) |
 | =*= | =drover-items=             | show or hide the side list of its items, where you say where each goes (see [[*The items of a session][The items of a session]]) |
 | =g= | =drover-refresh=           | refresh the list, or reload the session's buffer               |
 | =+= | =drover-new-session=       | start a session in its directory                               |
@@ -187,7 +187,7 @@ Set =drover-bury-handed-off= to have drover bury those buffers itself: each wind
 
 =z= archives a session in its front end's archive, such as OpenCode's, or in drover's own when its front end has none, without asking, and closes its buffer (see [[*Archived sessions][Archived sessions]]); on an archived session, from the list showing archived sessions or from the session's buffer while it is open, =z= restores it. The menu names what it does, =Archive= or =Unarchive=. =Z= wraps a session up: its agent is told you are closing it and cleans up what it left behind, then it is archived and its buffer closed, unless the agent asks you something first (see [[*Wrapping sessions up][Wrapping sessions up]]).
 
-=h= hands one item of a session's work off to a session of its own (=drover-handoff=).  The item is the text of the region: in the session's buffer, or, when the menu acts on a list beside, in the buffer you are in.  Without a region, the minibuffer reads the item; so it does in a list, where a region selects sessions.  Then where its heading goes is asked, as Org's refile asks a place (=org-refile-get-location=): your refile targets, with your completion, the place you chose last offered first (=drover-handoff-place-history=, which =savehist-additional-variables= may keep).  A heading without an Org ID gets one, the one thing drover writes there; a file of =drover-task-refused-files=, or one Anvil's Org tools do not write (=anvil-org-allowed-files=), is refused and asked again.  For a session of another host the place is a heading, which that host's agent finds by its ID: the top of a file is refused.  The session's agent gets a prompt made from =drover-handoff-prompt=, a =format-spec= template: =%i= is the item, =%m= the mode, =%p= the place, as Anvil's =org-add-todo= takes its =parent_uri= (=org-id://ID= for a heading, =org-headline://FILE= for the top of a file), and =%k= the session's key, as the tools of its host name it.  The default prompt stands alone: it names no skill, and the agent learns of handing off only as you ask for it.  It tells the agent to write an Org heading for the item there, whose body is a brief that reads alone: the goal, what is known with paths and links, the decisions already made, the limits, when the item is done, and a report paragraph.  The report paragraph tells the item's session to send one message to this session, by its key, with =drover-session-send=, when the item is done or blocked, then to set the heading's state.  The agent then starts the task of the heading with the tool =drover-task-start= (see [[*Agents][Agents]]), and replies with the links of the heading and of the new session.  It chooses the agent the new session runs: =build= when the research is done and the brief says what to build, =plan= when design decisions remain.  The mode is a fresh session.  With a prefix argument (=C-u h= in a list, =C-' C-u h= through the menu), the mode is a fork of the session, which the agent makes with =drover-session-fork=; a session of this host whose harness cannot fork is refused, its harness named, and nothing is handed off.  The prompt goes as a wrap-up's does: out of every window, never over a draft, and once the session's turn ended when one runs.  A session of another host gets it through its host.  Drover writes no heading, and the session keeps its buffer.  In the lists, =h= was a second key for =describe-mode=, which =?= still runs.
+=h= has a session hand a piece of its work off to a session of its own (=drover-handoff=).  The piece is the region, else the line at point: in the session's buffer, or, when the menu acts on a list beside, in the buffer you are in.  It asks nothing.  =C-u h= asks for a fork of the session instead.  See [[*Handing a piece off][Handing a piece off]].  In the lists, =h= was a second key for =describe-mode=, which =?= still runs.
 
 =s=, =K=, =z=, =Z= and =x= act on every session selected, when a region selects several (see [[*Selecting sessions][Selecting sessions]]): =K= on those that run a turn, =s= on those whose turn ended unseen, =z= on those not archived, or restores them all when all are, =Z= on those that may be wrapped up; =K= and =x= after one confirmation naming them all, such as =Delete 3 sessions for good: A, B, C?=, and each with one report, such as =Archived 3 sessions=, naming those that failed without stopping the others; a confirmation names five of them at most, and counts the others.
 
@@ -694,6 +694,8 @@ Provider spellings do not make separate models: Copilot's =claude-opus-5.5= and 
 
 =C-' RET= sends: it asks for the target among the running sessions, then the new sessions of =drover-prompt-new-targets=, each labelled with what it would run; in that picker =C-'= changes the options, and =C-z= shows or hides the archived sessions, after the others (see [[*Archived sessions][Archived sessions]]). It sends from any buffer as from the prompt, the prompt shown or not, while =*drover*= holds more than blanks; from drover's list, =C-' M-RET= sends, as =RET= opens there (see [[*The List group][The List group]]). Explicit choices are applied to the target before the prompt goes out. With an active region, only the region is sent and the rest stays for another send. A send that sends nothing, cancelled by a check, leaves the prompt as it was. Sending to an OpenCode session waiting on a permission or a question asks first, as opencode.el's =RET= does: send, dismissing the requests so that the agent goes on, told why; queue, sending the prompt to wait for them; answer them; cancel; or discard, which removes the text from the prompt, in the kill ring. Once a prompt went, to a running session or a new one, here or on another host, unless it was queued behind a request, =drover-handed-off-functions= are called with the session, its buffer here, if any, =prompt= or =start= when the send started it, and =drover=, after the command, the prompt's window gone and a new session shown: to bury the session's buffer, for one (see [[*Session keys][Session keys]]). A new session shows as its front end shows one; with =drover-prompt-display-new= nil, it starts in no window, as a task's sessions do, and one started on another host is not opened here, the windows staying as they were. =C-' k= clears the text and closes the prompt's window, as =C-' '= hides it, keeping the buffer and the choices for the next prompt; =C-' i= attaches a buffer, quoted, or a project file, linked.
 
+A prompt goes as you wrote it, with two things more, both for handing a piece of a session off (see [[*Handing a piece off][Handing a piece off]]).  A line that holds only =/handoff=, or =/handoff to fork=, under a quote, is replaced as the prompt is sent with an instruction for the session's agent.  And when the prompt quotes sessions other than the one it goes to, =C-' RET= asks, for each, whether to tell that session that its piece was handed over.
+
 =RET= anywhere in the transcript of an OpenCode session buffer, on an earlier prompt, the agent's text or a block's summary, but on a link, sends nothing: it quotes the line at point, or the region, in =*drover*=, as =C-' "= does there, but as the transcript shows it, without the blocks a collapsed group hides. Drover sets opencode.el's =opencode-old-input-function= to =drover-opencode-quote-old-input= unless you set it yourself; set it to =opencode-put-old-input= to put the line or region in the session's own input, as opencode.el does alone (=C-c RET= there puts the whole prompt in the input whatever the option).
 
 A prompt withdrawn from an OpenCode session (=E=, see [[*Session keys][Session keys]]) goes into =*drover*= to be edited, whole, and its session becomes where the prompt goes, which the header names (=to [Fix the login redirect]=), so that =C-' RET=, or =C-' S-RET=, takes it there without the picker; the header then shows the model and effort that session runs, not a new session's. A prompt being written stays, the withdrawn one following it after a blank line, which the echo area says. The session is forgotten once the prompt is sent, its region included, or cleared, by a click on its name in the header, or by =M-x drover-prompt-forget-target=, and the picker asks again; a session whose buffer closed meanwhile is forgotten as the prompt is sent, and the picker asks. Its attachments go along, files, subagents and skills, each on its label, in the face =drover-prompt-attachment=: sent to an OpenCode session, the prompt carries them again; to a session of another front end, their labels go as text, which a warning tells. Deleting a label whole drops its attachment. A prompt holding attachments cannot be scheduled, as a scheduled prompt is text. Other front ends can do the same through =drover-prompt-edit-for=.
@@ -770,6 +772,7 @@ Each item has:
 | next step | one line                                                                                        |
 | note      | a few lines                                                                                     |
 | heading   | the Org ID of its heading, once it has one                                                     |
+| session   | the session that took it, once one did: an agent gives its key or its link                     |
 | goes      | where you want it to go: it stays here, a subagent of the session, a new session, a fork of the session, or saved for later |
 
 Every item stays here until you say otherwise: an agent says nothing of where an item goes.
@@ -784,7 +787,7 @@ An item with a heading takes its status from the heading's Org state:
 | a keyword of =drover-task-blocked-states=, not scheduled      | =blocked=   |
 | any other keyword, such as =TODO= or =STARTED=, or none       | =open=      |
 
-=drover-task-decided-states= is =CANCELED= and =CANCELLED= by default, =drover-task-blocked-states= =WAITING=, =BLOCKED= and =HOLD=.  Such an item also tells the sessions that serve its heading (see [[*Sessions of tasks, and projects][Sessions of tasks, and projects]]): the live ones, then those archived since.  A session that took an item is often wrapped up and archived once it is done, and still tells where the item went.  Drover keeps the archived sessions of each harness fetched for that, as a search does, from the first list read or shown whose items have headings.  A heading in a file of =drover-task-refused-files= is never read, so an item cannot name it.
+=drover-task-decided-states= is =CANCELED= and =CANCELLED= by default, =drover-task-blocked-states= =WAITING=, =BLOCKED= and =HOLD=.  Such an item also tells the sessions that serve its heading (see [[*Sessions of tasks, and projects][Sessions of tasks, and projects]]): the live ones, then those archived since.  A session that took an item is often wrapped up and archived once it is done, and still tells where the item went.  An item without a heading tells the session it records, with its status now: the item needs no heading for that.  Drover keeps the archived sessions of each harness fetched for both, as a search does, from the first list read or shown whose items have headings or sessions.  A heading in a file of =drover-task-refused-files= is never read, so an item cannot name it.
 
 ** The side list
 
@@ -809,7 +812,7 @@ Its first line names the session, after the glyph of its status.  Then come the 
 | second icon          | its status, in the face of that status (=drover-items-status-icons=)                                               |
 | number               | its number, dimmed                                                                                                 |
 | title                | its title, cut to the room left; dimmed for an item done or decided                                                |
-| end of the line      | the glyphs of the sessions that serve its heading, as lists draw their statuses; the archive's glyph for one archived; three at most, then how many more |
+| end of the line      | the glyphs of its sessions, the one that took it and those that serve its heading, as lists draw their statuses; the archive's glyph for one archived; three at most, then how many more |
 
 The icon of where an item goes shows highlighted while the session is still to be told, which =C-c C-c= does, and dimmed otherwise.  The default icons are Nerd Font icons:
 
@@ -835,7 +838,7 @@ A tooltip on a line tells the item's title, its status and where it goes in word
 | =g=                   | =revert-buffer=              | read the headings again                                                 |
 | =q=, =*=              | =drover-items-quit=, =drover-items= | hide the side list; the choices stay                             |
 
-The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, the sessions that serve it, and the place of its heading.  Drover writes each choice to the file as you make it.
+The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, its sessions, and the place of its heading.  Drover writes each choice to the file as you make it.
 
 The menu shows the key as =* Items= in its Conversation group, with the count of open items of the session at point, and =review= while its list waits for a review.
 
@@ -845,19 +848,22 @@ By default, =drover-session-items-set= asks you to review the list.  A list that
 
 ** Applying the choices
 
-=C-c C-c= asks where the heading of each item that leaves the session goes, when the item has no heading yet: one question per item, as =h= asks its place (see [[*Session keys][Session keys]]), the place chosen last offered first.  An item that goes to a subagent gets no heading, so no place is asked for it.  Then the session gets one prompt, made from =drover-items-prompt=, as =h= sends its prompt: out of every window, never over a draft, and once a running turn ends.  In the template, =%i= is the items the session is told of, each with where it goes and where its heading goes, as Anvil's =org-add-todo= takes its =parent_uri=, and =%k= is the session's key, as the tools of its host name it.
+=C-c C-c= asks a place only for the items saved for later: one question per item that has no heading yet, as Org's refile asks a place (=org-refile-get-location=).  Your refile targets are offered, with your completion, the place you chose last first (=drover-handoff-place-history=, which =savehist-additional-variables= may keep).  A heading without an Org ID gets one, the one thing drover writes there.  A file of =drover-task-refused-files=, or one that Anvil's Org tools do not write (=anvil-org-allowed-files=), is refused and asked again.  An item that goes to a subagent, to a new session or to a fork gets no heading, so no place is asked for it.
+
+Then the session gets one prompt, made from =drover-items-prompt=, as =h= sends its prompt: out of every window, never over a draft, and once a running turn ends.  In the template, =%i= is the items the session is told of, each with where it goes, the heading it has, and, for an item saved for later, where its heading goes, as Anvil's =org-add-todo= takes its =parent_uri=.
 
 The default prompt stands alone: it names no skill, and the agent learns of where items go only as you apply your choices.  It tells the agent, for each place:
 
-| The item goes                              | The agent                                                                                                                                              |
-|--------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| to a subagent                              | runs it in a subagent that it starts and manages itself: briefs it, answers its questions, reports its result in this session, and updates the item's status; writes no heading |
-| to a new session, to a fork, or for later  | writes its Org heading with =org-add-todo= under the place given, its body a brief that reads alone                                                    |
-| to a new session                           | then calls =drover-task-start= with the heading's ID, =repo= or =directory=, and =agent=                                                               |
-| to a fork                                  | then calls =drover-session-fork= with the heading's ID as =task=, =agent=, and a =prompt= that names the item                                          |
-| for later                                  | starts nothing                                                                                                                                         |
+| The item goes                  | The agent                                                                                                                                                                       |
+|--------------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| to a subagent                  | runs it in a subagent that it starts and manages itself: briefs it, answers its questions, reports its result in this session, and updates the item's status; writes no heading |
+| to a new session               | writes the session's first prompt, so that it reads alone, and calls =drover-session-create= with it; writes no heading                                                         |
+| to a fork                      | calls =drover-session-fork= with a =prompt= that names the item; a refused fork ends that item, and nothing starts in its place                                                 |
+| to a new session, with a heading | calls =drover-task-start= with the heading's ID instead: the item keeps its heading, and starts from it                                                                        |
+| to a fork, with a heading      | gives the heading's ID as =task= of =drover-session-fork=                                                                                                                       |
+| for later                      | writes its Org heading with =org-add-todo= under the place given, its body a brief that reads alone, and starts nothing                                                         |
 
-The brief holds the goal, what is known with paths and links, the decisions already made, the limits, when the item is done, and a report paragraph.  The report paragraph tells the item's session to send one message to this session, by its key, with =drover-session-send=, when the item is done or blocked, then to set the heading's state.  The agent chooses =agent= itself: =build= when the research is done and the brief says what to build, =plan= when design decisions remain.  It records each heading on its item with =drover-session-items-set=, =review= false, and replies with the link of each heading and of each new session.
+The first prompt, and the brief of an item saved, hold the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.  The agent chooses =agent= itself: =build= when the research is done and the prompt says what to build, =plan= when design decisions remain.  No session is asked to report back.  The agent records each session on its item, as =session=, and each heading written, with =drover-session-items-set=, =review= false.  It replies with the link of each new session and of each heading written.
 
 The items told of are marked sent; applying again tells only the items sent nowhere yet, or whose place changed since.  With no item to tell of, applying sends nothing and ends the review.  The side list stays shown.  Drover writes no heading: it writes only the ID of a heading you chose as a place, when that heading has none.
 
@@ -869,7 +875,7 @@ The host that runs a session keeps its list.  With =drover-remote-mode= (see [[*
 |-------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------|
 | show the side list            | the list is read from the owner; a line says so until the owner answers                                                                    |
 | =<left>=, =<right>=           | the choice shows at once, and the owner keeps it; both hosts show it                                                                      |
-| =C-c C-c=                     | the place of each heading is asked on the host where you are, among its refile targets; the owner then sends its session the prompt       |
+| =C-c C-c=                     | the place of the heading of each item saved for later is asked on the host where you are, among its refile targets; the owner then sends its session the prompt |
 | =RET=                         | the heading is looked for in the Org files of the host where you are; the item's link opens there                                         |
 | =g=                           | the list is read from the owner again                                                                                                     |
 
@@ -879,9 +885,161 @@ The side list needs no =g= when the link changes either.  While the owner cannot
 
 A place goes to the owner as the Org ID of a heading, with its name.  The owner's agent writes the heading under that ID, so the owner must find a heading of that ID in its own Org files: both hosts must read the same Org file, as a file both sync.  For such a session, =C-c C-c= offers headings only: the top of a file has no ID.  The owner refuses a place that it does not find, a place in a file of its =drover-task-refused-files=, and a place that its Anvil does not write.  The refusal names the item and the reason, and nothing is sent.
 
-Each item shows the status that the owner computed, the title of its heading as the owner read it, and the sessions that the owner found serving it.  An owner that runs an older drover keeps no list for other hosts: the side list names that host and says to update drover there.  A host that the owner grants =read= access reads the lists and changes none.
+Each item shows the status that the owner computed, the title of its heading as the owner read it, and the sessions that the owner found for it: the one that took it, and those serving its heading.  An owner that runs an older drover keeps no list for other hosts: the side list names that host and says to update drover there.  A host that the owner grants =read= access reads the lists and changes none.
 
 The lists of another host's sessions are that host's to keep.  The side list says so for such a session, and the tools refuse it.
+
+* Handing a piece off
+
+A long session collects pieces of work that stand alone.  A piece goes to a session of its own in one of two ways.  In both, drover writes no Org heading, and no session is asked to report back.
+
+| Who writes the new session's prompt | What you do                                                                                              |
+|-------------------------------------+----------------------------------------------------------------------------------------------------------|
+| you                                 | quote the piece in =*drover*=, write your prompt, and send it to another session with =C-' RET=          |
+| the session's agent                 | write =/handoff= under a quote in a prompt to the session, or press =h= on the piece in its buffer       |
+
+** You write the prompt
+
+1. Quote text from a session with =C-' "=, in its buffer.
+2. Write the prompt in =*drover*=.
+3. Send it with =C-' RET= to another session, new or not.
+
+The prompt goes as you wrote it.  Each session whose buffer it quotes, other than the session it goes to, is a source.  For each source, =C-' RET= asks once the target is chosen, at every such send:
+
+#+begin_example
+  Tell Fix the login redirect that the piece quoted from it went to Rework the cache? (y or n)
+#+end_example
+
+For each source you answer yes for, drover does three things, without asking the source's agent anything.
+
+| What                     | How                                                                                                                                                                                                 |
+|--------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| finds the piece's item   | the host's cheap model (see [[*The cheap model of a host][The cheap model of a host]]) is given the quoted text and the titles of the source's items that are not done                                |
+| notes the session        | the item records the session that took the piece, and shows it with its live status; an item that has a heading has the session linked to the heading as its task instead (see [[*Tasks][Tasks]]) |
+| tells the source         | the source gets a notice, which starts no turn (see [[*Notices][Notices]])                                                                                                                           |
+
+A piece that no item is about becomes a new item, open, titled from the first line of the quote, 80 characters at most.  So does a piece when the model fails or does not answer within a minute (=drover-items-match-timeout=).  A session without a list gets one.  No review is asked.  Emacs never waits for the model: the echo area tells what was noted once it is.  A session quoted on a line of a list (=Agent session: …=) quotes no text, so it is no source.
+
+** The agent writes the prompt
+
+In a prompt sent from =*drover*=, a line that holds only =/handoff=, or =/handoff to fork=, under a quote, asks the session's agent to hand the quoted piece off.  One prompt may hold several such lines, mixed with answers to other quotes:
+
+#+begin_example
+  From agent session [[agent-session:opencode/ses_1][Fix the login redirect]]:
+  #+begin_src markdown
+  The cache key ignores the host.
+  #+end_src
+
+  Fix it here.
+
+  From agent session [[agent-session:opencode/ses_1][Fix the login redirect]]:
+  #+begin_src markdown
+  The parser drops trailing commas.
+  #+end_src
+
+  /handoff
+
+  From agent session [[agent-session:opencode/ses_1][Fix the login redirect]]:
+  #+begin_src markdown
+  The retry loop never stops.
+  #+end_src
+
+  /handoff to fork
+#+end_example
+
+As the prompt is sent, each such line is replaced with an instruction, made from =drover-handoff-instruction=, a =format-spec= template whose =%m= is =a fresh session= or =a fork of this session=.  The agent learns of handing off from that text alone.  The default instruction tells the agent, for the piece quoted above the line:
+
+1. Write the new session's first prompt, so that it reads alone: the goal, what is known with paths and links, the decisions already made, the limits, and when it is done.
+2. Start a fresh session with =drover-session-create= and that prompt, or, for =to fork=, a fork with =drover-session-fork= and a =prompt= that names the piece.  A refused fork ends that hand-off, and nothing starts in its place.
+3. Choose =agent=: =build= when the research is done and the prompt says what to build, =plan= when design decisions remain.
+4. Write no Org heading.  When the piece's item has a heading already, start the session from that heading with =drover-task-start= instead.
+5. Record the session on the list with =drover-session-items-set=, =review= false: on the piece's item, else on a new item.
+6. Do not ask the new session to report back.
+7. Reply with the link of the new session.
+
+| A line                                              | What happens                                                              |
+|-----------------------------------------------------+---------------------------------------------------------------------------|
+| =/handoff= alone on its line, under a quote         | replaced with the instruction                                             |
+| =/handoff to fork= alone on its line, under a quote | replaced with the instruction for a fork                                  |
+| a line that holds more than the command             | left as written                                                           |
+| a line inside a quoted block                        | left as written                                                           |
+| =/handoff= with no quote above it                   | left as written, and the echo area says so: nothing tells the piece       |
+
+A quote is a block of code, as =C-' "= quotes a buffer, an Org block, or lines that begin with =>=.  Each =/handoff= line takes the quotes above it, back to the =/handoff= line before.  A prompt scheduled from =*drover*= (=C-' S-RET=) has its lines replaced the same way.  The kill ring keeps the prompt as you wrote it.
+
+=h= on a session does it in one key: it sends the session the region quoted, followed by =/handoff=, at once.  Without a region, it takes the line at point, as =C-' "= does.  =C-u h= (=C-' C-u h= through the menu) sends =/handoff to fork=; a session of this host whose harness cannot fork is refused, its harness named, and nothing is sent.  =h= asks nothing: no Org node, and nothing in the minibuffer.  In a list itself, a region selects sessions and tells no piece: press =h= where you read the session, or through the menu while it acts on a list beside.  The prompt goes as a wrap-up's does: out of every window, never over a draft, and once the session's turn ended when one runs.  Work that an ended turn left running, a subagent or a shell, holds it back no longer, whatever =J= shows.
+
+** Notices
+
+A notice tells a session a fact: that you handed an item of its list off, the item's number and title, and the link of the session that took it (=drover-handoff-notice=, a =format-spec= template: =%n=, =%t= and =%l=).
+
+#+begin_example
+  The user handed item 7 of this session's list, "Rework the cache key", off to another session: [[agent-session:opencode/ses_2][Rework the cache]].  This notice needs no reply.
+#+end_example
+
+A notice is no prompt.  It never starts a turn, and nothing that waits for the session waits for it.  It is never sent alone.  Drover keeps it pending in =notices.eld= of =drover-state-directory=, across restarts, until it reaches the agent:
+
+| The session runs in                         | How the notice reaches the agent                                                                                                           |
+|---------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------|
+| OpenCode                                    | at once, as a synthetic message of the service that resumes nothing: it joins the running turn, or goes with the next prompt               |
+| Claude Code, with the hooks installed       | through two hooks of Claude Code: with the next prompt you type in the terminal, or between two steps of a running turn                    |
+| any other front end                         | with the next prompt drover itself sends the session, whoever sends it: you, a scheduled prompt, an agent, another host                    |
+
+Several pending notices go together, after the prompt, a blank line before each.  A prompt that begins with a slash carries none, and they wait for the next.  A prompt that fails keeps them pending.  At most 12 notices wait for one conversation, the newest, each 600 characters at most.  The cost on OpenCode: a notice moves the session's activity time.
+
+A front end that delivers notices itself tells drover so with =:notice= of =drover-register-backend=, as OpenCode's and Claude Code's backends do.
+
+*** The hooks of Claude Code
+
+Two hooks of Claude Code add text to what the model reads, without starting a turn: =UserPromptSubmit=, with a prompt you type, and =PostToolBatch=, between two steps of a turn.  Drover's hook program, =etc/drover-notice-hook.mjs= of its repository, serves both.  It needs Node.js alone.
+
+To install them:
+
+1. Find the command: evaluate =(drover-claude-code-notice-hook-command)=.  It answers =node PROGRAM DIRECTORY=: the program in drover's checkout, and this host's directory of notices, =claude-code-notices/= of =drover-state-directory=.
+2. Add both entries to =~/.claude/settings.json=, with that command.  The paths below are examples:
+   #+begin_src json
+   {
+     "hooks": {
+       "UserPromptSubmit": [
+         {"hooks": [{"type": "command", "command": "node ~/.emacs.d/elpaca/sources/drover/etc/drover-notice-hook.mjs ~/.emacs.d/drover/claude-code-notices"}]}
+       ],
+       "PostToolBatch": [
+         {"hooks": [{"type": "command", "command": "node ~/.emacs.d/elpaca/sources/drover/etc/drover-notice-hook.mjs ~/.emacs.d/drover/claude-code-notices"}]}
+       ]
+     }
+   }
+   #+end_src
+3. Set =drover-claude-code-notice-hooks= to =t=.
+
+With the option on, drover leaves the notices of Claude Code's conversations to the hooks: those of claude-code-ide's terminals, and those no front end shows, as a conversation in a terminal of its own.  It writes the notices pending for a conversation to =DIRECTORY/SESSION-ID.json=, anew as each comes.  The hook takes the file away, then returns its notices: no two calls return the same notice.  The next time drover looks, the file is gone, and drover drops those notices from its own store.  With the option off, the default, such a session gets its notices as any other front end's: with the next prompt drover sends it.  A shell of agent-shell running Claude Code does so too, whatever the option.
+
+| The hook program                                    | Returns                                                         |
+|-----------------------------------------------------+-----------------------------------------------------------------|
+| called for a subagent (its input holds =agent_id=)  | nothing: the notice is the conversation's                       |
+| finds no file for the conversation                  | nothing                                                         |
+| finds a file                                        | its notices, as additional context under the event's own name   |
+| cannot read the file                                | nothing; it sets the file aside, and drover sends those notices with the next prompt |
+| meets any error                                     | nothing, and exits 0: it never fails the session                |
+
+The program takes paths of macOS, of Windows, and of MSYS2 (=/c/Users/…=).  It reads the directory from its argument, else from =DROVER_NOTICES_DIRECTORY=.
+
+What stays impossible with Claude Code:
+
+- A turn that calls no tool gets nothing until the next prompt.
+- An idle session gets nothing until you type in it, or drover sends it a prompt.
+
+** Other hosts and phones
+
+Both ways work when you write on one host about a session another host runs.
+
+| What                                   | Where it happens                                                                                             |
+|----------------------------------------+--------------------------------------------------------------------------------------------------------------|
+| the lines =/handoff= are replaced      | on the host where you write, with its =drover-handoff-instruction=                                           |
+| the question about a session quoted    | on the host where you write                                                                                  |
+| the piece's item, and the cheap model  | on the host that runs the session quoted, which keeps its list                                               |
+| the notice, and the file of Claude Code's hooks | on the host that runs the session quoted                                                            |
+
+A host that runs an older drover notes no piece for other hosts: the echo area names that host and says to update drover there.  A phone holds no instruction: it asks the host to replace the lines (see =doc/remote.org=, The phone).
 
 * Goals
 
@@ -1059,6 +1217,8 @@ While a phone is not connected, this host pushes it what needs the user, through
 A peer may read what was said in a session, Claude Code's or Codex's, from what its engine records: a page from the end at a time, then what is appended as it comes, as entries a phone draws at its own width.  A peer may read a session's agent, model and effort, and what its engine offers, have others applied to it, alone or before a prompt, and list the directories this host's sessions ran in to start one there, as its access allows: the phone's composer and new sessions.
 
 A peer may read the list of a session's items and the sessions whose lists wait for a review, be told as a list changes, say where an item goes, and apply the choices (see [[*The items of another host's sessions][The items of another host's sessions]]).  A phone reads no place as Org's refile reads one.  It gives the Org ID of one of the headings this host offers it: the heading of the session's task, the places of the list's items, and the places chosen last on this host.  Or it gives no place, and the session's agent writes the heading where the work keeps its tasks.  =doc/remote.org= describes each message (The items of other hosts' sessions, as built).
+
+A peer may hand a piece of a session off (see [[*Handing a piece off][Handing a piece off]]).  It asks this host to note that a piece of one of its sessions went to another session (request =handoff=), and this host finds the item, notes the session and gives its session the notice.  A phone, which holds no instruction, asks this host to replace the lines =/handoff= of a prompt it sends (=handoff= of the action =send=).  =doc/remote.org= describes both (Handing a piece off between hosts, as built).
 
 ** How they connect
 
@@ -1238,6 +1398,7 @@ The tools that tell of a session tell its =link= beside its key: =drover-session
 | =next=     | its next step                                                                                    |
 | =note=     | a note                                                                                           |
 | =heading=  | the Org ID of its heading                                                                        |
+| =session=  | the session working on it: its key or its link, as =drover-sessions= tells them                  |
 | =id=       | the number of an item the list holds, to update that item                                        |
 
 An item without =id= is added.  An item with =id= takes the fields it gives, and keeps the others; an empty string clears one.  The items the call does not give stay.  =key= names the session, the caller's by default; =review=, true by default, asks you to review the list (see [[*Reviews][Reviews]]).  An item says nothing of where it goes: that is yours to say, and a field the tool does not know, such as =proposal=, is refused.  The tool answers at once with the list as kept, or once ripgrep looked for the headings that no visited file holds.  The descriptions of both tools, which agents read, say what each does and no more.
@@ -1246,6 +1407,7 @@ The tool refuses the whole call, and names each item refused, when a field is wr
 
 - an =id:= link, or a =heading=, whose heading drover does not find;
 - an =agent-session:= link to a session drover does not know;
+- a =session= that names no session drover knows: a key names a live session, a link a conversation live, archived or older;
 - a =file:= link to a file that does not exist;
 - a link of a type Org does not know, such as =sftp:=, or text that is no link.
 
@@ -1253,7 +1415,7 @@ The tool refuses the whole call, and names each item refused, when a field is wr
 
 Both tools serve a session of another host, by its key, such as =remote:core/opencode/ses_1=.  They go through that host, which keeps the list: =drover-session-items-set= gives it the items, and that host checks them against its own Org files, its own files and the sessions it knows, keeps them and answers.  Its refusal names each item, as this host's does.  =drover-session-items= reads the list there.  A host that is not connected, that grants no =act= access for a change, or that runs an older drover is refused by name; for an older drover, the refusal says to update it there.
 
-=drover-session-items= returns the list of a session, the caller's by default.  Each item tells its number (=id=), =title=, =status=, =link=, =next=, =note=, =heading= (its ID, title, and whether drover found it), the =sessions= serving that heading (each with its key, link, title and status, and =archived= for one archived since), where it goes (=goes=: =keep=, =subagent=, =session=, =fork= or =save=, or =none= for an item done or decided), whether you chose that (=chosen_by=: =user=, or =default= while it stays unchosen), the =place= of its heading, and when it was =sent=.  The tool waits up to ten seconds for the archived sessions that a harness is fetching.
+=drover-session-items= returns the list of a session, the caller's by default.  Each item tells its number (=id=), =title=, =status=, =link=, =next=, =note=, =heading= (its ID, title, and whether drover found it), the =session= it records, by its link, its =sessions= (the one it records, then those serving its heading, each with its key, link, title and status, and =archived= for one archived since), where it goes (=goes=: =keep=, =subagent=, =session=, =fork= or =save=, or =none= for an item done or decided), whether you chose that (=chosen_by=: =user=, or =default= while it stays unchosen), the =place= of its heading, and when it was =sent=.  The tool waits up to ten seconds for the archived sessions that a harness is fetching.
 
 ** Forks
 

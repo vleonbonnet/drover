@@ -113,6 +113,8 @@
 (declare-function drover-remote-items-answer "drover-remote-items" (state peer connection message reply))
 (declare-function drover-remote-items-on-message "drover-remote-items" (peer message))
 (declare-function drover-remote-items-follow "drover-remote-items" (peer))
+(declare-function drover-remote-handoff-answer "drover-remote-handoff" (state peer message reply))
+(declare-function drover-remote-handoff-expand "drover-remote-handoff" (text))
 (defvar drover-goal-mode)
 (declare-function drover-schedule-enqueue "drover-schedule" (target chosen text))
 (declare-function drover-schedule-when "drover-schedule" (text &optional now))
@@ -348,7 +350,7 @@ that a peer running an older drover keeps working without it.")
 (defconst drover-remote-capabilities
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
-    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items")
+    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -428,7 +430,13 @@ as it changes (message `items'), says where an item goes
 \(`items-goes'), applies the choices, with the places of headings by
 their Org IDs (`items-apply'), keeps the items an agent of the peer
 gives (`items-set'), and offers places to a peer reading none
-\(`items-places').")
+\(`items-places'); \"handoff\": it notes, for a peer whose user quoted
+one of its sessions in a prompt sent elsewhere, that the piece quoted
+was handed over (request `handoff', see `drover-remote-handoff'),
+replaces the lines /handoff of a prompt a peer asks it to (:handoff of
+an action `send'), keeps the session an item is given with (:session of
+`items-set'), and tells the status of a session's turn when its status
+shows another (:turn of a record).")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -2859,7 +2867,12 @@ A string tells why they do not fit."
                             (<= (length text) drover-remote-prompt-limit)))
                   "no prompt, or one too long")
                  ((stringp options) options)
-                 (t (append (list :text text) options)))))
+                 ;; A peer holding no instruction, as a phone, has its lines /handoff replaced here.
+                 (t (append (list :text (if (eq (plist-get args :handoff) t)
+                                            (progn (require 'drover-remote-handoff)
+                                                   (drover-remote-handoff-expand text))
+                                          text))
+                            options)))))
       ("options" (drover-remote--check-options args t))
       ("answer"
        (let ((request (drover-remote--line (plist-get args :request) 200))
@@ -6833,6 +6846,9 @@ message `chg'."
         ((or "items" "items-goes" "items-apply" "items-set" "items-places")
          (require 'drover-remote-items)
          (drover-remote-items-answer state peer connection message reply))
+        ("handoff"
+         (require 'drover-remote-handoff)
+         (drover-remote-handoff-answer state peer message reply))
         ("triggers" (drover-remote--on-triggers reply))
         ("schedule" (drover-remote--on-schedule state peer key message reply))
         ("unschedule" (drover-remote--on-unschedule peer message reply))

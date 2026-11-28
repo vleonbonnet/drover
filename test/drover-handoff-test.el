@@ -17,12 +17,19 @@
 
 ;;; Commentary:
 
-;; `drover-handoff' on the fake backend, its prompt taken by a :submit
-;; recording it, through the queue of scheduled prompts: the item from
-;; the region or the minibuffer, a fork asked, a draft in the session's
-;; prompt, a running turn, a session of another host.  Nothing is
-;; shown.  The tools its prompt names are tested in
-;; drover-anvil-task-test.el.
+;; Handing a piece of a session off, on the fake backend.  The agent
+;; writes the prompt: the lines /handoff of a prompt replaced as it is
+;; sent, and `drover-handoff', whose prompt a :submit recording it takes
+;; through the queue of scheduled prompts, from the region or the line
+;; at point, a fork asked, a draft in the session's prompt, a running
+;; turn, work left running, a session of another host.  The user writes
+;; the prompt: a prompt quoting sessions sent to another, the question
+;; asked, the piece noted in the list of each session told, by a
+;; stand-in of the cheap model, and its notice.  Nothing is shown, and
+;; nothing is asked but that question.  The tools the instruction names
+;; are tested in drover-anvil-task-test.el, the notices in
+;; drover-core-test.el, and what needs Org headings in
+;; drover-items-test.el.
 
 ;;; Code:
 
@@ -31,9 +38,13 @@
 ;; Its fixture: a session of another host.
 (require 'drover-anvil-test)
 (require 'drover-handoff)
+;; Loaded, so that its stand-in stays the one asked.
+(require 'drover-cheap)
+(require 'drover-items)
+(require 'drover-prompt)
 (require 'drover-keys)
 
-;;;; The command
+;;;; The fixture
 
 (defvar drover-handoff-test-submitted nil
   "Prompts the fake backend took, newest first, as (ID . TEXT).")
@@ -52,6 +63,21 @@
 
 (defvar drover-handoff-test-places nil
   "What the place reader was asked, newest first, as (PROMPT SESSION BY-ID).")
+
+(defvar drover-handoff-test-asked nil
+  "The questions asked, yes or no, newest first.")
+
+(defvar drover-handoff-test-answers nil
+  "The answers to the questions asked, in order; yes once none is left.")
+
+(defvar drover-handoff-test-model nil
+  "What the cheap model's stand-in answers.
+A text, the symbol `fail' for a failure, or a function of the prompt
+and its instructions returning either.  Nil fails the test when the
+model is asked.")
+
+(defvar drover-handoff-test-model-asked nil
+  "What the cheap model's stand-in was asked, newest first, as (PROMPT . SYSTEM).")
 
 (defconst drover-handoff-test-place
   (list :uri "org-id://PLACE-1" :name "work.org/Projects/Drover" :file "/notes/work.org" :id "PLACE-1")
@@ -74,14 +100,57 @@
     session))
 
 (defun drover-handoff-test-add (&rest properties)
-  "Give the fake backend PROPERTIES over its own."
-  (setf (alist-get 'fake drover--backends)
-        (append properties (alist-get 'fake drover--backends))))
+  "Give the fake backend PROPERTIES over its own, registered as a backend's are."
+  (apply #'drover-register-backend 'fake
+         (append properties (alist-get 'fake drover--backends))))
+
+(defun drover-handoff-test-sessions (&rest ids)
+  "Serve the fake sessions IDS, idle, each of the conversation conv-ID, and return them.
+s1 is the fixture's session, of the conversation conv-1."
+  (setq drover-test-sessions
+        (mapcar (lambda (id)
+                  (drover-test-session id :status 'idle :engine 'handfake
+                                       :engine-id (concat "conv-" (string-remove-prefix "s" id))
+                                       :directory temporary-file-directory))
+                ids))
+  (drover-backend-changed 'fake)
+  (drover-changed-now)
+  drover-test-sessions)
+
+(defun drover-handoff-test-quote (session text)
+  "Return TEXT quoted from SESSION, in Org, as drover's prompt quotes a session's buffer."
+  (format "From agent session %s:\n#+begin_src markdown\n%s\n#+end_src\n\n" (drover-session-link session) text))
+
+(defun drover-handoff-test-sends ()
+  "Return what the fake :send took, oldest first, as (ID . TEXT)."
+  (seq-keep (lambda (call) (and (eq (car call) :send) (cons (nth 1 call) (nth 2 call))))
+            (reverse drover-test-calls)))
+
+(defun drover-handoff-test--generate (prompt system callback &rest _)
+  "Answer CALLBACK later as `drover-handoff-test-model' tells, for PROMPT and SYSTEM.
+A stand-in of `drover-cheap-generate': it never answers in the call."
+  (push (cons prompt system) drover-handoff-test-model-asked)
+  (let ((answer (if (functionp drover-handoff-test-model)
+                    (funcall drover-handoff-test-model prompt system)
+                  drover-handoff-test-model)))
+    (unless answer
+      (ert-fail "The cheap model was asked"))
+    (run-at-time 0.02 nil callback
+                 (if (eq answer 'fail)
+                     (list :failure "no model answers")
+                   (list :text answer :model "test/model" :name "Model"))))
+  #'ignore)
 
 (defmacro drover-handoff-test-with (&rest body)
   "Run BODY over the fixture's session, idle, its buffer taking prompts.
-The queue of scheduled prompts and the state are fresh; what the fake
-:submit takes goes to `drover-handoff-test-submitted'."
+The queue of scheduled prompts, the state, the lists of items and the
+prompt are fresh; what the fake :submit takes goes to
+`drover-handoff-test-submitted', what its :send takes to
+`drover-test-calls' (see `drover-handoff-test-sends').  Nothing reads
+the minibuffer: a question, yes or no, is noted in
+`drover-handoff-test-asked' and answered from
+`drover-handoff-test-answers'; a place read is the fixture's; the cheap
+model is `drover-handoff-test--generate'."
   (declare (indent 0) (debug t))
   `(drover-test-with-backend nil
      (drover-test-with-state
@@ -91,12 +160,22 @@ The queue of scheduled prompts and the state are fresh; what the fake
                (drover-schedule-former-files nil)
                (drover-schedule-display-function #'ignore)
                (drover-schedule-changed-hook (list #'drover-handoff--schedule-changed))
-               (drover-handoff-history nil)
+               (drover-items--table nil)
+               (drover-prompt-buffer-name "*drover hand-off test*")
+               (drover-prompt-require-features nil)
+               (drover-prompt-new-targets nil)
+               (drover-prompt-default-engine 'handfake)
+               (org-mode-hook nil)
+               (kill-ring nil)
                (drover-handoff-test-submitted nil)
                (drover-handoff-test-blocker nil)
                (drover-handoff-test-messages nil)
                (drover-handoff-test-warnings nil)
                (drover-handoff-test-places nil)
+               (drover-handoff-test-asked nil)
+               (drover-handoff-test-answers nil)
+               (drover-handoff-test-model nil)
+               (drover-handoff-test-model-asked nil)
                (drover-handoff-test-buffer (generate-new-buffer " *hand-off session*")))
            (drover-test-register-engine 'handfake :directory (lambda (&rest _) temporary-file-directory))
            (with-current-buffer drover-handoff-test-buffer
@@ -119,6 +198,16 @@ The queue of scheduled prompts and the state are fresh; what the fake
                             drover-handoff-test-place))
                          ((symbol-function 'drover-known-sessions) (lambda (&rest _) drover-test-sessions))
                          ((symbol-function 'drover-archived-live-sessions) #'ignore)
+                         ((symbol-function 'drover-prompt--schedule-refresh) #'ignore)
+                         ((symbol-function 'drover-cheap-generate) #'drover-handoff-test--generate)
+                         ((symbol-function 'y-or-n-p)
+                          (lambda (question)
+                            (push question drover-handoff-test-asked)
+                            (if drover-handoff-test-answers (pop drover-handoff-test-answers) t)))
+                         ((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Read in the minibuffer")))
+                         ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Read in the minibuffer")))
+                         ((symbol-function 'org-refile-get-location)
+                          (lambda (&rest _) (ert-fail "An Org node was asked")))
                          ((symbol-function 'drover-warn)
                           (lambda (format-string &rest arguments)
                             (push (apply #'format format-string arguments) drover-handoff-test-warnings)))
@@ -129,6 +218,8 @@ The queue of scheduled prompts and the state are fresh; what the fake
              (maphash (lambda (_ timer) (cancel-timer timer)) (drover-schedule--queue-timers drover-schedule--queue))
              (maphash (lambda (_ run) (when-let* ((timer (plist-get run :timer))) (cancel-timer timer)))
                       (drover-schedule--queue-active drover-schedule--queue))
+             (when-let* ((prompt (get-buffer drover-prompt-buffer-name)))
+               (kill-buffer prompt))
              (when (buffer-live-p drover-handoff-test-buffer)
                (let ((kill-buffer-query-functions nil))
                  (kill-buffer drover-handoff-test-buffer)))))))))
@@ -142,46 +233,127 @@ The queue of scheduled prompts and the state are fresh; what the fake
   "Return the prompts of hand-offs the queue holds."
   (seq-filter (lambda (job) (equal (plist-get job :origin) "hand-off")) (drover-schedule--jobs)))
 
-(ert-deftest drover-handoff-test-prompt ()
-  "The prompt tells the item, the mode, and every step: it stands alone, naming no skill."
-  (let* ((session (drover-test-session "s1"))
-         (text (drover-handoff-prompt-text "The parser drops 100% of\nthe trailing commas" session)))
-    (should (string-match-p "\\`Hand this item of our work off to a fresh session:\n\nThe parser drops 100% of\nthe trailing commas\n" text))
-    (should-not (string-match-p "%[impk]" text))
-    (should-not (string-match-p "skill" text))
-    ;; Without a place, where the work keeps its tasks, as the agent knows.
-    (should (string-search "1. Write an Org heading for the item with `org-add-todo`, where this work keeps its tasks.  The tool gives the heading its ID.\n" text))
-    (dolist (told '("2. Write the body of the heading as a brief that reads alone, for a reader who saw nothing of this conversation.  The brief holds the goal, what is known with paths and links, the decisions already made, the limits, when the item is done, and a report paragraph.\n"
-                    ;; The item's session reports to this one, by the key the tools take.
-                    "3. Write the report paragraph for the session that takes the item: \"When the item is done or blocked, send one message to the session `fake/s1` with `drover-session-send`.  Then set the state of this heading.\"\n"
-                    "4. Start the item at once.  Do not ask me to review the brief.\n"
-                    "5. For a fresh session, call `drover-task-start` with the ID of the heading, `repo` or `directory`, and `agent`.\n"
-                    "6. For a fork of this session, call `drover-session-fork` with the ID of the heading as `task`, `agent`, and a `prompt` that names the item and links the heading."
-                    "A refused fork ends the hand-off: report the refusal.\n"
-                    ;; The agent chooses whether the session plans or builds.
-                    "7. Choose `agent` yourself: `build` when the research is done and the brief says what to build, `plan` when design decisions remain.\n"
-                    "8. Reply with the link of the heading, `[[id:ID][title]]`, and the link of the new session, the `link` that the tool returned.\n"
-                    "Done when the new session runs and your reply holds both links."))
-      (should (string-search told text)))
-    (should (string-prefix-p "Hand this item of our work off to a fork of this session:\n\nItem\n"
-                             (drover-handoff-prompt-text "Item" session t)))
-    (let ((drover-handoff-prompt "%m <- %i (100%%) -> %k"))
-      (should (equal (drover-handoff-prompt-text "it" session t) "a fork of this session <- it (100%) -> fake/s1")))
-    ;; The place chosen, as Anvil's org-add-todo takes it.
-    (should (string-search "with `org-add-todo`, under the place I chose, the heading \"work.org/Projects/Drover\": give `org-id://PLACE-1` as its `parent_uri`.  The tool gives"
-                           (drover-handoff-prompt-text "Item" session nil drover-handoff-test-place)))
-    (should (string-search "under the place I chose, the top of /notes/todo#old.org: give `org-headline:///notes/todo%23old.org` as its `parent_uri`."
-                           (drover-handoff-prompt-text "Item" session nil
-                                                       (list :uri "org-headline:///notes/todo%23old.org"
-                                                             :name "todo#old.org" :file "/notes/todo#old.org"))))
-    ;; The key is the one the tools of the session's own host take.
-    (should (equal (drover-handoff-session-key session) "fake/s1"))
-    (should (equal (drover-handoff-session-key
-                    (drover-session-create :backend 'remote:core :id '(opencode . "ses_1") :host "core"))
-                   "opencode/ses_1"))))
+(defun drover-handoff-test-send (target text)
+  "Send TEXT, in Org, from drover's prompt to TARGET, which the picker answers.
+TARGET is a session, or a new session as the picker offers one."
+  (with-current-buffer (drover-prompt-buffer t)
+    (setq default-directory temporary-file-directory)
+    (erase-buffer)
+    (insert text)
+    (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) target)))
+      (drover-prompt-submit))))
+
+(defun drover-handoff-test-items (session)
+  "Return the items of the list of SESSION, each as (NUMBER TITLE SESSION-LINK)."
+  (mapcar (lambda (item)
+            (list (plist-get item :id) (plist-get item :title)
+                  (and (plist-get item :session) (drover-items-session-link (plist-get item :session)))))
+          (plist-get (drover-items-list-of session) :items)))
+
+(defun drover-handoff-test-notices (session)
+  "Return the texts of the notices pending for SESSION, oldest first."
+  (mapcar (lambda (notice) (plist-get notice :text))
+          (drover-notices-pending (drover--conversation-key session))))
+
+;;;; The agent writes the prompt
+
+(ert-deftest drover-handoff-test-expand ()
+  "A line /handoff alone under a quote becomes its instruction; any other stays as written."
+  (let ((drover-handoff-instruction "Hand the piece above off to %m (100%%)."))
+    (cl-flet ((expand (text) (drover-handoff-expand text)))
+      ;; One line, under a quote of Markdown.
+      (should (equal (expand "> the cache key\n/handoff")
+                     '("> the cache key\nHand the piece above off to a fresh session (100%)." 1 0)))
+      ;; Several, mixed with answers to other quotes, and one to a fork.
+      (should (equal (expand "> quote of task A\nmy answer to A\n\n> quote of task B\n/handoff\n\n> quote of task C\n  /handoff to fork  ")
+                     (list (concat "> quote of task A\nmy answer to A\n\n> quote of task B\n"
+                                   "Hand the piece above off to a fresh session (100%).\n\n> quote of task C\n"
+                                   "Hand the piece above off to a fork of this session (100%).")
+                           2 0)))
+      ;; A block of code, as the prompt quotes a buffer once in Markdown.
+      (should (equal (expand "From agent session X:\n```markdown\nthe piece\n```\n\n/handoff")
+                     '("From agent session X:\n```markdown\nthe piece\n```\n\nHand the piece above off to a fresh session (100%)."
+                       1 0)))
+      ;; A block of Org.
+      (should (equal (nth 1 (expand "#+begin_quote\nthe piece\n#+end_quote\n/handoff")) 1))
+      ;; Not alone on its line: text.
+      (dolist (text '("> quote\nplease /handoff" "> quote\n/handoff now" "> quote\n/handoff to a fork"
+                      "> quote\n- /handoff" "> quote\n/handoffs" "> quote\n/Handoff"))
+        (should (equal (expand text) (list text 0 0))))
+      ;; Inside a block quoted: text, whatever fence closes it.
+      (let ((text "````markdown\n```\n/handoff\n```\n/handoff to fork\n````"))
+        (should (equal (expand text) (list text 0 0)))
+        (should (equal (expand (concat text "\n/handoff"))
+                       (list (concat text "\nHand the piece above off to a fresh session (100%).") 1 0))))
+      ;; Under no quote: left, and counted.
+      (should (equal (expand "/handoff") '("/handoff" 0 1)))
+      ;; Each line takes the quote above it: a second one needs its own.
+      (should (equal (expand "> quote\n/handoff\n/handoff")
+                     '("> quote\nHand the piece above off to a fresh session (100%).\n/handoff" 1 1)))
+      (should (drover-handoff-lines-p "a\n /handoff to fork\nb"))
+      (should-not (drover-handoff-lines-p "see /handoff there")))))
+
+(ert-deftest drover-handoff-test-instruction ()
+  "The default instruction tells every step, and nothing of a heading, a report or a skill."
+  (let ((fresh (drover-handoff-instruction-text))
+        (fork (drover-handoff-instruction-text t)))
+    (should (string-prefix-p "Hand the piece quoted above off to a fresh session:\n" fresh))
+    (should (string-prefix-p "Hand the piece quoted above off to a fork of this session:\n" fork))
+    (dolist (text (list fresh fork))
+      (dolist (step '("Write the first prompt of the new session yourself, so that it reads alone"
+                      "the goal, what is known with paths and links, the decisions already made, the limits, and when it is done"
+                      "call `drover-session-create` with that prompt"
+                      "call `drover-session-fork` with `agent` and a `prompt` that names the piece"
+                      "A refused fork ends this hand-off: say so, and start nothing in its place"
+                      "`build` when the research is done and the prompt says what to build, `plan` when design decisions remain"
+                      "Write no Org heading."
+                      "call `drover-task-start` with the ID of the heading"
+                      "Record it on your list with `drover-session-items-set`, `review` false"
+                      "as `session`"
+                      "Do not ask the new session to report back."
+                      "Reply with the link of the new session"))
+        (ert-info (step :prefix "Step: ")
+          (should (string-search step text))))
+      (should-not (string-search "org-add-todo" text))
+      (should-not (string-search "drover-session-send" text))
+      (should-not (string-match-p "skill" text)))))
+
+(ert-deftest drover-handoff-test-prompt-lines ()
+  "A prompt sent from drover's prompt has its lines /handoff replaced as it goes, and is kept as written."
+  (drover-handoff-test-with
+    (let* ((session (drover-find 'fake "s1"))
+           (text (concat (drover-handoff-test-quote session "The cache key ignores the host.")
+                         "Fix it here.\n\n"
+                         (drover-handoff-test-quote session "The parser drops commas.")
+                         "/handoff\n\n"
+                         (drover-handoff-test-quote session "The retry loop never stops.")
+                         "/handoff to fork\n\nAnd /handoff the rest later.")))
+      (drover-handoff-test-send session text)
+      (pcase-let ((`((,id . ,sent)) (drover-handoff-test-sends)))
+        (should (equal id "s1"))
+        ;; What Val wrote stays, around the instructions.
+        (should (string-search "The cache key ignores the host.\n```\n\nFix it here." sent))
+        (should (string-search (concat "The parser drops commas.\n```\n\n" (drover-handoff-instruction-text)) sent))
+        (should (string-search (concat "The retry loop never stops.\n```\n\n" (drover-handoff-instruction-text t))
+                               sent))
+        (should (string-suffix-p "And /handoff the rest later." sent))
+        (should-not (string-match-p "^/handoff" sent)))
+      ;; The kill ring keeps what was written.
+      (should (equal (car kill-ring) (string-trim text)))
+      ;; Its own session quoted hands nothing over: nothing is asked.
+      (should-not drover-handoff-test-asked)
+      (should-not drover-handoff-test-messages))
+    ;; A line under no quote goes as written, which is told.
+    (setq drover-test-calls nil)
+    (drover-handoff-test-send (drover-find 'fake "s1") "/handoff")
+    (should (equal (drover-handoff-test-sends) '(("s1" . "/handoff"))))
+    (should (equal drover-handoff-test-messages
+                   '("A line /handoff under no quote went as written: quote the piece above it")))))
+
+;;;; The command
 
 (ert-deftest drover-handoff-test-region ()
-  "In the session's buffer, the region is the item: it goes at once, out of every window."
+  "In the session's buffer, h sends the region quoted and its instruction at once: nothing is asked."
   (drover-handoff-test-with
     (save-window-excursion
       (let ((windows (window-list)))
@@ -193,71 +365,79 @@ The queue of scheduled prompts and the state are fresh; what the fake
             (set-mark (match-beginning 0))
             (search-forward "host.")
             (activate-mark)
-            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (error "Read in the minibuffer"))))
-              (call-interactively #'drover-handoff))
+            ;; The fixture fails the test on any read in the minibuffer, and on an Org node asked.
+            (call-interactively #'drover-handoff)
             ;; Read, the region ends.
             (should-not (region-active-p))))
         (let ((job (car (drover-handoff-test-jobs))))
           (should (eq (plist-get job :hidden) t))
           (should (equal (plist-get job :link) "agent-session:handfake/conv-1")))
-        (let ((text (drover-handoff-test-take)))
-          (should (string-match-p "off to a fresh session:\n\nThe cache key ignores the host\\.\n" text))
-          (should (string-search "give `org-id://PLACE-1` as its `parent_uri`" text))
-          (should (string-search "to the session `fake/s1` with `drover-session-send`" text))
-          (should-not (string-search "Before" text)))
-        ;; The place is asked once, after the item, by ID only for another host.
-        (should (equal drover-handoff-test-places
-                       '(("Heading of The cache key ignores the host. goes under" "s1" nil))))
+        (should (equal (drover-handoff-test-take)
+                       (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                               "```fundamental\nThe cache key ignores the host.\n```\n\n"
+                               (drover-handoff-instruction-text))))
+        (should-not drover-handoff-test-places)
+        (should-not drover-handoff-test-asked)
         (should (equal (window-list) windows))
         (should-not (get-buffer-window drover-handoff-test-buffer t))))
-    (should (equal (car (last drover-handoff-test-messages))
-                   "Session s1 hands off to a fresh session: The cache key ignores the host."))
+    (should (string-prefix-p "Session s1 is asked to hand off to a fresh session: From agent session"
+                             (car (last drover-handoff-test-messages))))
     ;; Gone, its prompt leaves the queue.
     (should (drover-handoff-test-wait (lambda () (null (drover-handoff-test-jobs)))))
     (should-not drover-handoff-test-warnings)
     ;; The session keeps its buffer: the user goes on reading it.
     (should-not drover--handed-off)))
 
-(ert-deftest drover-handoff-test-minibuffer ()
-  "Without a region, and in a list, where a region selects sessions, the item is read."
+(ert-deftest drover-handoff-test-line ()
+  "Without a region, h takes the line at point; a list tells no piece; one session at a time."
   (drover-handoff-test-with
-    (let ((asked nil))
-      (cl-letf (((symbol-function 'read-string)
-                 (lambda (prompt &rest _) (push prompt asked) "  The flaky test  ")))
-        (with-current-buffer drover-handoff-test-buffer
-          (call-interactively #'drover-handoff))
-        (should (equal asked '("Hand off from Session s1, to a fresh session: ")))
-        (should (string-match-p "session:\n\nThe flaky test\n" (drover-handoff-test-take)))
-        ;; A list: its region selects sessions, and tells no item.
-        (with-temp-buffer
-          (setq-local drover-view-p t)
-          (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "s1")))
-          (insert "A row of the list")
-          (let ((transient-mark-mode t))
-            (set-mark (point-min))
-            (activate-mark)
-            (call-interactively #'drover-handoff))
-          (should (length= asked 2))
-          (should (string-match-p "session:\n\nThe flaky test\n" (drover-handoff-test-take)))
-          ;; From the menu, beside: the region of the buffer it was called from.
-          (let ((drover-dispatch-region "Asked from the notes"))
-            (call-interactively #'drover-handoff))
-          (should (length= asked 2))
-          (should (string-match-p "session:\n\nAsked from the notes\n" (drover-handoff-test-take)))
-          ;; One session at a time.
-          (setq-local drover-selected-sessions-function
-                      (lambda () (list (drover-find 'fake "s1") (drover-test-session "other"))))
-          (should (string-match-p "one session: 2 are selected"
-                                  (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))))))
-      ;; Nothing to hand off.
-      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "   ")))
-        (with-current-buffer drover-handoff-test-buffer
-          (should-error (call-interactively #'drover-handoff) :type 'user-error)))
-      (should-not drover-handoff-test-submitted)
-      (should-not (drover-handoff-test-jobs)))))
+    (with-current-buffer drover-handoff-test-buffer
+      (insert "First line.\nThe flaky test fails on Windows.\nLast line.")
+      (goto-char (point-min))
+      (forward-line 1)
+      (forward-char 4)
+      (call-interactively #'drover-handoff))
+    (let ((text (drover-handoff-test-take)))
+      (should (string-search "```fundamental\nThe flaky test fails on Windows.\n```\n\n" text))
+      (should-not (string-search "First line" text))
+      (should (string-suffix-p (drover-handoff-instruction-text) text)))
+    ;; A blank line tells nothing.
+    (with-current-buffer drover-handoff-test-buffer
+      (goto-char (point-max))
+      (insert "\n\n")
+      (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
+                     "No piece to hand off: the line at point is blank")))
+    ;; A list: its region selects sessions, and tells no piece.
+    (with-temp-buffer
+      (setq-local drover-view-p t)
+      (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "s1")))
+      (insert "A row of the list")
+      (let ((transient-mark-mode t))
+        (set-mark (point-min))
+        (activate-mark)
+        (should (string-match-p "in a list, a region selects sessions"
+                                (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error)))))
+      ;; From the menu, beside: what the buffer it was called from quotes.
+      (let ((drover-dispatch-quote "From buffer notes line 3:\n```org\nAsked from the notes\n```"))
+        (call-interactively #'drover-handoff))
+      (should (equal (drover-handoff-test-take)
+                     (concat "From buffer notes line 3:\n```org\nAsked from the notes\n```\n\n"
+                             (drover-handoff-instruction-text))))
+      ;; One session at a time.
+      (setq-local drover-selected-sessions-function
+                  (lambda () (list (drover-find 'fake "s1") (drover-test-session "other"))))
+      (should (string-match-p "one session: 2 are selected"
+                              (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error)))))
+    ;; Called with a text that is no quote, it quotes it.
+    (drover-handoff (drover-find 'fake "s1") "A fence ``` inside\nand a second line")
+    (should (equal (drover-handoff-test-take)
+                   (concat "````\nA fence ``` inside\nand a second line\n````\n\n" (drover-handoff-instruction-text))))
+    (should-error (drover-handoff (drover-find 'fake "s1") "   ") :type 'user-error)
+    (should-not drover-handoff-test-submitted)
+    (should-not drover-handoff-test-asked)))
 
-(ert-deftest drover-handoff-test-menu-region ()
-  "The menu acting on a list beside runs the command there, the region of this buffer kept."
+(ert-deftest drover-handoff-test-menu-quote ()
+  "The menu acting on a list beside runs the command there, the region of this buffer quoted."
   (save-window-excursion
     (delete-other-windows)
     (let ((notes (generate-new-buffer " *notes*"))
@@ -269,41 +449,48 @@ The queue of scheduled prompts and the state are fresh; what the fake
               (setq-local drover-view-p t))
             (set-window-buffer (selected-window) notes)
             (with-current-buffer notes
-              (insert "Keep this.  Not that.")
+              (insert "Keep this.  Not that.\nA second line.")
               (let ((transient-mark-mode t))
                 (set-mark (point-min))
                 (goto-char (+ (point-min) 10))
                 (activate-mark)
                 (cl-letf (((symbol-function 'drover--dispatch-window) (lambda () list-window)))
-                  (should (equal (drover--dispatch-handoff (lambda () (list (current-buffer) drover-dispatch-region)))
-                                 (list list "Keep this."))))
-                (should-not (region-active-p))
+                  (should (equal (drover--dispatch-handoff (lambda () (list (current-buffer) drover-dispatch-quote)))
+                                 (list list "From buffer  *notes* line 1:\n```fundamental\nKeep this.\n```")))
+                  (should-not (region-active-p))
+                  ;; Without a region, the line at point.
+                  (goto-char (point-max))
+                  (should (equal (cadr (drover--dispatch-handoff (lambda () (list (current-buffer) drover-dispatch-quote))))
+                                 "From buffer  *notes* line 2:\n```fundamental\nA second line.\n```")))
                 ;; Acting here, the command reads the region itself.
                 (set-mark (point-min))
                 (activate-mark)
                 (cl-letf (((symbol-function 'drover--dispatch-window) #'ignore))
-                  (should (equal (drover--dispatch-handoff (lambda () (list (current-buffer) drover-dispatch-region)))
+                  (should (equal (drover--dispatch-handoff (lambda () (list (current-buffer) drover-dispatch-quote)))
                                  (list notes nil))))
                 (should (region-active-p)))))
         (kill-buffer notes)
         (kill-buffer list)))))
 
 (ert-deftest drover-handoff-test-fork ()
-  "A prefix argument asks for a fork; a harness that cannot fork stops it, named."
+  "A prefix argument sends /handoff to fork; a harness that cannot fork stops it, named."
   (drover-handoff-test-with
-    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "The retry loop")))
-      (with-current-buffer drover-handoff-test-buffer
-        (let* ((current-prefix-arg '(4))
-               (err (should-error (call-interactively #'drover-handoff) :type 'user-error)))
-          (should (equal (cadr err) "Session s1 cannot be forked: its harness, Fake, forks no session"))
-          ;; Nothing went: never a fresh session in its place.
-          (should-not (drover-handoff-test-jobs))
-          (drover-handoff-test-add :fork-hidden #'ignore)
-          (call-interactively #'drover-handoff))))
-    (should (string-prefix-p "Hand this item of our work off to a fork of this session:\n\nThe retry loop\n"
-                             (drover-handoff-test-take)))
-    (should (equal (car (last drover-handoff-test-messages))
-                   "Session s1 hands off to a fork of this session: The retry loop"))))
+    (with-current-buffer drover-handoff-test-buffer
+      (insert "The retry loop never stops.")
+      (let* ((current-prefix-arg '(4))
+             (err (should-error (call-interactively #'drover-handoff) :type 'user-error)))
+        (should (equal (cadr err) "Session s1 cannot be forked: its harness, Fake, forks no session"))
+        ;; Nothing went: never a fresh session in its place.
+        (should-not (drover-handoff-test-jobs))
+        (drover-handoff-test-add :fork-hidden #'ignore)
+        (call-interactively #'drover-handoff)))
+    (let ((text (drover-handoff-test-take)))
+      (should (string-search "The retry loop never stops.\n```\n\n" text))
+      (should (string-suffix-p (drover-handoff-instruction-text t) text))
+      (should (string-search "Hand the piece quoted above off to a fork of this session:" text)))
+    (should (string-prefix-p "Session s1 is asked to hand off to a fork of this session: "
+                             (car (last drover-handoff-test-messages))))
+    (should-not drover-handoff-test-asked)))
 
 (ert-deftest drover-handoff-test-draft ()
   "A draft in the session's prompt is never written over: the prompt waits for it to go."
@@ -326,7 +513,7 @@ The queue of scheduled prompts and the state are fresh; what the fake
       (should-not (plist-get job :due))
       (should (eq (plist-get job :hidden) t)))
     (should (equal (car drover-handoff-test-messages)
-                   "Session s1 hands off to a fresh session, once its turn ends: The leak in the pool"))
+                   "Session s1 is asked to hand off to a fresh session, once its turn ends: The leak in the pool"))
     (should-not (drover-handoff-test-wait (lambda () drover-handoff-test-submitted) 0.8))
     ;; A question it asks is part of its turn.
     (drover-handoff-test-session :status 'waiting)
@@ -336,6 +523,40 @@ The queue of scheduled prompts and the state are fresh; what the fake
     (drover-schedule--turn-check)
     (should (string-match-p "The leak in the pool" (drover-handoff-test-take)))
     (should (drover-handoff-test-wait (lambda () (null (drover-handoff-test-jobs)))))))
+
+(ert-deftest drover-handoff-test-work-left-running ()
+  "Work an ended turn left running holds no hand-off back, though the user chose it shows as working."
+  (drover-handoff-test-with
+    ;; Its turn is done, a subagent runs on in the background.
+    (drover-handoff-test-session :status 'done :since 5.0 :background '("Probe the cache"))
+    (drover-set-background-work (drover-find 'fake "s1") t)
+    (drover-changed-now)
+    (let ((session (drover-index-session '(fake . "s1"))))
+      ;; Shown as working, as the user chose with J.
+      (should (eq (drover-session-status session) 'working))
+      (should (eq (drover-session-turn-status session) 'done))
+      (should-not (drover-session-turn-open-p session))
+      (should-not (drover-session-working-p session))
+      (should (drover-session-busy-p session))
+      (drover-handoff session "The leak in the pool")
+      ;; It goes now: nothing waits for the subagent.
+      (should-not (plist-get (car (drover-handoff-test-jobs)) :turn))
+      (should (equal (car drover-handoff-test-messages)
+                     "Session s1 is asked to hand off to a fresh session: The leak in the pool"))
+      (should (string-match-p "The leak in the pool" (drover-handoff-test-take)))
+      ;; A prompt scheduled for the end of its turn goes too.
+      (let ((job (drover-schedule-for-session session "when turn ends" "After the turn"
+                                              (list :hidden t :origin "hand-off"))))
+        (should (drover-schedule--turn-over-p job (list session)))
+        (should (equal (drover-handoff-test-take) "After the turn")))
+      ;; A turn that runs does hold both back.
+      (drover-handoff-test-session :status 'working :background nil)
+      (drover-changed-now)
+      (let ((session (drover-index-session '(fake . "s1"))))
+        (should (eq (drover-session-turn-status session) 'working))
+        (should (drover-session-turn-open-p session))
+        (drover-handoff session "The second piece")
+        (should (plist-get (car (drover-handoff-test-jobs)) :turn))))))
 
 (ert-deftest drover-handoff-test-refused-sessions ()
   "A session taking no prompt here is refused, and a failed delivery stays in the queue."
@@ -348,18 +569,18 @@ The queue of scheduled prompts and the state are fresh; what the fake
     (should-not (drover-handoff-p nil))
     (should (drover-handoff-p (drover-find 'fake "bare")))
     ;; Its conversation is not known: the queue names none.
-    (should-error (drover-handoff (drover-find 'fake "bare") "An item") :type 'user-error)
+    (should-error (drover-handoff (drover-find 'fake "bare") "A piece") :type 'user-error)
     (should-not (drover-handoff-test-jobs))
     ;; A prompt its front end refuses stays, for the list of scheduled prompts.
     (drover-handoff-test-session :status 'idle)
     (drover-handoff-test-add :submit (lambda (_session _text _then else) (funcall else "refused" t)))
-    (drover-handoff (drover-find 'fake "s1") "An item")
+    (drover-handoff (drover-find 'fake "s1") "A piece")
     (should (drover-handoff-test-wait
              (lambda () (eq (plist-get (car (drover-handoff-test-jobs)) :status) 'failed))))
     (should (length= (drover-handoff-test-jobs) 1))))
 
 (ert-deftest drover-handoff-test-other-host ()
-  "A session of another host gets the prompt through its host: after its turn, or as a prompt sent."
+  "A session of another host gets the prompt through its host, its lines replaced here."
   (drover-handoff-test-with
     (let ((scheduled nil)
           (submitted nil)
@@ -376,8 +597,8 @@ The queue of scheduled prompts and the state are fresh; what the fake
         (pcase-let ((`(,id ,when ,text ,argument ,by ,callback) (car scheduled)))
           (should (equal id '(opencode . "ses_1")))
           (should (equal when "when turn ends"))
-          ;; Whether it forks is its host's to tell.
-          (should (string-prefix-p "Hand this item of our work off to a fork of this session:\n\nThe stale lock\n" text))
+          ;; Whether it forks is its host's to tell; the instruction is this host's.
+          (should (equal text (concat "```\nThe stale lock\n```\n\n" (drover-handoff-instruction-text t))))
           (should-not argument)
           (should (equal by "hand-off"))
           (funcall callback (list :failure "it takes no prompt from another host")))
@@ -389,15 +610,310 @@ The queue of scheduled prompts and the state are fresh; what the fake
         (drover-backend-changed 'remote:core)
         (drover-handoff (drover-index-session '(remote:core . (opencode . "ses_1"))) "The stale lock")
         (should (length= scheduled 1))
-        (should (string-match-p "off to a fresh session:\n\nThe stale lock\n" (nth 1 (car submitted))))
-        ;; Nothing of it in this host's queue.
+        (should (equal (nth 1 (car submitted))
+                       (concat "```\nThe stale lock\n```\n\n" (drover-handoff-instruction-text))))
+        ;; Nothing of it in this host's queue, and nothing asked.
         (should-not (drover-handoff-test-jobs))
-        ;; Asked, its place is a heading, which its host's agent finds by ID.
-        (cl-letf (((symbol-function 'drover-selected-sessions)
-                   (lambda (&rest _) (list (drover-index-session '(remote:core . (opencode . "ses_1"))))))
-                  ((symbol-function 'read-string) (lambda (&rest _) "The stale lock")))
-          (should (equal (nth 3 (drover-handoff--read)) drover-handoff-test-place))
-          (should (equal drover-handoff-test-places '(("Heading of The stale lock goes under" (opencode . "ses_1") t)))))))))
+        (should-not drover-handoff-test-places)
+        (should-not drover-handoff-test-asked)))))
+
+;;;; The user writes the prompt
+
+(ert-deftest drover-handoff-test-quotes ()
+  "The sessions a prompt quotes are those whose buffers it quotes a text of, but the one it goes to."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2 ,s3) (drover-handoff-test-sessions "s1" "s2" "s3")))
+      ;; As the prompt quotes a session's own buffer.
+      (let ((quoted (with-current-buffer drover-handoff-test-buffer
+                      (insert "* A heading\n#+begin_src elisp\n(cache)\n#+end_src\n")
+                      (drover-prompt-format-context (current-buffer) (buffer-string) "markdown"))))
+        (should (equal (drover-handoff-quotes quoted)
+                       '(((:engine handfake :id "conv-1" :host nil)
+                          . "* A heading\n#+begin_src elisp\n(cache)\n#+end_src"))))
+        (should (equal (drover-handoff-sources quoted s2)
+                       (list (cons s1 "* A heading\n#+begin_src elisp\n(cache)\n#+end_src"))))
+        (should-not (drover-handoff-sources quoted s1)))
+      (let ((text (concat "Look at these.\n\n"
+                          (drover-handoff-test-quote s1 "The cache key ignores the host.")
+                          (drover-handoff-test-quote s3 "The retry loop never stops.")
+                          (drover-handoff-test-quote s1 "And its tests are missing.")
+                          ;; A file quoted, a session on a line and one drover does not know hand nothing over.
+                          "From [[file:/tmp/a.el::3][a.el:3]]:\n#+begin_src elisp\n(a)\n#+end_src\n\n"
+                          "Agent session: " (drover-session-link s2) " — idle\n\n"
+                          "From agent session [[agent-session:handfake/gone][Gone]]:\n#+begin_src markdown\nx\n#+end_src\n")))
+        (should (equal (drover-handoff-sources text s2)
+                       (list (cons s1 "The cache key ignores the host.\n\nAnd its tests are missing.")
+                             (cons s3 "The retry loop never stops."))))
+        ;; Sent to a session it quotes, that one is no source.
+        (should (equal (mapcar #'car (drover-handoff-sources text s3)) (list s1)))
+        ;; For a session not started yet, each is.
+        (should (equal (mapcar #'car (drover-handoff-sources text nil)) (list s1 s3))))
+      (should (equal (drover-handoff-question s1 "Session s2")
+                     "Tell Session s1 that the piece quoted from it went to Session s2? ")))))
+
+(ert-deftest drover-handoff-test-offer-declined ()
+  "A prompt quoting another session offers to tell it, at each send; declined, nothing is noted."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (let ((text (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
+                          "Fix this in your branch.")))
+        (setq drover-handoff-test-answers '(nil))
+        (drover-handoff-test-send s2 text)
+        ;; Asked once, in the command, once the target is known.
+        (should (equal drover-handoff-test-asked
+                       '("Tell Session s1 that the piece quoted from it went to Session s2? ")))
+        ;; The prompt went as written.
+        (should (equal (drover-handoff-test-sends)
+                       (list (cons "s2" (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                                                "```markdown\nThe cache key ignores the host.\n```\n\n"
+                                                "Fix this in your branch.")))))
+        (drover-handoff-test-wait #'ignore 0.2)
+        (should-not (drover-items-list-of s1))
+        (should-not (drover-handoff-test-notices s1))
+        (should-not drover-handoff-test-model-asked)
+        ;; Asked again at the next send.
+        (setq drover-handoff-test-answers '(nil))
+        (drover-handoff-test-send s2 text)
+        (should (length= drover-handoff-test-asked 2))
+        (should-not drover-handoff-test-submitted)))))
+
+(ert-deftest drover-handoff-test-match ()
+  "A source told has the piece's item, found by the cheap model, tell the session that took it, and a notice."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (drover-items-set s1 (list (list :title "Fix the redraw" :status 'open)
+                                 (list :title "Rework the cache key" :status 'open)
+                                 (list :title "Ship the release" :status 'done))
+                        nil)
+      (setq drover-handoff-test-model "2")
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
+                                           "Fix this in your branch."))
+      (should (length= drover-handoff-test-asked 1))
+      ;; The model is not waited for: the command returned, the prompt gone.
+      (should (length= (drover-handoff-test-sends) 1))
+      (should-not (nth 2 (nth 1 (drover-handoff-test-items s1))))
+      (should (drover-handoff-test-wait (lambda () (nth 2 (nth 1 (drover-handoff-test-items s1))))))
+      ;; Given the piece and the titles of the items not done.
+      (pcase-let ((`((,prompt . ,system)) drover-handoff-test-model-asked))
+        (should (equal prompt (concat "Items:\n1. Fix the redraw\n2. Rework the cache key\n\n"
+                                      "Piece:\nThe cache key ignores the host.")))
+        (should (string-search "Answer with the number alone" system)))
+      (should (equal (drover-handoff-test-items s1)
+                     '((1 "Fix the redraw" nil)
+                       (2 "Rework the cache key" "agent-session:handfake/conv-2")
+                       (3 "Ship the release" nil))))
+      ;; No review is asked, and the source's agent is asked nothing.
+      (should-not (drover-items-asked (drover-items-list-of s1)))
+      (should-not drover-handoff-test-submitted)
+      (should (equal (drover-handoff-test-sends) (list (cons "s2" (cdar (drover-handoff-test-sends))))))
+      ;; The item tells its session, with its status now, though it has no heading.
+      (let ((item (drover-items--find (drover-items-list-of s1) 2)))
+        (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "s2"))))
+        (should (eq (drover-session-status (car (drover-items-sessions item))) 'idle))
+        (setq drover-test-sessions (list s1 (drover-test-session "s2" :status 'working :engine 'handfake
+                                                                  :engine-id "conv-2")))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (should (eq (drover-session-status (car (drover-items-sessions item))) 'working)))
+      ;; The notice: a fact, the item's number and title, the link of the session that took it.
+      (should (equal (drover-handoff-test-notices s1)
+                     '("The user handed item 2 of this session's list, \"Rework the cache key\", off to another session: [[agent-session:handfake/conv-2][Session s2]].  This notice needs no reply.")))
+      (should (equal (car drover-handoff-test-messages)
+                     "Session s1 is told that item 2, Rework the cache key, went to Session s2"))
+      (should-not drover-handoff-test-warnings))))
+
+(ert-deftest drover-handoff-test-two-sources ()
+  "Each session quoted is asked about, and told alone when the user says so."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2 ,s3) (drover-handoff-test-sessions "s1" "s2" "s3")))
+      (drover-items-set s1 (list (list :title "Rework the cache key" :status 'open)) nil)
+      (drover-items-set s3 (list (list :title "Stop the retry loop" :status 'open)) nil)
+      (setq drover-handoff-test-model "1"
+            drover-handoff-test-answers '(nil t))
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
+                                           (drover-handoff-test-quote s3 "The retry loop never stops.")
+                                           "Take both."))
+      (should (equal (reverse drover-handoff-test-asked)
+                     '("Tell Session s1 that the piece quoted from it went to Session s2? "
+                       "Tell Session s3 that the piece quoted from it went to Session s2? ")))
+      (should (drover-handoff-test-wait (lambda () (drover-handoff-test-notices s3))))
+      (should (equal (drover-handoff-test-items s3) '((1 "Stop the retry loop" "agent-session:handfake/conv-2"))))
+      (should (equal (drover-handoff-test-items s1) '((1 "Rework the cache key" nil))))
+      (should-not (drover-handoff-test-notices s1))
+      ;; Both told.
+      (setq drover-handoff-test-answers '(t t))
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
+                                           (drover-handoff-test-quote s3 "The retry loop never stops.")
+                                           "Take both."))
+      (should (drover-handoff-test-wait (lambda () (drover-handoff-test-notices s1))))
+      (should (equal (drover-handoff-test-items s1) '((1 "Rework the cache key" "agent-session:handfake/conv-2"))))
+      (should (length= (drover-handoff-test-notices s3) 2)))))
+
+(ert-deftest drover-handoff-test-no-match ()
+  "A piece no item is about, or one the model fails on, becomes an item titled from its first line."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (drover-items-set s1 (list (list :title "Fix the redraw" :status 'open)) nil)
+      ;; None of them.
+      (setq drover-handoff-test-model "0")
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote
+                                            s1 (concat "\n- " (make-string 100 ?k) " is the cache key\nand more"))
+                                           "Yours."))
+      (should (drover-handoff-test-wait (lambda () (length= (drover-handoff-test-items s1) 2))))
+      (let ((added (nth 1 (drover-handoff-test-items s1))))
+        (should (equal (car added) 2))
+        ;; Its first line saying something, bounded.
+        (should (equal (nth 1 added) (concat (make-string 80 ?k) "…")))
+        (should (equal (nth 2 added) "agent-session:handfake/conv-2")))
+      (should (eq (plist-get (drover-items--find (drover-items-list-of s1) 2) :status) 'open))
+      (should (string-match-p "handed item 2 of this session's list" (car (drover-handoff-test-notices s1))))
+      ;; An answer naming no item of the list.
+      (setq drover-handoff-test-model "Item 7, I think")
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The parser drops commas.") "Yours."))
+      (should (drover-handoff-test-wait (lambda () (length= (drover-handoff-test-items s1) 3))))
+      (should (equal (nth 2 (drover-handoff-test-items s1))
+                     '(3 "The parser drops commas." "agent-session:handfake/conv-2")))
+      ;; The model failing.
+      (setq drover-handoff-test-model 'fail)
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The retry loop never stops.") "Yours."))
+      (should (drover-handoff-test-wait (lambda () (length= (drover-handoff-test-items s1) 4))))
+      (should (equal (nth 3 (drover-handoff-test-items s1))
+                     '(4 "The retry loop never stops." "agent-session:handfake/conv-2")))
+      (should (length= (drover-handoff-test-notices s1) 3))
+      (should-not drover-handoff-test-warnings))))
+
+(ert-deftest drover-handoff-test-no-list ()
+  "A session without a list gets one, holding the piece, without the model."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (should-not (drover-items-list-of s1))
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.") "Yours."))
+      (should (drover-handoff-test-wait (lambda () (drover-items-list-of s1))))
+      (should (equal (drover-handoff-test-items s1)
+                     '((1 "The cache key ignores the host." "agent-session:handfake/conv-2"))))
+      (should-not drover-handoff-test-model-asked)
+      (should-not (drover-items-asked (drover-items-list-of s1)))
+      (should (length= (drover-handoff-test-notices s1) 1))
+      ;; A list whose items are all done asks the model nothing either.
+      (drover-items-set s1 (list (list :id 1 :title "The cache key ignores the host." :status 'done)) nil)
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The parser drops commas.") "Yours."))
+      (should (drover-handoff-test-wait (lambda () (length= (drover-handoff-test-items s1) 2))))
+      (should-not drover-handoff-test-model-asked))))
+
+(ert-deftest drover-handoff-test-new-session ()
+  "A piece sent to a session the prompt starts is noted once that session tells its conversation."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1) (drover-handoff-test-sessions "s1")))
+      (setq drover-test-backend-engines '(handfake))
+      (drover-handoff-test-send '(:backend fake :engine handfake :label "Fake session")
+                                (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
+                                        "Fix this."))
+      ;; Asked before it starts, named by what starts.
+      (should (equal drover-handoff-test-asked
+                     '("Tell Session s1 that the piece quoted from it went to a new Fake session? ")))
+      (let ((new (car (last drover-test-sessions))))
+        (should (equal (drover-session-id new) "new-1"))
+        (should (equal (drover-handoff-test-sends)
+                       (list (cons "new-1" (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                                                   "```markdown\nThe cache key ignores the host.\n```\n\nFix this.")))))
+        ;; Its conversation is not known yet: nothing is noted, nor waited for.
+        (should-not (drover-items-list-of s1))
+        (setq drover-test-sessions
+              (list s1 (drover-test-session "new-1" :engine 'handfake :engine-id "conv-new" :status 'working)))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (should (drover-handoff-test-wait (lambda () (drover-items-list-of s1)) 5))
+        (should (equal (drover-handoff-test-items s1)
+                       '((1 "The cache key ignores the host." "agent-session:handfake/conv-new"))))
+        (should (string-search "[[agent-session:handfake/conv-new][Session new-1]]"
+                               (car (drover-handoff-test-notices s1))))
+        (should (equal (car drover-handoff-test-messages)
+                       "Session s1 is told that item 1, The cache key ignores the host., went to a new Fake session"))))))
+
+(ert-deftest drover-handoff-test-unnamed-target ()
+  "A session that never tells its conversation is named by its key, past the wait."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1) (drover-handoff-test-sessions "s1")))
+      (let ((drover-handoff-name-wait 0.5)
+            (bare (drover-test-session "bare" :status 'working)))
+        (setq drover-test-sessions (list s1 bare))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (drover-handoff-over (list (cons s1 "The cache key ignores the host.")) bare "Session bare")
+        (should-not (drover-items-list-of s1))
+        (should (drover-handoff-test-wait (lambda () (drover-items-list-of s1)) 5))
+        (let ((item (car (plist-get (drover-items-list-of s1) :items))))
+          (should (equal (plist-get (plist-get item :session) :key) '(fake . "bare")))
+          (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "bare")))))
+        (should (string-search "off to another session: \"Session bare\" (fake/bare)."
+                               (car (drover-handoff-test-notices s1))))
+        ;; Once its engine tells its conversation, the item names it by that, which outlives its buffer.
+        (setq drover-test-sessions
+              (list s1 (drover-test-session "bare" :status 'idle :engine 'handfake :engine-id "conv-bare")))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (let ((list (drover-items-list-of s1)))
+          (should (drover-items--refresh list))
+          (should (equal (plist-get (car (plist-get list :items)) :session)
+                         '(:engine handfake :id "conv-bare" :host nil :title "Session bare")))
+          (should-not (drover-items--refresh list)))))))
+
+(ert-deftest drover-handoff-test-notice-never-alone ()
+  "The notice of a piece handed over starts no turn: it goes with the next prompt its session is sent."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.") "Yours."))
+      (should (drover-handoff-test-wait (lambda () (drover-handoff-test-notices s1))))
+      (drover-handoff-test-wait #'ignore 0.3)
+      ;; Nothing went to the session quoted.
+      (should-not drover-handoff-test-submitted)
+      (should (equal (mapcar #'car (drover-handoff-test-sends)) '("s2")))
+      ;; Its next prompt carries it.
+      (drover-handoff s1 "The parser drops commas.")
+      (let ((text (drover-handoff-test-take)))
+        (should (string-prefix-p "```\nThe parser drops commas.\n```\n\nHand the piece quoted above off" text))
+        (should (string-suffix-p (concat "\n\nThe user handed item 1 of this session's list, "
+                                         "\"The cache key ignores the host.\", off to another session: "
+                                         "[[agent-session:handfake/conv-2][Session s2]].  This notice needs no reply.")
+                                 text)))
+      (should-not (drover-handoff-test-notices s1))
+      ;; So does each kind of prompt drover sends: the prompt's own send,
+      (drover-notice s1 "Fact two.")
+      (setq drover-test-calls nil)
+      (drover-handoff-test-send s1 "From the prompt")
+      (should (equal (drover-handoff-test-sends) '(("s1" . "From the prompt\n\nFact two."))))
+      ;; a prompt a command sends for the user, as building does,
+      (drover-notice s1 "Fact three.")
+      (setq drover-test-calls nil)
+      (drover-prompt-send-to s1 "Go ahead")
+      (should (equal (drover-handoff-test-sends) '(("s1" . "Go ahead\n\nFact three."))))
+      ;; a prompt an agent sends through the tools,
+      (drover-notice s1 "Fact four.")
+      (let ((drover-anvil-callers nil)
+            (drover-anvil-log-file nil))
+        (drover-anvil--tool-send "fake/s1" "From an agent"))
+      (should (equal (drover-handoff-test-take) "From an agent\n\nFact four."))
+      ;; and a scheduled prompt, as it is delivered.
+      (drover-notice s1 "Fact five.")
+      (drover-notice s1 "Fact six.")
+      (drover-schedule-deliver (drover-schedule-session-target s1) "Scheduled" :hidden t :origin "hand-off")
+      (should (equal (drover-handoff-test-take) "Scheduled\n\nFact five.\n\nFact six."))
+      (should-not (drover-handoff-test-notices s1)))))
+
+(ert-deftest drover-handoff-test-scheduled-lines ()
+  "A prompt scheduled from drover's prompt has its lines /handoff replaced as one sent has."
+  (drover-handoff-test-with
+    (let ((s1 (drover-find 'fake "s1")))
+      (with-current-buffer (drover-prompt-buffer t)
+        (setq default-directory temporary-file-directory)
+        (insert (drover-handoff-test-quote s1 "The parser drops commas.") "/handoff\n")
+        (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) s1))
+                  ((symbol-function 'drover-schedule-read-when)
+                   (lambda (&optional _) (drover-schedule-when "in 1h"))))
+          (drover-schedule-prompt)))
+      (let ((job (seq-find (lambda (job) (equal (plist-get job :instruction) "in 1h")) (drover-schedule--jobs))))
+        (should (string-suffix-p (concat "The parser drops commas.\n```\n\n" (drover-handoff-instruction-text))
+                                 (plist-get job :prompt)))))))
 
 (provide 'drover-handoff-test)
 ;;; drover-handoff-test.el ends here

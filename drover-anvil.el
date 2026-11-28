@@ -61,7 +61,7 @@
 (require 'drover-links)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 35))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (declare-function anvil-server-register-tool "ext:anvil-server" (handler &rest properties))
@@ -2236,7 +2236,10 @@ MCP Parameters:
 (declare-function drover-remote-items-read "drover-remote-items" (session &optional callback wait))
 (declare-function drover-remote-items-give "drover-remote-items" (session given review callback))
 (declare-function drover-remote-items-refusal "drover-remote-items" (session &optional action))
-(declare-function drover-items-heading-sessions "drover-items" (item))
+(declare-function drover-remote-handoff-refusal "drover-remote-handoff" (session))
+(declare-function drover-items-sessions "drover-items" (item))
+(declare-function drover-items-session-link "drover-items" (session))
+(declare-function drover-items--session-given "drover-items" (text))
 (declare-function drover-items-item-status "drover-items" (item))
 (declare-function drover-items-goes "drover-items" (item))
 (declare-function drover-items-chosen-by "drover-items" (item))
@@ -2246,7 +2249,7 @@ MCP Parameters:
 
 (defconst drover-anvil--item-fields
   '((title . :title) (status . :status) (link . :link) (next . :next) (note . :note)
-    (heading . :heading) (id . :id))
+    (heading . :heading) (session . :session) (id . :id))
   "The fields of an item an agent gives, by their names, and as drover takes them.")
 
 (defun drover-anvil--items-given (value)
@@ -2304,8 +2307,9 @@ checked too (see `drover-remote-items-refusal')."
 
 (defun drover-anvil--item-data (item)
   "Return ITEM, of a list of `drover-items', as data the tools answer with.
-The sessions serving its heading are told with their status, one
-archived as such: it took the item, and is where its work was done."
+Its sessions, the one it records and those serving its heading, are
+told with their status, one archived as such: it took the item, and is
+where its work was done."
   (let ((told (drover-items-heading-told item))
         (sent (plist-get item :sent))
         (place (plist-get item :place)))
@@ -2321,7 +2325,9 @@ archived as such: it took the item, and is where its work was done."
                       `((id . ,id)
                         (title . ,(drover-anvil--line (car told) 300))
                         (found . ,(if (cdr told) t :json-false))))))
-       (sessions . ,(when-let* ((sessions (drover-items-heading-sessions item)))
+       (session . ,(when-let* ((session (plist-get item :session)))
+                     (drover-anvil--line (drover-items-session-link session) 300)))
+       (sessions . ,(when-let* ((sessions (drover-items-sessions item)))
                       (vconcat (mapcar (lambda (session)
                                          (drover-anvil--compact
                                           ;; One another host told, which this host cannot name, has no key.
@@ -2356,6 +2362,24 @@ archived as such: it took the item, and is where its work was done."
       (note . ,(cond ((null list) "This session has no list")
                      (asked "The user is asked to review the list"))))))
 
+(defun drover-anvil--items-for-host (given)
+  "Return GIVEN, items an agent gives, as the host keeping their list reads them.
+A session an item names is named by its link, its host told, this
+host's included: a key names a session of this host's lists alone,
+which another host cannot read.  One this host does not know is left as
+given, for that host to refuse."
+  (mapcar (lambda (item)
+            (let ((session (plist-get item :session)))
+              (if-let* (((stringp session))
+                        ((not (string-blank-p session)))
+                        (named (drover-items--session-given session))
+                        ((plist-get named :engine)))
+                  (plist-put (copy-sequence item) :session
+                             (drover-links-link (list :engine (plist-get named :engine) :id (plist-get named :id)
+                                                      :host (or (plist-get named :host) drover-host))))
+                item)))
+          given))
+
 (defun drover-anvil--items-refusal (problems)
   "Return the refusal of a list whose items PROBLEMS tell, each a string."
   (format "Nothing kept: %s.  Items are named by their place in items, from 1.  A link is an Org link to what it names: https://…, [[id:ID][title]] of a heading that exists, agent-session:… of a session drover-sessions lists, file:… of a file that exists; or give none"
@@ -2368,18 +2392,19 @@ conversation and restarts of Emacs.  An item given without id is added,
 numbered; one with the id of an item the list holds updates it, the
 fields it gives replacing those it had; the items not given stay.
 Unless REVIEW is false, the user is asked to review the list.  A call
-naming a link that cannot be what it says is refused, each such item
-named, and nothing is kept.  It answers with the list as kept.  The
-list of a session of another host is kept by its host, which is given
-the items, checks them and answers.
+naming a link that cannot be what it says, or a session drover does not
+know, is refused, each such item named, and nothing is kept.  It
+answers with the list as kept.  The list of a session of another host
+is kept by its host, which is given the items, checks them and answers.
 
 MCP Parameters:
   items - (array) The items, each an object with title and status, one
       of open, blocked, scheduled, done and decided; and optionally link,
       an Org link to what it names, such as [[id:ID][title]],
       [[https://…][title]] or agent-session:…; next, its next step; note;
-      heading, the Org ID of its heading; id, the number of an item the
-      list holds, to update it
+      heading, the Org ID of its heading; session, the key or the link
+      of the session working on it, as drover-sessions tells them; id,
+      the number of an item the list holds, to update it
   key - The session whose list it is, as drover-sessions tells it; the
       caller's own by default
   review - (boolean) true by default, asking the user to review the
@@ -2395,6 +2420,13 @@ MCP Parameters:
     ;; Another host tells whether its session has a list.
     (when (and (null given) (not there) (null (drover-items-list-of session)))
       (drover-anvil--refuse "%s has no list yet: give its items" (drover-anvil-key-string session)))
+    ;; An older drover would keep the item, and drop its session unsaid.
+    (when-let* ((there)
+                ((seq-some (lambda (item) (plist-get item :session)) given))
+                ((require 'drover-remote-handoff nil t))
+                (why (drover-remote-handoff-refusal session)))
+      (drover-anvil--refuse "%s runs on %s, which keeps its list: %s"
+                            (drover-anvil-key-string session) (drover-host-label there) why))
     (drover-anvil--log "drover-session-items-set" caller source "acting"
                        (format "%d item%s%s%s" (length given) (if (length= given 1) "" "s")
                                (if review ", review asked" "")
@@ -2402,7 +2434,7 @@ MCP Parameters:
     (let ((id (drover-anvil--job "drover-session-items-set" caller source :seconds 90)))
       (if there
           (drover-anvil--call
-           id #'drover-remote-items-give session given review
+           id #'drover-remote-items-give session (drover-anvil--items-for-host given) review
            (lambda (result)
              (drover-with-reporting "Anvil items"
                (cond
@@ -2448,7 +2480,8 @@ passed."
 (defun drover-anvil--tool-items (&optional key)
   "Return the list of items of the session KEY, the caller's by default.
 Each item with its number, title, status, link, next step, note, its
-heading and the sessions serving it, those archived since too, where
+heading, the session it records and those serving its heading, those
+archived since too, where
 the user said it goes, and the place of its heading once the user chose
 one.  An item with a heading takes the heading's status.  The list of a
 session of another host is read from its host, which keeps it.
@@ -2570,10 +2603,10 @@ MCP Parameters:
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")
     (drover-anvil--tool-items-set
      :id "drover-session-items-set"
-     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note and its Org heading's ID.  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  The user is asked to review the list, unless review is false.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.")
+     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  The user is asked to review the list, unless review is false.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.")
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
-     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, the sessions serving that heading, where the user said it goes, and the place of its heading.")
+     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one it records and those serving its heading), where the user said it goes, and the place of its heading.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))

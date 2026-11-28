@@ -471,12 +471,13 @@ session s0 has a terminal, which takes its prompts."
           (drover-items)
           (should (drover-remote-test-wait #'drover-remote-items-test-list))
           (should (drover-items-review-since session))
-          (drover-remote-items-set-goes session 1 'session)
-          (drover-remote-items-set-goes session 3 'subagent)
+          (drover-remote-items-set-goes session 1 'save)
+          (drover-remote-items-set-goes session 3 'session)
           (drover-remote-items-test-settled)
           (with-current-buffer (drover-items-test-view)
             (drover-items-apply))
-          ;; The place of the one heading to write is asked here, a heading alone.
+          ;; The place of the one heading to write, of the item saved for later, is
+          ;; asked here, a heading alone: none for the item going to a new session.
           (should (equal asked '("Item 1, Cache key, its heading goes under")))
           (should (drover-remote-items-test-told "\\`Asking agent to tell Session s0 where its items go…\\'"))
           ;; Its host is not waited for: told once it answered.
@@ -486,23 +487,25 @@ session s0 has a terminal, which takes its prompts."
           (should (drover-remote-test-wait (lambda () (drover-remote-test-calls "send"))))
           (let ((text (nth 2 (car (drover-remote-test-calls "send")))))
             (should (string-prefix-p "I chose where these items of the list of this session go:\n\n" text))
-            (should (string-search "- Item 1, \"Cache key\" (open): to a new session.  Its heading goes under `org-id://PLACE-DROVER` (the heading \"work.org/Projects/Drover\").\n"
+            (should (string-search "- Item 1, \"Cache key\" (open): saved for later.  Its heading goes under `org-id://PLACE-DROVER` (the heading \"work.org/Projects/Drover\").\n"
                                    text))
-            (should (string-search "- Item 3, \"Vendor\" (blocked): to a subagent of this session.\n" text))
+            ;; An item that has a heading starts from it.
+            (should (string-search "- Item 3, \"Vendor\" (blocked): to a new session.  It has a heading, [[id:H-WAITING][Hear from the vendor]]: start it from that heading.\n"
+                                   text))
             (should-not (string-search "Old fix" text))
-            ;; The sessions its items go to report to it, as that host names it.
-            (should (string-search "send one message to the session `fake/s0` with `drover-session-send`" text)))
+            ;; No session reports back.
+            (should-not (string-search "drover-session-send" text)))
           ;; Kept there: the place, what was sent, the review over.
           (let ((there (drover-remote-items-test-there)))
             (should (equal (nth 4 (nth 0 there)) "org-id://PLACE-DROVER"))
-            (should (equal (mapcar (lambda (item) (nth 5 item)) there) '("session" nil "subagent"))))
+            (should (equal (mapcar (lambda (item) (nth 5 item)) there) '("save" nil "session"))))
           (should-not (drover-remote-items-test-asked-there))
           ;; And here: the list as its host keeps it, no review, the side list drawn.
           (drover-remote-items-test-settled)
           (let ((list (drover-remote-items-test-list)))
             (should-not (plist-get list :asked))
             (should (equal (mapcar (lambda (item) (car (plist-get item :sent))) (plist-get list :items))
-                           '(session nil subagent)))
+                           '(save nil session)))
             (should (equal (plist-get (plist-get (car (plist-get list :items)) :place) :name)
                            "work.org/Projects/Drover")))
           (should-not (drover-items-review-since session))
@@ -591,13 +594,14 @@ session s0 has a terminal, which takes its prompts."
       ;; A session without a list.
       (should (eq (plist-get (car (drover-remote-items-test-ask (list :op "items" :key ["fake" "s1"]))) :list) :false))
       ;; Where two items go.
-      (dolist (change '((1 . "session") (3 . "save")))
+      (dolist (change '((1 . "save") (3 . "session")))
         (pcase-let ((`(,reply ,error)
                      (drover-remote-items-test-ask (list :op "items-goes" :key key :n (car change) :goes (cdr change)))))
           (should-not error)
           (should (equal (plist-get (aref (plist-get (plist-get reply :list) :items) (1- (car change))) :g)
                          (cdr change)))))
-      ;; Item 3 has its heading: one place is needed, and none given is refused.
+      ;; Item 3 has its heading, and starts from it: one place is needed, for the
+      ;; item saved for later, and none given is refused.
       (pcase-let ((`(,reply ,error)
                    (drover-remote-items-test-ask (list :op "items-apply" :id "phone-1" :key key :places []))))
         (should-not error)
@@ -613,7 +617,7 @@ session s0 has a terminal, which takes its prompts."
                    (drover-remote-items-test-ask (list :op "items-apply" :id "phone-2" :key key
                                                        :places (vector (list :n 1 :id "PLACE-DROVER"))))))
         (should-not error)
-        (should (equal (plist-get reply :sent) 1))
+        (should (equal (plist-get reply :sent) 2))
         (should (eq (plist-get reply :waits) :false))
         (should (eq (plist-get (plist-get reply :list) :a) :false))
         (should (equal (plist-get (plist-get (aref (plist-get (plist-get reply :list) :items) 0) :pl) :name) "Drover")))
@@ -625,7 +629,7 @@ session s0 has a terminal, which takes its prompts."
                    (drover-remote-items-test-ask (list :op "items-apply" :id "phone-2" :key key
                                                        :places (vector (list :n 1 :id "PLACE-DROVER"))))))
         (should-not error)
-        (should (equal (plist-get reply :sent) 1))
+        (should (equal (plist-get reply :sent) 2))
         (should-not (plist-member reply :list)))
       (should (length= (drover-remote-test-calls "send") 1))
       ;; The place chosen is offered next time.
@@ -633,14 +637,14 @@ session s0 has a terminal, which takes its prompts."
                      (vector (list :id "PLACE-DROVER" :name "Drover"))))
       ;; A place left to the agent: it goes where the work keeps its tasks.
       (drover-remote-test-command "items-set" :id "s0" :review :false :items [["Rename" "open"]])
-      (drover-remote-items-test-ask (list :op "items-goes" :key key :n 4 :goes "fork"))
+      (drover-remote-items-test-ask (list :op "items-goes" :key key :n 4 :goes "save"))
       (pcase-let ((`(,reply ,error)
                    (drover-remote-items-test-ask (list :op "items-apply" :id "phone-3" :key key
                                                        :places (vector (list :n 4 :id :false))))))
         (should-not error)
         (should (equal (plist-get reply :sent) 1)))
       (should (drover-remote-test-wait (lambda () (length= (drover-remote-test-calls "send") 2))))
-      (should (string-search "- Item 4, \"Rename\" (open): to a fork of this session.  Its heading goes where this work keeps its tasks.\n"
+      (should (string-search "- Item 4, \"Rename\" (open): saved for later.  Its heading goes where this work keeps its tasks.\n"
                              (nth 2 (car (last (drover-remote-test-calls "send"))))))
       ;; What it asks is checked: an identifier, places of a known shape.
       (should (equal (cadr (drover-remote-items-test-ask (list :op "items-apply" :key key :places []))) "no identifier"))

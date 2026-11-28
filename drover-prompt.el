@@ -25,7 +25,12 @@
 ;; (`drover-prompt-dwim'), or from drover's list the sessions selected,
 ;; quoted each on a line telling what the list knows of it
 ;; (`drover-prompt-quote-sessions'), then sends it to a running session
-;; or a new one of any backend and engine (`drover-prompt-submit').  The
+;; or a new one of any backend and engine (`drover-prompt-submit').  A
+;; prompt goes as written, but for its lines holding /handoff alone
+;; under a quote, which an instruction replaces as it is sent, for the
+;; session's agent to hand the piece quoted off; and a prompt quoting
+;; other sessions than the one it goes to offers to tell each that its
+;; piece was handed over (see `drover-handoff').  The
 ;; buffer is in `drover-prompt-mode', which defines drover's prompt
 ;; actions (see `drover-prompt-actions'): send, clear, attach,
 ;; copy-block, open-link, and the choice of agent, model, effort and
@@ -82,7 +87,7 @@
 (require 'drover-codex)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 29))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (declare-function org-id-get-create "org-id" (&optional force))
@@ -365,6 +370,10 @@ A plist (:key KEY :title TITLE :session SESSION): KEY is the session's
   "Prompt actions `drover-prompt-mode' defines, as (ACTION . COMMAND).")
 
 (autoload 'drover-schedule-prompt "drover-schedule" nil t)
+(autoload 'drover-handoff-sources "drover-handoff")
+(autoload 'drover-handoff-ask "drover-handoff")
+(autoload 'drover-handoff-over "drover-handoff")
+(autoload 'drover-handoff-expand-sent "drover-handoff")
 
 (defvar-keymap drover-prompt-mode-map
   :doc "Keymap of `drover-prompt-mode', empty: prompt keys go through `drover-dispatch'.")
@@ -1536,7 +1545,30 @@ backend says it waits on a request SESSION awaits (see :waits in
             (drover-with-reporting "backend waits"
               (drover-backend-call session :waits token)))))
 
-(defun drover-prompt--send-to-session (session content buffer)
+(defun drover-prompt--handed (content target label)
+  "Return the sessions CONTENT quotes that the user says to tell, or nil.
+CONTENT is the prompt's, going to the session TARGET, nil for one not
+started yet, which LABEL names.  Each session it quotes other than
+TARGET is asked about, once the target is known, at every send (see
+`drover-handoff-sources' and `drover-handoff-ask'): a list of (SESSION
+. PIECE), for `drover-handoff-over' once the prompt went."
+  (let ((org (plist-get content :org)))
+    (when (and (stringp org) (string-search "From agent session " org))
+      (when-let* ((sources (drover-handoff-sources org target)))
+        (drover-handoff-ask sources label)))))
+
+(defun drover-prompt--expanded (content)
+  "Return CONTENT, the prompt's, its text as it is sent.
+Each line holding /handoff alone, or /handoff to fork, under a quote is
+replaced with the instruction having the agent hand the piece quoted
+off (see `drover-handoff-expand-sent'); the Org text, which goes to the
+kill ring and tells whether the prompt changed, stays as written."
+  (let ((text (plist-get content :text)))
+    (if (and (stringp text) (string-search "/handoff" text))
+        (plist-put (copy-sequence content) :text (drover-handoff-expand-sent text))
+      content)))
+
+(defun drover-prompt--send-to-session (session content buffer &optional handed)
   "Send CONTENT of the prompt BUFFER to the running SESSION.
 Its backend's checks run first, for the options about to be applied:
 when they cancel, nothing is sent and the prompt stays; when they
@@ -1546,7 +1578,9 @@ the kill ring.  A session drover archived is restored then (see
 why, nothing is sent and the prompt stays.  Otherwise the options are
 applied, the text sent, and CONTENT leaves the prompt; SESSION has its
 turn then, unless the prompt waits on a request SESSION awaits (see
-`drover-prompt--hands-off-p')."
+`drover-prompt--hands-off-p').  The sessions of HANDED, quoted in the
+prompt, are then told their pieces went to SESSION (see
+`drover-prompt--handed')."
   (let* ((text (plist-get content :text))
          (target (drover-session-buffer session))
          (explicit (drover-prompt-explicit-options buffer))
@@ -1573,7 +1607,9 @@ turn then, unless the prompt waits on a request SESSION awaits (see
                   (when (drover-prompt--unchanged-p content buffer)
                     (drover-prompt-consume content buffer))
                   (when (drover-prompt--hands-off-p session token)
-                    (drover-prompt--sent session nil)))
+                    (drover-prompt--sent session nil))
+                  (drover-handoff-over handed session
+                                       (drover-bound-line (format "%s" (drover-session-display-title session)) 60)))
               (funcall finish)))
           (lambda (reason)
             (funcall finish)
@@ -1603,13 +1639,15 @@ the windows it changes otherwise, as a task's hidden session starts."
       (let ((display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
         (funcall function)))))
 
-(defun drover-prompt--send-to-new (target content buffer)
+(defun drover-prompt--send-to-new (target content buffer &optional handed)
   "Start the new session TARGET describes and send it CONTENT of the prompt BUFFER.
 TARGET is an entry of `drover-prompt-new-targets'.  Its feature is
 loaded; its backend, which must be registered and run its engine,
 starts the session in BUFFER's directory with the options chosen there,
 in no window when `drover-prompt-display-new' is nil.  CONTENT leaves
-the prompt once delivered, if it is still unchanged."
+the prompt once delivered, if it is still unchanged, and the sessions
+of HANDED, quoted in it, are told their pieces went to the new session
+\(see `drover-prompt--handed')."
   (let* ((backend (plist-get target :backend))
          (engine (plist-get target :engine))
          (feature (plist-get target :feature))
@@ -1653,7 +1691,8 @@ the prompt once delivered, if it is still unchanged."
                               (when (drover-prompt--unchanged-p content buffer)
                                 (drover-prompt-consume content buffer))
                               (drover-prompt--sent session t)
-                              (funcall started session))))
+                              (funcall started session)
+                              (drover-handoff-over handed session (format "a new %s" label)))))
                         (lambda (reason)
                           (unless settled
                             (setq settled t)
@@ -1682,7 +1721,7 @@ Its catalogs not told, it may."
                        (plist-get entry :models))
              t))))
 
-(defun drover-prompt--send-to-host (target content buffer)
+(defun drover-prompt--send-to-host (target content buffer &optional handed)
   "Start on another host the session TARGET describes, sending it CONTENT.
 CONTENT is the prompt BUFFER's.  TARGET is a new session of another
 host the target picker offers.  It starts in BUFFER's directory there,
@@ -1698,7 +1737,9 @@ is nil.  A model, provider or effort chosen is resolved against what
 the host offers in that directory, waited for
 `drover-prompt-host-timeout' seconds at most when not told yet.  When it
 does not start, a `user-error' says why and the prompt
-stays.  Attachments, files of this host, go as their labels in the text."
+stays.  Attachments, files of this host, go as their labels in the text.
+Once it started, the sessions of HANDED, quoted in the prompt, are told
+their pieces went to it (see `drover-prompt--handed')."
   (let* ((host (plist-get target :host))
          (label (or (plist-get target :host-label) (drover-prompt--host-label host)))
          (engine (plist-get target :engine))
@@ -1734,7 +1775,15 @@ stays.  Attachments, files of this host, go as their labels in the text."
         (drover-warn "%d attachment%s went to %s as text only"
                      (length attachments) (if (cdr attachments) "s" "") label))
       (let ((finish (drover-prompt--begin-send buffer))
-            (settled nil))
+            (settled nil)
+            (hand-over (lambda (result)
+                         ;; Named as its host told it: it may not be listed here yet.
+                         (drover-handoff-over
+                          handed
+                          (list :conversation (list :engine (plist-get result :engine) :id (plist-get result :eid)
+                                                    :host host)
+                                :title (plist-get result :title))
+                          (format "a new %s" what)))))
         (condition-case err
             (when-let* ((result (drover-prompt--remote
                                  :start host target directory (plist-get content :text) options
@@ -1748,14 +1797,16 @@ stays.  Attachments, files of this host, go as their labels in the text."
                                          (when (drover-prompt--unchanged-p content buffer)
                                            (drover-prompt-consume content buffer))
                                          (drover-message "%s started %s" label
-                                                         (or (plist-get result :title) "a session")))))))))
+                                                         (or (plist-get result :title) "a session"))
+                                         (funcall hand-over result))))))))
               (unless settled
                 (setq settled t)
                 (funcall finish)
                 (when (drover-prompt--unchanged-p content buffer)
                   (drover-prompt-consume content buffer))
                 (when-let* ((record (drover-prompt--remote :open host result (not drover-prompt-display-new))))
-                  (drover-prompt--sent record t))))
+                  (drover-prompt--sent record t))
+                (funcall hand-over result)))
           ((error quit) (funcall finish) (signal (car err) (cdr err))))))))
 
 (defun drover-prompt-submit ()
@@ -1768,8 +1819,17 @@ the options chosen in the prompt must all apply first; to a new
 session, they are its
 start options.  The text sent leaves the prompt, unless nothing was
 sent: a check the user cancelled keeps it, region included, one the
-user told to discard it removes it all the same.  This is
-the prompt action `send'."
+user told to discard it removes it all the same.
+
+The prompt goes as written, with two things more.  A line holding
+/handoff alone, or /handoff to fork, under a quote is replaced, as the
+prompt is sent, with the instruction having the session's agent hand
+the piece quoted off to a session of its own (see
+`drover-handoff-instruction').  And when the prompt quotes sessions
+other than the one it goes to, each is asked about, once the target is
+chosen: one you say to tell has the piece noted in its list of items,
+with the session that took it, and gets a notice of it, which starts no
+turn (see `drover-handoff-over').  This is the prompt action `send'."
   (interactive)
   (let* ((buffer (drover-prompt--prompt-buffer))
          (_ (when (buffer-local-value 'drover-prompt--sending buffer)
@@ -1777,12 +1837,22 @@ the prompt action `send'."
          (content (or (drover-prompt-content buffer)
                       (user-error "Prompt is empty"))))
     (kill-new (plist-get content :org))
-    (let ((target (with-current-buffer buffer
-                    (drover-prompt-read-target "Send to session: " :archived t))))
+    (let* ((target (with-current-buffer buffer
+                     (drover-prompt-read-target "Send to session: " :archived t)))
+           (session (and (drover-session-p target) target))
+           (handed (drover-prompt--handed
+                    content session
+                    (cond (session (drover-bound-line (format "%s" (drover-session-display-title session)) 60))
+                          ((plist-get target :host)
+                           (format "a new %s on %s" (plist-get target :label)
+                                   (or (plist-get target :host-label)
+                                       (drover-prompt--host-label (plist-get target :host)))))
+                          (t (format "a new %s" (or (plist-get target :label) "session"))))))
+           (content (drover-prompt--expanded content)))
       (cond
-       ((drover-session-p target) (drover-prompt--send-to-session target content buffer))
-       ((plist-get target :host) (drover-prompt--send-to-host target content buffer))
-       (t (drover-prompt--send-to-new target content buffer))))))
+       (session (drover-prompt--send-to-session session content buffer handed))
+       ((plist-get target :host) (drover-prompt--send-to-host target content buffer handed))
+       (t (drover-prompt--send-to-new target content buffer handed))))))
 
 (defun drover-prompt-erase ()
   "Erase the text of the prompt, region or not, and close its window.
