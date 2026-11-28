@@ -37,6 +37,7 @@ empty; `home' is the homes' directory, and `index' the index."
      (drover-test-with-backend nil
        (let ((drover-claude-code-transcripts--users nil)
              (drover-claude-code-transcripts--index nil)
+             (drover-claude-code-transcripts--task-files (make-hash-table :test #'equal))
              (drover-claude-code-transcripts--agents (make-hash-table :test #'equal))
              (drover-claude-code-transcripts--recent nil)
              (drover-claude-code-transcripts--title-queue nil)
@@ -919,6 +920,16 @@ whose turn ended with work left is done, the work its background."
         (should (memq (drover-session-status session) '(done idle)))
         (should (equal (drover-session-background session) '("Start the dev server" "Probe the login")))
         (should (drover-session-busy-p session)))
+      ;; Before the tail the index reads: requests the CLI records whole
+      ;; follow, tens of kilobytes; the start is read all the same.
+      (drover-fixture-claude-append file (drover-fixture-line :type "api-request-blob" :sessionId "tasks"
+                                                              :blob (make-string 150000 ?x)))
+      (drover-claude-code-transcripts-test-scan)
+      (should (equal (drover-claude-code-transcripts-background "tasks")
+                     '("Start the dev server" "Probe the login")))
+      (clrhash drover-claude-code-transcripts--task-files)
+      (should (equal (drover-claude-code-transcripts-background "tasks")
+                     '("Start the dev server" "Probe the login")))
       ;; The subagent's end, and a shell's check-in, which tells none.
       (drover-fixture-claude-append
        file

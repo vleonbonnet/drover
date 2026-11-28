@@ -691,6 +691,7 @@ B only in tool calls and results; Codex's A \"axolotl\" in its prompt.
      (drover-search-test-with nil
        (let ((drover-claude-code-transcripts--users nil)
              (drover-claude-code-transcripts--index nil)
+             (drover-claude-code-transcripts--task-files (make-hash-table :test #'equal))
              (drover-claude-code-transcripts--agents (make-hash-table :test #'equal))
              (drover-claude-code-agents-interval nil)
              (drover-claude-code-history-days nil)

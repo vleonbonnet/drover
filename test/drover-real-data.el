@@ -79,6 +79,7 @@
         (drover-test-with-backend nil
           (let ((drover-claude-code-transcripts--users nil)
                 (drover-claude-code-transcripts--index nil)
+                (drover-claude-code-transcripts--task-files (make-hash-table :test #'equal))
                 (drover-claude-code-transcripts--agents (make-hash-table :test #'equal))
                 (drover-codex-rollouts--users nil)
                 (drover-codex-rollouts--index nil)

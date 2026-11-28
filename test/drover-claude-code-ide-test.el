@@ -170,6 +170,7 @@ Terminals BODY makes are killed."
          (drover--resumer-properties nil)
          (drover-claude-code-transcripts--users nil)
          (drover-claude-code-transcripts--index nil)
+         (drover-claude-code-transcripts--task-files (make-hash-table :test #'equal))
          (drover-claude-code-transcripts--title-queue nil)
          (drover-claude-code-transcripts--title-scan nil)
          (drover-codex-rollouts--users nil)

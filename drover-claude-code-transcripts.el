@@ -931,10 +931,7 @@ conversation again.  Its titles are read as
           ;; A retry stands while no message came after it.
           (let ((retry (or (drover-claude-code-transcripts--retry tail (point-max)) (plist-get data :retry))))
             (setq data (plist-put data :retry (and retry (> (plist-get retry :time) (or (plist-get data :updated) 0))
-                                                   retry))))
-          ;; Read first, its tail alone tells them: older ones went unseen.
-          (setq data (plist-put data :tasks (drover-claude-code-transcripts--tasks
-                                             tail (point-max) (and grown (plist-get before :tasks))))))
+                                                   retry)))))
         (setq data (plist-put data :id (drover-claude-code-transcripts--id file)))
         (let ((directory (or (plist-get data :cwd)
                              (drover-claude-code-decode-bucket
@@ -1274,20 +1271,52 @@ as a title.  Return non-nil when the transcript is to be read again."
               (file (drover-claude-code-transcripts--file id)))
     (drover-transcript-check index file)))
 
+(defvar drover-claude-code-transcripts--task-files (make-hash-table :test #'equal)
+  "The background tasks of the transcripts asked, by file, as last read.
+Each (SIZE INODE . TASKS): TASKS as `drover-claude-code-transcripts--tasks'
+folds them, over the file's first SIZE bytes, whole lines.")
+
+(defun drover-claude-code-transcripts--file-tasks (file)
+  "Return the background tasks transcript FILE tells, not known to have ended.
+As `drover-claude-code-transcripts--tasks' folds them over the whole
+file: read whole the first time it is asked, then what was appended
+since, its last line cut short left for the next time.  The index of
+transcripts reads a transcript's head and tail alone, and a task's start
+lies wherever its turn began, before requests of tens of kilobytes the
+CLI records whole: only the sessions running ask, so few are read so."
+  (when-let* ((attributes (file-attributes file)))
+    (let* ((size (file-attribute-size attributes))
+           (inode (file-attribute-inode-number attributes))
+           (cached (gethash file drover-claude-code-transcripts--task-files))
+           (fresh (and cached (equal (cadr cached) inode) (<= (car cached) size)))
+           (from (if fresh (car cached) 0))
+           (tasks (and fresh (cddr cached))))
+      (when (> size from)
+        (with-temp-buffer
+          (let ((coding-system-for-read 'utf-8-unix))
+            (insert-file-contents file nil from size))
+          (goto-char (point-max))
+          (when (search-backward "\n" nil t)
+            (let ((end (1+ (point))))
+              (setq tasks (drover-claude-code-transcripts--tasks (point-min) end tasks)
+                    from (+ from (drover-transcript--bytes (point-min) end)))))))
+      (puthash file (cons from (cons inode tasks)) drover-claude-code-transcripts--task-files)
+      tasks)))
+
 (defun drover-claude-code-transcripts-background (id &optional since)
   "Return the background tasks of conversation ID not known to have ended, or nil.
 One line each, oldest first, as its transcript tells them (see
-`drover-claude-code-transcripts--tasks'): those started at SINCE or
+`drover-claude-code-transcripts--file-tasks'): those started at SINCE or
 after, a float time, when given.  The CLI ends its tasks as it exits:
 those of a process before the one running the conversation now never
 report back."
-  (when-let* ((data (drover-claude-code-transcripts--data id)))
+  (when-let* ((file (drover-claude-code-transcripts--file id)))
     (seq-keep (lambda (task)
                 (and (or (null since)
                          (>= (or (plist-get (cdr task) :launched) 0)
                              (- since drover-claude-code-transcripts--clock-slack)))
                      (plist-get (cdr task) :title)))
-              (plist-get data :tasks))))
+              (drover-claude-code-transcripts--file-tasks file))))
 
 (defun drover-claude-code-transcripts-retry (id)
   "Return the retry the turn of conversation ID waits for, or nil.
