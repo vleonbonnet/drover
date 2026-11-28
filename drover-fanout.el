@@ -71,7 +71,7 @@
 (require 'drover-goal)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 20))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
   (load "drover-core" nil t))
 
 (declare-function drover-usage-session-totals "drover-usage" (session))
@@ -82,7 +82,6 @@
 (declare-function drover-prompt-consume "drover-prompt" (content &optional buffer))
 (declare-function drover-prompt--new-targets "drover-prompt" ())
 (declare-function drover-summary-redact "drover-summary" (text))
-(defvar drover-prompt-new-targets)
 (defvar drover-attempts--task)
 
 ;;;; Options
@@ -408,7 +407,7 @@ the harness takes as it is."
   "Return the new session CHOICE starts, an entry of `drover-prompt-new-targets'."
   (or (seq-find (lambda (target) (and (eq (plist-get target :backend) (plist-get choice :backend))
                                       (eq (plist-get target :engine) (plist-get choice :engine))))
-                (and (boundp 'drover-prompt-new-targets) drover-prompt-new-targets))
+                drover-prompt-new-targets)
       (list :backend (plist-get choice :backend) :engine (plist-get choice :engine) :label (plist-get choice :label))))
 
 (defun drover-fanout-last-choices (mode)

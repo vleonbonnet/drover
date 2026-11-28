@@ -70,7 +70,7 @@
 (require 'drover-selection)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 41))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -5503,7 +5503,6 @@ For `drover-clone-function'."
 ;; may start sessions, as it may send prompts and resume conversations.
 
 (declare-function drover-new-session "drover-keys" (directory backend &optional elsewhere))
-(defvar drover-prompt-new-targets)
 (defvar drover-prompt-remote-functions)
 (defvar drover-new-session-elsewhere-function)
 
@@ -5595,7 +5594,7 @@ registered that start sessions, one per engine."
                                                          (eq (plist-get target :engine) engine)))
                                   targets)
                   (push (list :backend backend :engine engine :label label :feature feature) targets))))
-      (dolist (entry (and (boundp 'drover-prompt-new-targets) drover-prompt-new-targets))
+      (dolist (entry drover-prompt-new-targets)
         (let ((backend (plist-get entry :backend))
               (engine (plist-get entry :engine))
               (feature (plist-get entry :feature)))
@@ -6400,13 +6399,12 @@ Case is ignored."
 
 (defun drover-remote--agent-target (targets harness engine)
   "Return the target of TARGETS HARNESS and ENGINE, symbols or nil, choose.
-Without HARNESS, an OpenCode session first, else the first one."
-  (let ((fits (seq-filter (lambda (target)
-                            (and (or (null harness) (eq (plist-get target :backend) harness))
-                                 (or (null engine) (eq (plist-get target :engine) engine))))
-                          targets)))
-    (or (and (null harness) (seq-find (lambda (target) (eq (plist-get target :backend) 'opencode)) fits))
-        (car fits))))
+The first that fits: the owner lists its targets in its user's order of
+preference (see `drover-remote--startable')."
+  (seq-find (lambda (target)
+              (and (or (null harness) (eq (plist-get target :backend) harness))
+                   (or (null engine) (eq (plist-get target :engine) engine))))
+            targets))
 
 (defun drover-remote--agent-start (peer directory harness engine choose text callback)
   "Have PEER start a session in DIRECTORY, one of its, for an agent.

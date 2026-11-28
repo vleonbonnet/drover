@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 41
+(defconst drover-core-generation 42
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -7394,6 +7394,47 @@ going with its parent (see `drover-toggle-notify'): none does by
 default.  It is this host's desktop that tells (`drover-notify-mode'),
 and the phones it pushes to (`drover-remote-push')."
   (drover-notify-chosen-p (drover--notify-root session)))
+
+(defcustom drover-prompt-new-targets
+  '((:backend opencode :engine opencode :feature opencode :label "OpenCode session")
+    (:backend claude-code-ide :engine claude-code :feature claude-code-ide
+              :label "Claude Code IDE session")
+    (:backend agent-shell :engine opencode :feature agent-shell :label "agent-shell session (OpenCode)")
+    (:backend agent-shell :engine claude-code :feature agent-shell
+              :label "agent-shell session (Claude Code)")
+    (:backend agent-shell :engine codex :feature agent-shell :label "agent-shell session (Codex)"))
+  "New sessions the prompt offers to send to, after the running ones.
+Each entry is a plist: :backend, the backend starting the session with
+its :create operation; :engine, the engine it runs, one of the
+backend's :engines; :feature, the feature to require first; :label,
+the candidate's text.  An entry shows when FEATURE is installed, as
+`locate-library' finds it; picking it requires FEATURE, after which the
+backend must be registered and run ENGINE.  Their order is the user's
+preference, whatever starts a session: the first installed is the
+default of the prompt, of tasks, of agents starting sessions through
+Anvil and of peers starting sessions here (see
+`drover-installed-new-targets' and `drover-preferred-backends')."
+  :type '(repeat (plist :options ((:backend symbol) (:engine symbol)
+                                  (:feature symbol) (:label string))))
+  :group 'drover)
+
+(defun drover-installed-new-targets ()
+  "Return the entries of `drover-prompt-new-targets' whose feature is installed.
+In its order, the user's preference: the first is the default new
+session, whatever starts it."
+  (seq-filter (lambda (entry)
+                (let ((feature (plist-get entry :feature)))
+                  (or (null feature) (featurep feature) (locate-library (symbol-name feature)))))
+              drover-prompt-new-targets))
+
+(defun drover-preferred-backends (backends)
+  "Return BACKENDS, those of `drover-prompt-new-targets' first, in its order.
+The others follow as they come: the default harness of what starts a
+session without naming one is the first."
+  (let* ((order (delete-dups (mapcar (lambda (entry) (plist-get entry :backend))
+                                     (drover-installed-new-targets))))
+         (preferred (seq-filter (lambda (backend) (memq backend backends)) order)))
+    (append preferred (seq-remove (lambda (backend) (memq backend preferred)) backends))))
 
 (defcustom drover-show-program-sessions nil
   "Whether drover lists the conversations a program ran, not a user.

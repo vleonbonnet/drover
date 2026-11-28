@@ -61,7 +61,7 @@
 (require 'drover-links)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
   (load "drover-core" nil t))
 
 (declare-function anvil-server-register-tool "ext:anvil-server" (handler &rest properties))
@@ -994,14 +994,13 @@ NAME is PROVIDER/ID, an identifier or a display name."
    (t (drover-anvil--refuse "No effort %s" (drover-bound-line effort 40)))))
 
 (defun drover-anvil--startable-backends ()
-  "Return the backends starting sessions here, OpenCode's first."
-  (let ((backends (seq-filter (lambda (backend)
-                                (and (functionp (drover-backend-property backend :create))
-                                     (drover-backend-engines backend)))
-                              (drover-backends))))
-    (if (memq 'opencode backends)
-        (cons 'opencode (delq 'opencode backends))
-      backends)))
+  "Return the backends starting sessions here, the user's preferred first.
+See `drover-preferred-backends'."
+  (drover-preferred-backends
+   (seq-filter (lambda (backend)
+                 (and (functionp (drover-backend-property backend :create))
+                      (drover-backend-engines backend)))
+               (drover-backends))))
 
 (defun drover-anvil--tool-create (&optional harness directory prompt model effort agent title engine host)
   "Start a session, without showing it, and send it PROMPT; return its key.
@@ -1010,7 +1009,8 @@ what starts where, as the parameters below tell.
 
 MCP Parameters:
   harness - The harness starting it, such as opencode, claude-code-ide
-      or agent-shell; opencode by default
+      or agent-shell; the user's preferred by default, the first of
+      `drover-prompt-new-targets' installed
   directory - Its directory, the caller's by default; on another host,
       one of that host's, where the caller's directory maps there by
       default
@@ -2650,7 +2650,7 @@ MCP Parameters:
      :description "Read one session by key: its link, status, model, what it waits for, the work its ended turn left running in the background, and the recap of its last turn (the user's last prompt, the agent's reply, the files it changed) and the pending requests' identifiers, choices and fields.")
     (drover-anvil--tool-create
      :id "drover-session-create"
-     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (opencode by default), model, effort and agent, and send it a first prompt.  Returns its key and its link; follow its turn with drover-session-wait.")
+     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Returns its key and its link; follow its turn with drover-session-wait.")
     (drover-anvil--tool-fork
      :id "drover-session-fork"
      :description "Fork a session whole into a new session, unseen: the caller's own by default.  The fork holds the conversation so far.  Link it to an Org heading as its task (task), choose the agent it runs (agent, such as build or plan), and send it a prompt (prompt).  Returns its key and its link.  A harness that cannot fork is refused, and named; so is an agent it does not offer.")

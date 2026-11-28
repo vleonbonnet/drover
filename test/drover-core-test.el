@@ -903,6 +903,32 @@ holds the identifiers its :session was asked for."
     (should-not (drover-recorded-title 'other "c1"))
     (should-not (drover-recorded-title 'fake "bad"))))
 
+(ert-deftest drover-test-preferred-backends ()
+  "What starts a session without naming a harness takes the user's preferred one.
+The order of `drover-prompt-new-targets', its entries installed: Anvil
+and peers asking alike, OpenCode first only as the default order puts
+it first."
+  (drover-test-with-backend nil
+    (let ((drover-prompt-new-targets
+           '((:backend agent-shell :engine codex :feature nil :label "Codex shell")
+             (:backend gone :engine opencode :feature drover-test-not-installed :label "Not installed")
+             (:backend opencode :engine opencode :feature nil :label "OpenCode"))))
+      (should (equal (mapcar (lambda (entry) (plist-get entry :label)) (drover-installed-new-targets))
+                     '("Codex shell" "OpenCode")))
+      (should (equal (drover-preferred-backends '(opencode claude-code-ide agent-shell))
+                     '(agent-shell opencode claude-code-ide)))
+      ;; Anvil's harnesses, those starting sessions here.
+      (dolist (backend '(opencode claude-code-ide agent-shell))
+        (drover-test-register-simple backend #'ignore :create #'ignore :engines '(fake)))
+      (require 'drover-anvil)
+      (should (equal (drover-anvil--startable-backends) '(agent-shell opencode claude-code-ide fake)))
+      ;; A peer lists its targets in its user's order: the first that fits.
+      (require 'drover-remote)
+      (let ((targets '((:backend agent-shell :engine codex) (:backend opencode :engine opencode))))
+        (should (equal (drover-remote--agent-target targets nil nil) '(:backend agent-shell :engine codex)))
+        (should (equal (drover-remote--agent-target targets 'opencode nil) '(:backend opencode :engine opencode)))
+        (should-not (drover-remote--agent-target targets nil 'claude-code))))))
+
 (ert-deftest drover-test-model-short-name ()
   "Every record's model is named alike as drover takes it in, whatever its backend."
   (let ((record (drover-test-session "s" :model "Claude Opus 5.5")))

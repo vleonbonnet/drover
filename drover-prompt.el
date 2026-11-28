@@ -87,7 +87,7 @@
 (require 'drover-codex)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
   (load "drover-core" nil t))
 
 (declare-function org-id-get-create "org-id" (&optional force))
@@ -134,36 +134,27 @@ them, and their process, to fontify the block."
   :type '(alist :key-type (symbol :tag "Major mode") :value-type (string :tag "Language"))
   :group 'drover)
 
-(defcustom drover-prompt-new-targets
-  '((:backend opencode :engine opencode :feature opencode :label "OpenCode session")
-    (:backend claude-code-ide :engine claude-code :feature claude-code-ide
-              :label "Claude Code IDE session")
-    (:backend agent-shell :engine opencode :feature agent-shell :label "agent-shell session (OpenCode)")
-    (:backend agent-shell :engine claude-code :feature agent-shell
-              :label "agent-shell session (Claude Code)")
-    (:backend agent-shell :engine codex :feature agent-shell :label "agent-shell session (Codex)"))
-  "New sessions the prompt offers to send to, after the running ones.
-Each entry is a plist: :backend, the backend starting the session with
-its :create operation; :engine, the engine it runs, one of the
-backend's :engines; :feature, the feature to require first; :label,
-the candidate's text.  An entry shows when FEATURE is installed, as
-`locate-library' finds it; picking it requires FEATURE, after which the
-backend must be registered and run ENGINE."
-  :type '(repeat (plist :options ((:backend symbol) (:engine symbol)
-                                  (:feature symbol) (:label string))))
+(defcustom drover-prompt-default-engine nil
+  "Engine whose defaults the prompt shows before any engine took a prompt.
+Nil for that of the first new session installed of
+`drover-prompt-new-targets', the user's preference."
+  :type '(choice (const :tag "The first new session's" nil) symbol)
   :group 'drover)
 
-(defcustom drover-prompt-default-engine 'opencode
-  "Engine whose defaults the prompt shows before any engine took a prompt."
-  :type 'symbol
-  :group 'drover)
-
-(defcustom drover-prompt-require-features '(opencode)
+(defcustom drover-prompt-require-features nil
   "Features required, if installed, when a prompt starts.
 Loading them registers their backends and engines, so the prompt knows
-their defaults; opencode.el's loads drover's OpenCode backend."
+their defaults: opencode.el's loads drover's OpenCode backend.  The
+feature of the first new session installed of `drover-prompt-new-targets'
+is required too, the user's preference."
   :type '(repeat symbol)
   :group 'drover)
+
+(defun drover-prompt--default-engine ()
+  "Return the engine whose defaults the prompt shows before any took a prompt.
+See `drover-prompt-default-engine'."
+  (or drover-prompt-default-engine
+      (plist-get (car (drover-installed-new-targets)) :engine)))
 
 (defcustom drover-prompt-task-format "Work on %s. Investigate fully and provide a plan."
   "Prompt `drover-prompt-org-task' writes for an Org task.
@@ -462,7 +453,8 @@ refreshed after the command.  The features of
 `drover-prompt-require-features' are loaded first, so that their
 engines are registered."
   (drover-prompt--schedule-refresh)
-  (dolist (feature drover-prompt-require-features)
+  (dolist (feature (delq nil (cons (plist-get (car (drover-installed-new-targets)) :feature)
+                                   drover-prompt-require-features)))
     (drover-with-reporting "prompt"
       (require feature nil t)))
   (dolist (engine (drover-engines))
@@ -682,7 +674,7 @@ It is the engine that took a prompt last, else
 there: then the first engine that can.  BUFFER defaults to the current
 one."
   (with-current-buffer (or buffer (current-buffer))
-    (let* ((last (or drover-prompt--last-engine drover-prompt-default-engine))
+    (let* ((last (or drover-prompt--last-engine (drover-prompt--default-engine)))
            (engines (and drover-prompt-picked-model
                          (drover-model-engines drover-prompt-picked-model)))
            ;; On another host, among the engines it starts.
@@ -739,7 +731,7 @@ The pickers' \"Default\" entry names them."
                             (drover-prompt--host-engines drover-prompt-host drover-prompt-host-directory))
                  :default))
      (t
-      (let ((engine (or drover-prompt--last-engine drover-prompt-default-engine)))
+      (let ((engine (or drover-prompt--last-engine (drover-prompt--default-engine))))
         (drover-engine-resolve engine (alist-get engine drover-prompt--defaults) nil nil nil))))))
 
 (defun drover-prompt-effective-options (&optional buffer)
@@ -2338,11 +2330,9 @@ than the rest of the picker."
 
 
 (defun drover-prompt--new-targets ()
-  "Return the entries of `drover-prompt-new-targets' whose feature is installed."
-  (seq-filter (lambda (entry)
-                (let ((feature (plist-get entry :feature)))
-                  (or (null feature) (featurep feature) (locate-library (symbol-name feature)))))
-              drover-prompt-new-targets))
+  "Return the entries of `drover-prompt-new-targets' whose feature is installed.
+See `drover-installed-new-targets'."
+  (drover-installed-new-targets))
 
 (defun drover-prompt--entry-options (target current buffer)
   "Return what TARGET runs after the choices of prompt BUFFER apply.

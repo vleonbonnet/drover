@@ -67,7 +67,7 @@
 (require 'drover-repo)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 20))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
   (load "drover-core" nil t))
 
 (declare-function drover-prompt-to-markdown "drover-prompt" (text))
@@ -80,7 +80,6 @@
 (declare-function sqlite-open "sqlite.c" (&optional file readonly disable-trusted-schema))
 (declare-function sqlite-close "sqlite.c" (db))
 (declare-function sqlite-available-p "sqlite.c" ())
-(defvar drover-prompt-new-targets)
 (defvar drover-prompt-remote-functions)
 (declare-function drover-opencode-read-first-prompts "drover-opencode" (days))
 
@@ -974,11 +973,7 @@ worktree exists."
 (defun drover-task--harness ()
   "Return the new session tasks start, an entry of `drover-prompt-new-targets'."
   (or drover-task-harness
-      (progn (require 'drover-prompt) nil)
-      (seq-find (lambda (entry)
-                  (let ((feature (plist-get entry :feature)))
-                    (or (null feature) (featurep feature) (locate-library (symbol-name feature)))))
-                drover-prompt-new-targets)
+      (car (drover-installed-new-targets))
       (user-error "No new session to start: see `drover-prompt-new-targets'")))
 
 (defun drover-task-prompt (plan)
