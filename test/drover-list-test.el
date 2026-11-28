@@ -7562,12 +7562,13 @@ The old menu took 24 lines at any width, its View menu apart; before
 the settings of a field shared a row, 14 at 240 columns, 18 at 160, 28
 at 100 and 44 at 60.  The column of the changes, the digits opening
 sessions by number and the key handing an item off took one more each
-at 60."
+at 60, the choice of whether background work keeps a session busy one
+more at 100."
   (drover-list-test-elsewhere
     ;; The table of fields shows in two halves side by side, or one under
     ;; the other, as room asks; the view settings show, the list being in
     ;; sight, the prompt keys editing a prompt buffer do not.
-    (pcase-dolist (`(,width . ,bound) '((240 . 10) (160 . 16) (100 . 26) (60 . 42)))
+    (pcase-dolist (`(,width . ,bound) '((240 . 10) (160 . 16) (100 . 27) (60 . 42)))
       (cl-letf (((symbol-function 'drover--menu-width) (lambda () width)))
         (execute-kbd-macro (kbd "C-'"))
         (let ((lines (split-string (string-trim-right (drover-list-test-menu-text)) "\n")))

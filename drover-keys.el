@@ -2385,7 +2385,7 @@ follows it, highlighted when on (see `drover-toggle-notify')."
 Whether work the turn of the session at point left running keeps it
 working follows it, highlighted when on (see
 `drover-toggle-background-work')."
-  (concat "Jobs keep busy "
+  (concat "Jobs busy "
           (if-let* ((session (drover-dispatch-session)))
               (if (drover-background-work-chosen-p session)
                   (propertize "on" 'face 'transient-value)
