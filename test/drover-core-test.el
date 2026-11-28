@@ -2185,6 +2185,48 @@ running, or none left running, shows as it is."
         (drover-toggle-background-work (drover-index-session '(fake . "a")))
         (should-not (drover-background-work-chosen-p (drover-index-session '(fake . "a"))))))))
 
+(ert-deftest drover-test-choice-asked-of-another-host ()
+  "A choice asked of another host shows at once, until its record tells it.
+Notifications' and background work's alike, as the menu shows them right
+after the key.  A refusal, or its owner never telling, leaves the
+record's choice."
+  (drover-test-with-state
+    (drover-test-with-backend nil
+      (let ((asked nil)
+            (drover--asked-choices (make-hash-table :test #'equal)))
+        (drover-test-register-simple
+         'peer #'ignore
+         :set-notify (lambda (_session on then else) (push (list 'notify on then else) asked))
+         :set-background-work (lambda (_session on then else) (push (list 'background-work on then else) asked)))
+        (dolist (choice '(notify background-work))
+          (ert-info ((symbol-name choice) :prefix "Choice: ")
+            (cl-flet ((record (on) (drover-session-create :backend 'peer :id "s" :title "Remote" :host "reaver"
+                                                          (intern (format ":%s" choice)) on))
+                      (chosen (session) (if (eq choice 'notify)
+                                            (drover-notify-chosen-p session)
+                                          (drover-background-work-chosen-p session)))
+                      (toggle (session) (if (eq choice 'notify)
+                                            (drover-toggle-notify session)
+                                          (drover-toggle-background-work session))))
+              (setq asked nil)
+              ;; Asked: on at once, the record not told yet.
+              (toggle (record nil))
+              (should (equal (mapcar #'cadr asked) '(t)))
+              (should (chosen (record nil)))
+              ;; Told: the record's again, whatever it says next.
+              (should (chosen (record t)))
+              (should-not (chosen (record nil)))
+              ;; Refused: the record's at once.
+              (toggle (record nil))
+              (funcall (nth 3 (car asked)) "refused")
+              (should-not (chosen (record nil)))
+              ;; Never told: the record's after the wait.
+              (toggle (record nil))
+              (should (chosen (record nil)))
+              (setcdr (gethash (cons choice '(peer . "s")) drover--asked-choices)
+                      (- (float-time) drover--asked-choice-wait 1))
+              (should-not (chosen (record nil))))))))))
+
 (ert-deftest drover-test-turn-predicates ()
   "Each question asked of a session's turn has one answer, whatever its front end."
   (drover-test-with-backend nil

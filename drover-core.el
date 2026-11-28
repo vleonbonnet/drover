@@ -7080,12 +7080,65 @@ SESSION itself when the index does not hold it."
           (or (drover-index-session key) session))
       session)))
 
+;; A choice another host keeps is asked of it, which tells it back in
+;; the session's record a moment later.  Until then, the choice asked
+;; stands, so that a menu showing it shows it at once.
+
+(defconst drover--asked-choice-wait 60
+  "Seconds a choice asked of another host stands without its owner telling it.
+Once the owner's record of the session tells it, or after this long,
+the record tells the choice again, whatever another device chose.")
+
+(defvar drover--asked-choices (make-hash-table :test #'equal)
+  "Choices asked of the hosts owning sessions, not told back yet.
+Keyed by (CHOICE . KEY), CHOICE a symbol such as `notify' and KEY a
+session's key; each value is (ON . TIME), ON the choice, a boolean, and
+TIME when it was asked.")
+
+(defun drover--told-choice (choice session told)
+  "Return CHOICE for SESSION, of another host: as asked, else TOLD.
+TOLD is the choice its record tells, a boolean.  A choice asked stands
+until the record tells it, or for `drover--asked-choice-wait' seconds."
+  (let* ((key (cons choice (drover-session-key session)))
+         (asked (gethash key drover--asked-choices)))
+    (cond ((null asked) told)
+          ((or (eq (car asked) told)
+               (> (- (float-time) (cdr asked)) drover--asked-choice-wait))
+           (remhash key drover--asked-choices)
+           told)
+          (t (car asked)))))
+
+(defun drover--ask-choice (choice session on operation then else)
+  "Ask the host owning SESSION to make CHOICE ON, through OPERATION.
+OPERATION is the backend's keyword, given ON, THEN and ELSE as
+`drover-set-notify' calls it.  The choice stands at once (see
+`drover--told-choice'), until refused or failed: then ELSE is called
+with a line, or, without ELSE, the user-error signalled first, a
+warning tells it."
+  (let ((key (cons choice (drover-session-key session)))
+        (on (and on t)))
+    (puthash key (cons on (float-time)) drover--asked-choices)
+    (condition-case err
+        ;; It tells why its owner takes no such action now.
+        (drover-backend-call session operation on (or then #'ignore)
+                             (lambda (message)
+                               (remhash key drover--asked-choices)
+                               (if else
+                                   (funcall else message)
+                                 (drover-warn "Could not choose for %s: %s"
+                                              (drover-session-display-title session) message))))
+      (user-error
+       (remhash key drover--asked-choices)
+       (if else
+           (funcall else (drover-error-message err))
+         (signal (car err) (cdr err)))))))
+
 (defun drover-notify-chosen-p (session)
   "Return non-nil when the user chose to be notified of SESSION's conversation.
 As kept for this host's sessions (see `drover-set-notify'); a session of
 another host tells its owner's choice (see `drover-session-notify')."
   (if (drover-session-host session)
-      (and (drover-session-notify session) t)
+      (drover--told-choice 'notify session (and (drover-session-notify session) t))
     (and (gethash (drover--conversation-key session) (drover--choices-table (drover--notify-choice))) t)))
 
 (defun drover-notify-p (session)
@@ -7314,16 +7367,11 @@ refused or failed.  Of a session of this host, THEN is called at once."
                                         (drover-index-tree-sessions (drover-session-key root))))))
       (when then (funcall then)))
      (t
-      (condition-case err
-          ;; It tells why its owner takes no such action now.
-          (drover-backend-call root :set-notify (and on t) (or then #'ignore)
-                               (or else (lambda (message)
-                                          (drover-warn "Could not turn notifications %s for %s: %s"
-                                                       (if on "on" "off") (drover-session-display-title root)
-                                                       message))))
-        (user-error (if else
-                        (funcall else (drover-error-message err))
-                      (signal (car err) (cdr err)))))))))
+      (drover--ask-choice 'notify root on :set-notify then
+                          (or else (lambda (message)
+                                     (drover-warn "Could not turn notifications %s for %s: %s"
+                                                  (if on "on" "off") (drover-session-display-title root)
+                                                  message))))))))
 
 (defun drover-toggle-notify (session)
   "Toggle whether SESSION notifies you as it comes to need you.
@@ -7383,7 +7431,7 @@ As the user chose for its conversation (see
 `drover-toggle-background-work'), off by default; a session of another
 host tells its owner's choice (see `drover-session-background-work')."
   (if (drover-session-host session)
-      (and (drover-session-background-work session) t)
+      (drover--told-choice 'background-work session (and (drover-session-background-work session) t))
     (and (gethash (drover--conversation-key session)
                   (drover--choices-table (drover--background-work-choice)))
          t)))
@@ -7433,14 +7481,7 @@ THEN is called at once."
       (drover-take-in-again (drover--notify-conversation-keys session)))
     (when then (funcall then)))
    (t
-    (condition-case err
-        (drover-backend-call session :set-background-work (and on t) (or then #'ignore)
-                             (or else (lambda (message)
-                                        (drover-warn "Could not choose for %s: %s"
-                                                     (drover-session-display-title session) message))))
-      (user-error (if else
-                      (funcall else (drover-error-message err))
-                    (signal (car err) (cdr err))))))))
+    (drover--ask-choice 'background-work session on :set-background-work then else))))
 
 (defun drover-toggle-background-work (session)
   "Toggle whether work SESSION's ended turn left running keeps it working.

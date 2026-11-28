@@ -2385,7 +2385,7 @@ follows it, highlighted when on (see `drover-toggle-notify')."
 Whether work the turn of the session at point left running keeps it
 working follows it, highlighted when on (see
 `drover-toggle-background-work')."
-  (concat "Jobs keep working "
+  (concat "Jobs keep busy "
           (if-let* ((session (drover-dispatch-session)))
               (if (drover-background-work-chosen-p session)
                   (propertize "on" 'face 'transient-value)
@@ -2643,6 +2643,17 @@ session chosen for it, else to one asked for, unshown."
             :inapt-if-not drover--dispatch-pending-p)
            ("'" "Show prompt" drover-prompt-toggle)
            ("#" "Scheduled" drover-schedule-list)]
+          ;; The settings of the session at point: the menu stays, showing them.
+          ["Session settings"
+           :advice* drover--dispatch-in-list
+           ("w" drover--dispatch-auto-bury-description drover-toggle-auto-bury :transient t
+            :if (lambda () drover-bury-handed-off)
+            :inapt-if-not drover-dispatch-session)
+           ("!" drover--dispatch-notify-description drover-toggle-notify :transient t
+            :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-notify-settable-p)))
+           ("J" drover--dispatch-background-work-description drover-toggle-background-work
+            :transient t
+            :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-background-work-settable-p)))]
           ["Task"
            ("n" "Start or continue" drover-task-start :inapt-if-not drover-dispatch-task-p)
            ("F" "Finish" drover-task-finish :inapt-if-not drover-dispatch-task-p)
@@ -2714,11 +2725,7 @@ session chosen for it, else to one asked for, unshown."
            ("K" "Interrupt" drover-interrupt
             :inapt-if-not (lambda () (drover-dispatch-selection :interrupt #'drover--running-p)))
            ("s" "Mark seen" drover-mark-seen
-            :inapt-if-not (lambda () (drover-dispatch-selection :mark-seen #'drover--ended-unseen-p)))
-           ;; A setting of the session at point: the menu stays, showing it.
-           ("w" drover--dispatch-auto-bury-description drover-toggle-auto-bury :transient t
-            :if (lambda () drover-bury-handed-off)
-            :inapt-if-not drover-dispatch-session)]
+            :inapt-if-not (lambda () (drover-dispatch-selection :mark-seen #'drover--ended-unseen-p)))]
           [:advice* drover--dispatch-in-list
                     ("+" "New session" drover-new-session
                      :inapt-if-not (lambda () (and (or (drover-dispatch-list-p) (drover-dispatch-session))
@@ -2735,17 +2742,7 @@ session chosen for it, else to one asked for, unshown."
                      :inapt-if-not (lambda () (drover-dispatch-selection nil #'drover-wrap-up-p)))
                     ("G" "Goal" drover-goal :advice* drover--dispatch-goal :inapt-if-not drover-dispatch-goal-p)
                     ("h" "Hand off" drover-handoff :advice* drover--dispatch-handoff
-                     :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-handoff-p)))
-                    ;; A setting of the session at point: the menu stays, showing it.
-                    ("!" drover--dispatch-notify-description drover-toggle-notify :transient t
-                     :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-notify-settable-p)))
-                    ;; Shown while it matters: work left running, or the choice made.
-                    ("J" drover--dispatch-background-work-description drover-toggle-background-work
-                     :transient t
-                     :if (lambda () (drover-dispatch-session
-                                     nil (lambda (session) (or (drover-session-background session)
-                                                               (drover-background-work-chosen-p session)))))
-                     :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-background-work-settable-p)))]
+                     :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-handoff-p)))]
           drover--view-columns
           ;; Only while the menu acts on one of drover's lists, here or in
           ;; another window.  Moving stays in the menu, which follows the new

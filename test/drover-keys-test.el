@@ -751,11 +751,12 @@ which lists show too."
 (defconst drover-keys-test-dispatch-layout
   '(("Sessions" ("j" "B" "b" "l" "L" "p" "S" "$"))
     ("Prompt" ("\"" "N" "E" "'" "#"))
+    ("Session settings" ("!" "J"))
     ("Task" ("n" "F" "I" "&" "W"))
     ("Prompt runs" ("a" "m" "P" "e" "d"))
     ("Input" ("RET"))
     ("Conversation" ("C" "f" "H" "." "*"))
-    ("Session" ("o" "u" "c" "v" "R" "A" "<tab>" "K" "s") ("+" "g" "r" "x" "z" "Z" "G" "h" "!")))
+    ("Session" ("o" "u" "c" "v" "R" "A" "<tab>" "K" "s") ("+" "g" "r" "x" "z" "Z" "G" "h")))
   "The groups of `drover-dispatch' outside lists, and the keys of their columns.
 Neither the view settings, which apply while a list is in sight, nor the
 prompt keys editing or reading a prompt buffer show there.")
@@ -1116,8 +1117,8 @@ a list in a window.")
                                (drover-test-session "sub" :parent "s"))
     (drover-keys-test-in 'view "s"
       (should (equal (drover-keys-test-apt 'drover-dispatch)
-                     (append '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "W" "C" "f" "*"
-                               "o" "u" "c" "v" "A" "K" "+" "g" "r" "x" "z" "G" "!")
+                     (append '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "W" "C" "f" "*"
+                               "o" "u" "c" "v" "A" "K" "+" "g" "r" "x" "z" "G")
                              drover-keys-test-view-keys
                              '("C-n" "C-p" "M-n" "M-p" "M-<" "M->" "1" "RET")))))
     ;; Off a session, only what needs none.
@@ -1251,9 +1252,9 @@ Drover's view settings apply only while one of drover's views shows."
   (drover-keys-test-with (list (drover-test-session "s" :status 'working))
     (drover-keys-test-in 'prompt "s"
       (should (equal (drover-keys-test-apt 'drover-dispatch)
-                     '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "W" "a" "m" "P" "e" "d"
+                     '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "W" "a" "m" "P" "e" "d"
                        "RET" "S-<return>" "i" "k" "/" "@" "y" "t" "T" "C" "f" "." "*" "O"
-                       "o" "K" "+" "g" "r" "x" "z" "G" "!"))))))
+                       "o" "K" "+" "g" "r" "x" "z" "G"))))))
 
 (ert-deftest drover-keys-test-dispatch-prompt-from-list ()
   "In a list, the session's settings apply to its buffer, its prompt does not.
@@ -1358,25 +1359,26 @@ go after p, more prompt commands after O."
   (unwind-protect
       (progn
         (transient-append-suffix 'drover-dispatch "'" '("%" "Percent" ignore))
-        (transient-append-suffix 'drover-dispatch "b" '("&" "Pick" ignore))
-        (transient-append-suffix 'drover-dispatch "p" '("!" "Lists" ignore))
-        (transient-append-suffix 'drover-dispatch "O" '("J" "Other" ignore))
+        (transient-append-suffix 'drover-dispatch "b" '("|" "Pick" ignore))
+        (transient-append-suffix 'drover-dispatch "p" '("^" "Lists" ignore))
+        (transient-append-suffix 'drover-dispatch "O" '("~" "Other" ignore))
         ;; In a prompt buffer, where every prompt key shows.
         (drover-keys-test-with nil
           (drover-keys-test-in 'prompt nil
             (let ((keys (mapcan #'cdr (drover-keys-test-keys 'drover-dispatch t))))
               (cl-flet ((follows (before after)
                           (equal (cadr (member before keys)) after)))
-                (should (follows "b" "&"))
-                (should (follows "&" "l"))
+                (should (follows "b" "|"))
+                (should (follows "|" "l"))
                 (should (follows "\"" "N"))
                 (should (follows "N" "E"))
                 (should (follows "E" "'"))
                 (should (follows "'" "%"))
                 (should (follows "%" "#"))
-                (should (follows "p" "!"))
-                (should (follows "O" "J")))))))
-    (dolist (key '("%" "&" "!" "J"))
+                (should (follows "p" "^"))
+                (should (follows "O" "~")))))))
+    ;; Keys drover's menu has none of: removing one removes the first.
+    (dolist (key '("%" "|" "^" "~"))
       (transient-remove-suffix 'drover-dispatch key))))
 
 (ert-deftest drover-keys-test-dispatch-scope-computed-once ()

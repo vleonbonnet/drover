@@ -317,6 +317,7 @@ are given again."
          (drover--archive-warned nil)
          (drover--notify-on nil)
          (drover--background-work-on nil)
+         (drover--asked-choices (make-hash-table :test #'equal))
          (drover--auto-bury-off nil)
          (drover--choices-warned nil))
      (unwind-protect
