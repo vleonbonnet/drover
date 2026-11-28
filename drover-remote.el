@@ -70,7 +70,7 @@
 (require 'drover-selection)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 41))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -4187,7 +4187,8 @@ fetched the archived sessions (see `drover-remote--served-archived')."
 Each backend of this host keeping them answers when it can, possibly
 more than once, and each answer goes as it comes, in messages of
 `drover-remote-batch' records, under GENERATION, the peer's; archived,
-drover's own archive answers first, as source \"drover\"."
+drover's own archive answers first, as source \"drover\"; older, the
+sessions aged past `drover-history-days' here, as source \"aged\"."
   (let ((operation (if (equal kind "history") :history :archived)))
     (cl-flet ((send (source sessions)
                 (let* ((drover--archive-checking (or drover--archive-checking t))
@@ -4212,6 +4213,9 @@ drover's own archive answers first, as source \"drover\"."
         ;; Without what this host's lists fetched, which their backends answer.
         (let ((drover--archived nil))
           (send "drover" (drover-archived-sessions))))
+      ;; What this host set aside, its backends listing them live.
+      (when (equal kind "history")
+        (send "aged" (drover--aged-sessions)))
       (dolist (backend (drover-backends))
         (let ((function (drover-backend-property backend operation)))
           (when (and (functionp function) (not (drover-backend-property backend :remote)))

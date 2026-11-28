@@ -903,6 +903,80 @@ holds the identifiers its :session was asked for."
     (should-not (drover-recorded-title 'other "c1"))
     (should-not (drover-recorded-title 'fake "bad"))))
 
+(ert-deftest drover-test-history-days ()
+  "A closed session idle past `drover-history-days' is an older one, whatever its harness.
+Its subagents go with it; a session working, waiting, with work left
+running, shown in a buffer or of another host stays live.  Lists show
+it with the older sessions, found as they are; active again, it is live
+again."
+  (let* ((now (float-time))
+         (old (- now (* 3 86400)))
+         (buffer (generate-new-buffer " shown")))
+    (unwind-protect
+        (drover-test-with-backend (list (drover-test-session "old" :status 'idle :updated old)
+                                        (drover-test-session "sub" :status 'idle :updated now :parent "old")
+                                        (drover-test-session "done" :status 'done :updated old)
+                                        (drover-test-session "new" :status 'idle :updated now)
+                                        (drover-test-session "working" :status 'working :updated old)
+                                        (drover-test-session "waiting" :status 'waiting :updated old)
+                                        (drover-test-session "jobs" :status 'done :updated old
+                                                             :background '("Probe"))
+                                        (drover-test-session "shown" :status 'idle :updated old)
+                                        (drover-test-session "remote" :status 'idle :updated old :host "reaver"))
+          (setf (plist-get (alist-get 'fake drover--backends) :buffer)
+                (lambda (session) (and (equal (drover-session-id session) "shown") buffer)))
+          (cl-flet ((live () (sort (mapcar #'drover-session-id (drover-sessions)) #'string<))
+                    (older () (sort (mapcar #'drover-session-id (drover--history-sessions)) #'string<)))
+            ;; Unset, every session is live.
+            (should (equal (live) '("done" "jobs" "new" "old" "remote" "shown" "sub" "waiting" "working")))
+            (should-not (drover-history-available-p))
+            (let ((drover-history-days 2))
+              (should (drover-history-available-p))
+              (should (equal (live) '("jobs" "new" "remote" "shown" "waiting" "working")))
+              (should (equal (older) '("done" "old" "sub")))
+              ;; Lists show them with the older sessions, found as they are.
+              (should-not (drover-find 'fake "old"))
+              (let ((drover-show-history t))
+                (should (equal (drover-session-id (drover-find 'fake "old")) "old"))
+                (should (member "sub" (mapcar #'drover-session-id (drover-known-sessions)))))
+              ;; One at a time, as a backend reports it: active again, live.
+              (let ((properties (alist-get 'fake drover--backends)))
+                (should-not (drover--age-one 'fake "done" (drover-test-session "done" :status 'done :updated old)))
+                (should (drover--age-one 'fake "done" (drover-test-session "done" :status 'working :updated now)))
+                (should-not (member "done" (older)))
+                ;; A subagent of a session aged goes with it.
+                (should-not (drover--age-one 'fake "sub2" (drover-test-session "sub2" :status 'idle :updated now
+                                                                               :parent "old")))
+                (ignore properties)))
+            ;; Unset again: every session live, none aside.
+            (should (equal (length (live)) 9))
+            (should-not (older))))
+      (kill-buffer buffer))))
+
+(ert-deftest drover-test-history-days-ages-meanwhile ()
+  "A session aging past `drover-history-days' as Emacs runs moves to the older ones.
+Every `drover-age-check-interval' seconds, the live sessions aged are
+reported changed, which sets them aside."
+  (let ((now (float-time)))
+    (drover-test-with-backend (list (drover-test-session "s" :status 'idle :updated (- now 3600))
+                                    (drover-test-session "sub" :status 'idle :updated (- now 3600) :parent "s"))
+      (setf (plist-get (alist-get 'fake drover--backends) :session)
+            (lambda (id) (seq-find (lambda (session) (equal (drover-session-id session) id)) drover-test-sessions)))
+      (let ((drover-history-days 1))
+        (drover-index)
+        (should (drover-index-session '(fake . "s")))
+        ;; A day later, as the records the index and the backend hold tell.
+        (dolist (session (append drover-test-sessions
+                                 (list (gethash '(fake . "s") (drover--index-records drover--index))
+                                       (gethash '(fake . "sub") (drover--index-records drover--index)))))
+          (setf (drover-session-updated session) (- now 90000)))
+        (drover--age-check)
+        (drover-changed-now)
+        (should-not (drover-index-session '(fake . "s")))
+        (should-not (drover-index-session '(fake . "sub")))
+        (should (equal (sort (mapcar #'drover-session-id (drover--history-sessions)) #'string<)
+                       '("s" "sub")))))))
+
 (ert-deftest drover-test-recorded-deleted ()
   "A conversation deleted, whatever its front end, has what its engine leaves deleted.
 Once its deletion is confirmed, by the backends recording its engine;
@@ -2200,8 +2274,8 @@ record's choice."
          :set-background-work (lambda (_session on then else) (push (list 'background-work on then else) asked)))
         (dolist (choice '(notify background-work))
           (ert-info ((symbol-name choice) :prefix "Choice: ")
-            (cl-flet ((record (on) (drover-session-create :backend 'peer :id "s" :title "Remote" :host "reaver"
-                                                          (intern (format ":%s" choice)) on))
+            (cl-flet ((record (on) (apply #'drover-session-create :backend 'peer :id "s" :title "Remote"
+                                          :host "reaver" (list (intern (format ":%s" choice)) on)))
                       (chosen (session) (if (eq choice 'notify)
                                             (drover-notify-chosen-p session)
                                           (drover-background-work-chosen-p session)))

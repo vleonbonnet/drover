@@ -75,7 +75,7 @@
 (require 'drover-command)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 39))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 41))
   (load "drover-core" nil t))
 
 (defcustom drover-codex-program "codex"
@@ -88,12 +88,9 @@
 (define-obsolete-variable-alias 'drover-codex-include-non-interactive
   'drover-show-program-sessions "0.2.0")
 
-(defcustom drover-codex-history-days nil
-  "Days after which a closed Codex conversation counts as older.
-As `drover-claude-code-history-days' for Claude Code; nil lists them
-all."
-  :type '(choice (const :tag "List them all" nil) natnum)
-  :group 'drover)
+;; How long a session stays live is drover's to say, for every harness.
+(drover--adopt-option 'drover-codex-history-days 'drover-history-days)
+(define-obsolete-variable-alias 'drover-codex-history-days 'drover-history-days "0.2.0")
 
 ;;;; State
 
@@ -457,13 +454,6 @@ appended to: Codex appends a line per name given."
            (not (member (plist-get data :source) '("exec" "mcp"))))
        t))
 
-(defun drover-codex-rollouts--recent-p (data &optional now)
-  "Return non-nil when the conversation of DATA is listed live at NOW.
-See `drover-codex-history-days'."
-  (or (null drover-codex-history-days)
-      (> (or (plist-get data :updated) 0)
-         (- (or now (float-time)) (* 86400 drover-codex-history-days)))))
-
 (defconst drover-codex-rollouts--name 'codex-rollouts
   "The name of the index of Codex's rollouts, which what was seen keys.")
 
@@ -571,23 +561,9 @@ PREDICATE is a function of what was read of a conversation."
     records))
 
 (defun drover-codex-rollouts--sessions ()
-  "Return the conversations listed live: not archived, of the last days.
-The backend's :sessions."
-  (let ((now (float-time)))
-    (drover-codex-rollouts--records
-     (lambda (data)
-       (and (not (plist-get data :archived)) (drover-codex-rollouts--recent-p data now))))))
-
-(defun drover-codex-rollouts--history (callback)
-  "Call CALLBACK at once with the older conversations, not archived.
-See `drover-codex-history-days'.  The backend's :history."
-  (let ((now (float-time)))
-    (funcall callback
-             (and drover-codex-history-days
-                  (drover-codex-rollouts--records
-                   (lambda (data)
-                     (and (not (plist-get data :archived))
-                          (not (drover-codex-rollouts--recent-p data now)))))))))
+  "Return the conversations not archived, those aged among them.
+See `drover-history-days'.  The backend's :sessions."
+  (drover-codex-rollouts--records (lambda (data) (not (plist-get data :archived)))))
 
 (defun drover-codex-rollouts--archived (callback)
   "Call CALLBACK at once with the conversations Codex archived.
@@ -654,7 +630,7 @@ The backend's :session."
          (data (and file (drover-transcript-lookup (drover-codex-rollouts--current-index) file))))
     (when file
       (drover-transcript-check (drover-codex-rollouts--current-index) file))
-    (when (and data (not (plist-get data :archived)) (drover-codex-rollouts--recent-p data))
+    (when (and data (not (plist-get data :archived)))
       (drover-codex-rollouts--record data (drover-codex-rollouts--names)
                                      (make-hash-table :test #'equal)))))
 
@@ -964,7 +940,6 @@ The first time, note it: replies before count as seen (see
    :start #'drover-codex-rollouts--start
    :sessions #'drover-codex-rollouts--sessions
    :session #'drover-codex-rollouts--session
-   :history #'drover-codex-rollouts--history
    :archived #'drover-codex-rollouts--archived
    :search #'drover-codex-rollouts--search
    :search-text #'drover-codex-rollouts--search-text

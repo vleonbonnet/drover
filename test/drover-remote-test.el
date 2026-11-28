@@ -1305,6 +1305,25 @@ work is read once its turn ends."
           (setf (drover-remote--peer-caps peer) (remove "review" (drover-remote--peer-caps peer))))
         (should (string-match-p "older drover" (plist-get (fetch 'turn) :failure)))))))
 
+(ert-deftest drover-remote-test-aged-sessions ()
+  "A session another host aged past its `drover-history-days' comes as an older one.
+Its host lists it no longer live, and serves it with its older sessions."
+  (drover-remote-test-with nil
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-synced 2)
+    (drover-remote-test-command "change" :ids ["s1"] :status "idle" :days-ago 10 :now t)
+    (drover-remote-test-command "history-days" :days 7)
+    (cl-flet ((listed (id) (seq-find (lambda (session) (equal (drover-session-id session) (cons 'fake id)))
+                                     (drover-known-sessions))))
+      (should (drover-remote-test-wait (lambda () (not (listed "s1")))))
+      (should (listed "s0"))
+      (drover-set-show-history t)
+      (should (drover-remote-test-wait (lambda () (listed "s1"))))
+      (should (equal (drover-session-host (listed "s1")) "agent"))
+      (drover-set-show-history nil)
+      (should-not (listed "s1")))))
+
 (ert-deftest drover-remote-test-older-and-archived ()
   "Older and archived sessions of another host come through it, while shown."
   (drover-remote-test-with nil

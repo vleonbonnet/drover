@@ -39,7 +39,6 @@ empty; `home' is the homes' directory, and `index' the index."
              (drover-claude-code-transcripts--index nil)
              (drover-claude-code-transcripts--task-files (make-hash-table :test #'equal))
              (drover-claude-code-transcripts--agents (make-hash-table :test #'equal))
-             (drover-claude-code-transcripts--recent nil)
              (drover-claude-code-transcripts--title-queue nil)
              (drover-claude-code-transcripts--title-scan nil)
              (drover-claude-code-agents-interval nil)

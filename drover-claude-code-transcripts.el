@@ -91,21 +91,16 @@
 (require 'drover-command)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 41))
   (load "drover-core" nil t))
 
 (declare-function drover-claude-code-ide-fork "drover-claude-code-ide" (session-id directory))
 (declare-function drover-claude-code-ide-fork-hidden "drover-claude-code-ide"
                   (session-id directory then else))
 
-(defcustom drover-claude-code-history-days nil
-  "Days after which a closed Claude Code conversation counts as older.
-A conversation idle for longer is listed among the older sessions, which
-lists show on demand (see `drover-show-history'); nil lists them all.
-Claude Code deletes its transcripts after its own `cleanupPeriodDays',
-30 by default."
-  :type '(choice (const :tag "List them all" nil) natnum)
-  :group 'drover)
+;; How long a session stays live is drover's to say, for every harness.
+(drover--adopt-option 'drover-claude-code-history-days 'drover-history-days)
+(define-obsolete-variable-alias 'drover-claude-code-history-days 'drover-history-days "0.2.0")
 
 (defcustom drover-claude-code-program "claude"
   "The Claude Code CLI, which tells the sessions it runs in the background."
@@ -151,10 +146,6 @@ started."
 
 (defvar drover-claude-code-transcripts--agents (make-hash-table :test #'equal)
   "The sessions \"claude agents\" listed last, by conversation, as plists.")
-
-(defvar drover-claude-code-transcripts--recent nil
-  "The conversations listed live at the end of the last look, or nil.
-A hash table, kept only while `drover-claude-code-history-days' is set.")
 
 (defvar drover-claude-code-transcripts--users nil
   "The front ends that installed the backend.")
@@ -971,13 +962,6 @@ says so."
            (not (member (plist-get data :entrypoint) drover-claude-code-transcripts--batch-entrypoints)))
        t))
 
-(defun drover-claude-code-transcripts--recent-p (data &optional now)
-  "Return non-nil when the conversation of DATA is listed live at NOW.
-See `drover-claude-code-history-days'."
-  (or (null drover-claude-code-history-days)
-      (> (or (plist-get data :updated) 0)
-         (- (or now (float-time)) (* 86400 drover-claude-code-history-days)))))
-
 (defvar drover-claude-code-transcripts--models (cons nil (make-hash-table :test #'equal))
   "The names of models, by identifier, and the catalog that named them.")
 
@@ -1224,20 +1208,9 @@ PREDICATE is a function of what was read of a conversation."
     records))
 
 (defun drover-claude-code-transcripts--sessions ()
-  "Return the conversations listed live, those of the last days.
+  "Return the conversations, those aged among them (see `drover-history-days').
 The backend's :sessions."
-  (let ((now (float-time)))
-    (drover-claude-code-transcripts--records
-     (lambda (data) (drover-claude-code-transcripts--recent-p data now)))))
-
-(defun drover-claude-code-transcripts--history (callback)
-  "Call CALLBACK at once with the older conversations.
-See `drover-claude-code-history-days'.  The backend's :history."
-  (let ((now (float-time)))
-    (funcall callback
-             (and drover-claude-code-history-days
-                  (drover-claude-code-transcripts--records
-                   (lambda (data) (not (drover-claude-code-transcripts--recent-p data now))))))))
+  (drover-claude-code-transcripts--records #'always))
 
 (defun drover-claude-code-transcripts--file (id)
   "Return the transcript of conversation ID, or nil."
@@ -1453,7 +1426,7 @@ read.  The backend's :session."
                (data (and file (drover-transcript-lookup (drover-claude-code-transcripts--current-index) file))))
     (when file
       (drover-transcript-check (drover-claude-code-transcripts--current-index) file))
-    (when (and data (drover-claude-code-transcripts--recent-p data))
+    (when data
       (if agent
           (seq-find (lambda (record) (equal (drover-session-id record) id))
                     (drover-claude-code-transcripts--subagent-records data))
@@ -1565,27 +1538,7 @@ title, is left as it is."
 
 (defun drover-claude-code-transcripts--looked ()
   "Follow the end of a look at the transcripts.
-Conversations that aged past `drover-claude-code-history-days' move to
-the older ones; the sessions Claude Code runs elsewhere are asked for."
-  (if (not drover-claude-code-history-days)
-      (setq drover-claude-code-transcripts--recent nil)
-    (let ((recent (make-hash-table :test #'equal))
-          (before drover-claude-code-transcripts--recent)
-          (moved nil)
-          (now (float-time)))
-      (drover-transcript-map (lambda (_file data)
-                               (when (drover-claude-code-transcripts--recent-p data now)
-                                 (puthash (plist-get data :id) t recent)))
-                             (drover-claude-code-transcripts--current-index))
-      (when before
-        (maphash (lambda (id _) (unless (gethash id recent) (push id moved))) before)
-        (maphash (lambda (id _) (unless (gethash id before) (push id moved))) recent))
-      (setq drover-claude-code-transcripts--recent recent)
-      (when moved
-        (dolist (id moved)
-          (drover-backend-changed 'claude-code id))
-        (when (drover-fetch-wanted-p 'history)
-          (drover-history-fetch 'claude-code)))))
+The sessions Claude Code runs elsewhere are asked for."
   (drover-claude-code-transcripts--ask-agents))
 
 (defun drover-claude-code-transcripts--roots ()
@@ -1877,7 +1830,6 @@ The first time, note it: replies before count as seen (see
    :start #'drover-claude-code-transcripts--start
    :sessions #'drover-claude-code-transcripts--sessions
    :session #'drover-claude-code-transcripts--session
-   :history #'drover-claude-code-transcripts--history
    :search #'drover-claude-code-transcripts--search
    :search-text #'drover-claude-code-transcripts--search-text
    :first-prompt #'drover-claude-code-transcripts--first-prompt

@@ -603,7 +603,7 @@ noted, and their cancellations."
                (when (plist-get args :directory) (setf (drover-session-directory copy) (plist-get args :directory)))
                (when (plist-get args :status)
                  (setf (drover-session-status copy) (intern (plist-get args :status))))
-               (setf (drover-session-updated copy) (float-time))
+               (setf (drover-session-updated copy) (- (float-time) (* 86400 (or (plist-get args :days-ago) 0))))
                ;; A session telling no activity, as some backends' do.
                (when (plist-get args :untimed)
                  (setf (drover-session-since copy) nil (drover-session-updated copy) nil))
@@ -809,6 +809,12 @@ noted, and their cancellations."
                                        :engine 'claude-code :engine-id (plist-get args :conversation))))
        (drover-changed-now)
        (funcall reply (list :file (drover-claude-code-notice-file (plist-get args :conversation)))))
+      ("history-days"
+       ;; Sessions idle for DAYS count as older here.
+       (setq drover-history-days (plist-get args :days))
+       (drover-backend-changed 'fake)
+       (drover-changed-now)
+       (funcall reply (list :ok t)))
       ("feature"
        ;; Whether the feature NAME is loaded here.
        (funcall reply (list :loaded (if (featurep (intern (plist-get args :name))) t :false))))
