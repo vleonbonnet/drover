@@ -70,7 +70,7 @@
 (require 'drover-selection)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 38))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -842,6 +842,8 @@ identifier cannot travel."
         (put :notify (and (drover-session-notify record) t))
         ;; Kept here: this host tells whether its work left running keeps it working.
         (put :background-work (and (drover-session-background-work record) t))
+        ;; What its turn tells, when that choice shows another status.
+        (put :turn (and (drover-session-turn record) (symbol-name (drover-session-turn record))))
         (put :ops (drover-remote--record-ops record))
         (put :set (drover-remote--record-settable record)))
       (nreverse out))))
@@ -1053,6 +1055,7 @@ minus this host's.  Nil when DATA names no session."
         :changes (drover-remote--decode-totals (plist-get data :changes))
         :notify (eq (plist-get data :notify) t)
         :background-work (eq (plist-get data :background-work) t)
+        :turn (and (stringp (plist-get data :turn)) (drover-remote--status (plist-get data :turn)))
         :brief-session (let ((story (plist-get data :brief-session)))
                          (and (stringp story)
                               (drover-bound-text story drover-brief-recap-lines drover-brief-session-limit))))))))

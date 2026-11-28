@@ -2227,6 +2227,42 @@ record's choice."
                       (- (float-time) drover--asked-choice-wait 1))
               (should-not (chosen (record nil))))))))))
 
+(ert-deftest drover-test-turn-status-of-work-left-running ()
+  "What waits for a turn reads the turn, never a status the user chose to show.
+On 2026-11-26 a hand-off waited 34 minutes for a background subagent:
+its session showed as working, as chosen with J, its turn done."
+  (drover-test-with-state
+    (drover-test-with-backend (list (drover-test-session "a" :status 'done :since 5.0 :engine-id "e-a"
+                                                         :background '("Probe"))
+                                    (drover-test-session "b" :status 'working :engine-id "e-b"))
+      (let ((before (drover-index-session '(fake . "a"))))
+        (should (eq (drover-session-turn-status before) 'done))
+        (should-not (drover-session-turn before)))
+      (drover-set-background-work (drover-index-session '(fake . "a")) t)
+      (drover-set-background-work (drover-index-session '(fake . "b")) t)
+      (drover-changed-now)
+      (let ((a (drover-index-session '(fake . "a")))
+            (b (drover-index-session '(fake . "b"))))
+        ;; Shown as working, its turn done.
+        (should (eq (drover-session-status a) 'working))
+        (should (eq (drover-session-turn a) 'done))
+        (should (eq (drover-session-turn-status a) 'done))
+        (should-not (drover-session-working-p a))
+        (should-not (drover-session-turn-open-p a))
+        ;; Its result is not in: a caller waiting for it waits on.
+        (should (drover-session-busy-p a))
+        ;; A turn that runs is one, chosen or not.
+        (should (eq (drover-session-turn-status b) 'working))
+        (should-not (drover-session-turn b))
+        (should (drover-session-working-p b))
+        (should (drover-session-turn-open-p b)))
+      ;; The choice undone, its status is its turn's again.
+      (drover-set-background-work (drover-index-session '(fake . "a")) nil)
+      (drover-changed-now)
+      (let ((a (drover-index-session '(fake . "a"))))
+        (should (eq (drover-session-status a) 'done))
+        (should-not (drover-session-turn a))))))
+
 (ert-deftest drover-test-turn-predicates ()
   "Each question asked of a session's turn has one answer, whatever its front end."
   (drover-test-with-backend nil
@@ -2250,9 +2286,9 @@ record's choice."
 (ert-deftest drover-test-session-record-keeps-its-layout ()
   "New slots of the session record come last, after those compiled code reads."
   (let ((slots (mapcar #'car (cdr (cl-struct-slot-info 'drover-session)))))
-    (should (equal (last slots 14) '(agent-display context-estimated archived host origin stale default-branch
+    (should (equal (last slots 15) '(agent-display context-estimated archived host origin stale default-branch
                                                    brief brief-recap changes brief-session notify background
-                                                   background-work)))
+                                                   background-work turn)))
     (should (equal (seq-take slots 4) '(backend id title directory)))))
 
 (ert-deftest drover-test-format-tokens ()

@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 39
+(defconst drover-core-generation 40
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -763,7 +763,12 @@ waits for that work too (see `drover-session-busy-p').")
   (background-work nil :documentation "Non-nil when the user chose that work left running keeps it working.
 As kept for its conversation (see `drover-toggle-background-work'): its
 ended turn with BACKGROUND then shows as working until that work ends;
-a session of another host carries its owner's choice."))
+a session of another host carries its owner's choice.")
+  (turn nil :documentation "The status of its turn, when STATUS shows another, or nil.
+A choice of what a session shows, as that its work left running keeps
+it working, changes STATUS alone: this keeps what its turn tells, for
+what waits for the turn (see `drover-session-turn-status'); a session
+of another host carries its owner's."))
 
 (drover-note-layout 'drover-session)
 
@@ -1018,21 +1023,33 @@ when nothing else tells more."
             (if (cdr background) (format "%d tasks" (length background)) "a task")
             (string-join background ", "))))
 
+(defun drover-session-turn-status (session)
+  "Return the status of the turn of SESSION, whatever its status shows.
+Its status, unless a choice of what it shows made that another: work
+its ended turn left running keeps it shown as working when the user
+chose so (see `drover-toggle-background-work'), while its turn is done
+or idle, which this tells (see `drover-session-turn').  What waits for
+a turn reads this, never the status shown."
+  (or (drover-session-turn session) (drover-session-status session)))
+
 (defun drover-session-working-p (session)
   "Return non-nil while SESSION works, waits to retry, or holds prompts not taken.
 Its agent is then at a turn the user need not answer: what is sent
 waits for it, and what judges a turn waits for its end.  A session
 waiting for the user is not: what waits for its turn's end decides of
-that itself (see `drover-session-turn-open-p')."
-  (or (memq (drover-session-status session) '(working retrying))
+that itself (see `drover-session-turn-open-p').  Its turn tells, not
+the status shown (see `drover-session-turn-status'): work an ended turn
+left running is no turn, though the user chose it shows as working."
+  (or (memq (drover-session-turn-status session) '(working retrying))
       (> (drover-pending-prompts session) 0)))
 
 (defun drover-session-turn-open-p (session)
   "Return non-nil until the turn of SESSION ended, the prompts it holds taken.
-That is while it works, waits to retry or waits for the user (see
-`drover-session-active-p'), or holds prompts not taken yet: a prompt
-for after its turn goes once it is closed."
-  (or (drover-session-active-p session)
+That is while its turn works, waits to retry or waits for the user (see
+`drover-session-turn-status' and `drover-active-statuses'), or while it
+holds prompts not taken yet: a prompt for after its turn goes once it
+is closed."
+  (or (memq (drover-session-turn-status session) drover-active-statuses)
       (> (drover-pending-prompts session) 0)))
 
 (defun drover-session-busy-p (session)
@@ -7441,8 +7458,9 @@ host tells its owner's choice (see `drover-session-background-work')."
 A record of this host tells the choice (the slot `background-work'),
 and, chosen, its ended turn with work left running (see
 `drover-session-background') shows as working until the work ended,
-the work its detail still.  A copy is made once per record and choice;
-a record of another host tells its owner's."
+the work its detail still, the status of its turn kept beside (see
+`drover-session-turn-status').  A copy is made once per record and
+choice; a record of another host tells its owner's."
   (if (or (not (drover-session-p record)) (drover-session-host record))
       record
     (let* ((on (drover-background-work-chosen-p record))
@@ -7456,7 +7474,9 @@ a record of another host tells its owner's."
             (let ((copy (copy-sequence record)))
               (setf (drover-session-background-work copy) on)
               (when working
-                (setf (drover-session-status copy) 'working))
+                ;; What waits for the turn reads it there.
+                (setf (drover-session-turn copy) (drover-session-status record)
+                      (drover-session-status copy) 'working))
               (puthash record (cons on copy) drover--background-work-copies)
               copy)))))))
 

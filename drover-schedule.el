@@ -78,7 +78,7 @@
 (require 'drover-prompt)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 8))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
 (defvar vertico-preselect)
@@ -731,15 +731,16 @@ Its event is asked for anew, as when it was scheduled."
 
 (defun drover-schedule--turn-over-p (job sessions)
   "Return non-nil when the turn JOB waits for ended, as drover's SESSIONS tell.
-A session listed ended it once out of `drover-active-statuses'.  One
-not listed ran no turn drover sees: when its buffer ran the agent
-\(:runs-in-buffer), its turn ended with it; a service's session, once
-the backend lists every session the service runs (:ready).  A backend
-not loaded tells nothing yet."
+A session listed ended it once its turn is out of
+`drover-active-statuses', whatever its status shows (see
+`drover-session-turn-status').  One not listed ran no turn drover
+sees: when its buffer ran the agent (:runs-in-buffer), its turn ended
+with it; a service's session, once the backend lists every session the
+service runs (:ready).  A backend not loaded tells nothing yet."
   (let ((key (drover-schedule--key job)))
     (if-let* ((session (seq-find (lambda (session) (equal (drover-session-engine-key session) key))
                                  sessions)))
-        (not (drover-session-active-p session))
+        (not (memq (drover-session-turn-status session) drover-active-statuses))
       (let ((backend (plist-get job :backend)))
         (cond ((not (memq backend (drover-backends))) nil)
               ((drover-backend-property backend :runs-in-buffer) t)
