@@ -2244,8 +2244,8 @@ MCP Parameters:
 (declare-function drover-items-goes "drover-items" (item))
 (declare-function drover-items-chosen-by "drover-items" (item))
 (declare-function drover-items-link-text "drover-items" (item))
+(declare-function drover-items-table "drover-items" (items))
 (defvar drover-items-limit)
-(defvar drover-items-status-icons)
 (defvar drover-items--serving)
 
 (defconst drover-anvil--item-fields
@@ -2345,91 +2345,9 @@ where its work was done."
        (place . ,(and place (drover-anvil--compact `((uri . ,(plist-get place :uri)) (name . ,(plist-get place :name))))))
        (sent . ,(and sent `((goes . ,(symbol-name (car sent))) (at . ,(drover-anvil--time (cdr sent))))))))))
 
-(defvar drover-anvil-table-limit 12000
-  "Characters at most of the table the tools of items answer with.
-An agent prints that table as returned, so that the user reads the list
-in the conversation: past this, its last row tells how many items were
-left out.  A list holds 100 items, each of a title, a link, three
-sessions and a next step: this is room for some forty full rows, and
-for a hundred short ones.")
-
-(defconst drover-anvil--table-header "| # | Status | Item | Link | Sessions | Next |\n|---|---|---|---|---|---|"
-  "The first two lines of the table of a list of items.")
-
-(defconst drover-anvil--table-sessions 3
-  "The sessions of an item named in its row of the table at most.")
-
-(defun drover-anvil--table-cell (text)
-  "Return TEXT as a cell of a Markdown table, empty when it is no text.
-Its first line, of 1200 characters at most, room for a link as an item
-holds one, its bars escaped: a bar would end the cell."
-  (if-let* ((line (drover-anvil--line text 1200)))
-      (string-replace "|" "\\|" line)
-    ""))
-
-(defun drover-anvil--table-row (item)
-  "Return the row of ITEM, of a list of `drover-items', in the table of its list.
-Its number; the icon of its status, as the side list shows it (see
-`drover-items-status-icons'), then the status in a word; its title; its
-link as the item holds it, an Org link; the sessions that took it or
-serve its heading, each with its status, an archived one told so, the
-first `drover-anvil--table-sessions' named; and its next step, while it
-is open or blocked."
-  (let* ((status (drover-items-item-status item))
-         (icon (alist-get status drover-items-status-icons))
-         (sessions (drover-items-sessions item))
-         (named (seq-take sessions drover-anvil--table-sessions))
-         (more (- (length sessions) (length named))))
-    (format "| %d | %s | %s | %s | %s | %s |"
-            (plist-get item :id)
-            (drover-anvil--table-cell (if (and (stringp icon) (not (string-blank-p icon)))
-                                          (format "%s %s" icon status)
-                                        (symbol-name status)))
-            (drover-anvil--table-cell (plist-get item :title))
-            (drover-anvil--table-cell (drover-items-link-text item))
-            (drover-anvil--table-cell
-             (and named
-                  (concat (mapconcat (lambda (session)
-                                       (format "%s (%s)"
-                                               (drover-bound-line (format "%s" (drover-session-display-title session))
-                                                                  60)
-                                               (if (drover-session-archived session)
-                                                   "archived"
-                                                 (or (drover-session-status session) 'idle))))
-                                     named "; ")
-                          (if (> more 0) (format "; +%d more" more) ""))))
-            (drover-anvil--table-cell (and (memq status '(open blocked)) (plist-get item :next))))))
-
-(defun drover-anvil--items-table (items)
-  "Return ITEMS, of a list of `drover-items', as a Markdown table, or nil for none.
-For an agent to print as returned: the list as drover holds it, rather
-than as the agent remembers it, a row an item in the list's order (see
-`drover-anvil--table-row').  It holds `drover-anvil-table-limit'
-characters at most: the items past them are left out, and its last row
-tells how many."
-  (when items
-    (let* ((rows (mapcar #'drover-anvil--table-row items))
-           (left-out (lambda (count)
-                       (format "| … | | %d more item%s, left out of this table | | | |"
-                               count (if (= count 1) "" "s"))))
-           (size (length drover-anvil--table-header))
-           (kept nil))
-      ;; A row fits when the row telling what is left out after it fits too.
-      (while (and rows
-                  (<= (+ size 1 (length (car rows))
-                         (if (cdr rows) (1+ (length (funcall left-out (length (cdr rows))))) 0))
-                      drover-anvil-table-limit))
-        (setq size (+ size 1 (length (car rows))))
-        (push (pop rows) kept))
-      (string-join (append (list drover-anvil--table-header)
-                           (nreverse kept)
-                           (and rows (list (funcall left-out (length rows)))))
-                   "\n"))))
-
 (defun drover-anvil--items-answer (session list &optional outcome)
   "Return what the tools answer of SESSION's LIST, as data, with OUTCOME.
-With the list as a table, for the agent to print (see
-`drover-anvil--items-table')."
+With the list as the table drover shows the user (see `drover-items-table')."
   (let* ((asked (and list (drover-items-asked list)))
          (items (and list (drover-items-items list)))
          ;; The sessions serving the headings of another host's list are those it told.
@@ -2443,7 +2361,7 @@ With the list as a table, for the agent to print (see
       (asked_since . ,(drover-anvil--time asked))
       (count . ,(length items))
       (items . ,(vconcat (mapcar #'drover-anvil--item-data items)))
-      (table . ,(drover-anvil--items-table items))
+      (table . ,(drover-items-table items))
       (note . ,(cond ((null list) "This session has no list")
                      (asked "The user is asked to review the list"))))))
 
@@ -2479,10 +2397,11 @@ fields it gives replacing those it had; the items not given stay.
 Unless REVIEW is false, the user is asked to review the list.  A call
 naming a link that cannot be what it says, or a session drover does not
 know, is refused, each such item named, and nothing is kept.  It
-answers with the list as kept, and with table, the list as a Markdown
-table for the agent to print as returned (see
-`drover-anvil--items-table').  The list of a session of another host is
-kept by its host, which is given the items, checks them and answers.
+answers with the list as kept, and with table, the list as the Markdown
+table drover shows the user in the session's view once a review is
+asked (see `drover-items-table').  The list of a session of another
+host is kept by its host, which is given the items, checks them and
+answers.
 
 MCP Parameters:
   items - (array) The items, each an object with title and status, one
@@ -2571,9 +2490,9 @@ heading, the session it records and those serving its heading, those
 archived since too, where
 the user said it goes, and the place of its heading once the user chose
 one.  An item with a heading takes the heading's status.  With table,
-the list as a Markdown table for the agent to print as returned (see
-`drover-anvil--items-table').  The list of a session of another host is
-read from its host, which keeps it.
+the list as the Markdown table drover shows the user (see
+`drover-items-table').  The list of a session of another host is read
+from its host, which keeps it.
 
 MCP Parameters:
   key - The session whose list it is, as drover-sessions tells it; the
@@ -2692,10 +2611,10 @@ MCP Parameters:
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")
     (drover-anvil--tool-items-set
      :id "drover-session-items-set"
-     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  The user is asked to review the list, unless review is false.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept, and table, the list as a Markdown table drover rendered: to show the user the list, print table exactly as returned.")
+     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  The user is asked to review the list, unless review is false.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.  When a review is asked, drover shows the user the list itself, as a table in the session's view: write nothing of the list after the call.")
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
-     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one it records and those serving its heading), where the user said it goes, and the place of its heading.  Also table, the list as a Markdown table drover rendered: to show the user the list, print table exactly as returned.")
+     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one it records and those serving its heading), where the user said it goes, and the place of its heading.  Also table, the list as the Markdown table drover shows the user.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))

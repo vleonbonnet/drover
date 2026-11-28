@@ -814,6 +814,118 @@ are brought up to date then, and kept."
                                    (when (zerop (cl-decf left))
                                      (funcall finish))))))))
 
+;;;; The list as a table
+
+;; The user reads a list in the conversation too, where a row can be
+;; selected and quoted: drover renders the list as a Markdown table,
+;; from what it holds, and shows it in the session's own view once its
+;; agent gave the list and asked for a review.  The tools of
+;; `drover-anvil' answer with the same table.  A front end shows it as
+;; it can: OpenCode's buffer under the call (see `drover-opencode'), a
+;; Claude Code terminal through a hook (etc/drover-items-hook.mjs).
+
+(defvar drover-items-table-limit 12000
+  "Characters at most of the table of a list of items.
+The table shows in a conversation: past this, its last row tells how
+many items were left out.  A list holds 100 items, each of a title, a
+link, three sessions and a next step: this is room for some forty full
+rows, and for a hundred short ones.")
+
+(defconst drover-items--table-header "| # | Status | Item | Next |\n|---|---|---|---|"
+  "The first two lines of the table of a list of items.")
+
+(defconst drover-items--table-sessions 3
+  "The sessions of an item named in its row of the table at most.")
+
+(defun drover-items--table-cell (text)
+  "Return TEXT as a cell of a Markdown table, empty when it is no text.
+Its first line, of 2000 characters at most, room for three links, its
+bars escaped: a bar would end the cell."
+  (if-let* (((stringp text))
+            (line (drover-bound-line (substring-no-properties text) 2000)))
+      (string-replace "|" "\\|" line)
+    ""))
+
+(defun drover-items--table-link (target text)
+  "Return the Org link to TARGET showing TEXT, or TEXT when TARGET is nil.
+TEXT is one line; a bracket in it would end the link, and is written as
+a parenthesis."
+  (let ((text (or (drover-bound-line (format "%s" text) 200) "")))
+    (if (and (stringp target) (not (string-blank-p target)))
+        (format "[[%s][%s]]" target (string-replace "]" ")" (string-replace "[" "(" text)))
+      text)))
+
+(defun drover-items--table-session (session)
+  "Return SESSION, serving an item, as the table tells it.
+A link to it showing its title, as `org-store-link' stores one, with its
+host for a session of another host; its title alone while no link names
+it.  Then its status, an archived one told so."
+  (format "%s (%s)"
+          (drover-items--table-link (when-let* ((conversation (drover-links-conversation session)))
+                                      (drover-links-link conversation))
+                                    (drover-bound-line (format "%s" (drover-session-display-title session)) 60))
+          (if (drover-session-archived session)
+              "archived"
+            (or (drover-session-status session) 'idle))))
+
+(defun drover-items--table-row (item)
+  "Return the row of ITEM, of a list, in the table of its list.
+Its number; the icon of its status, as the side list shows it (see
+`drover-items-status-icons'), then the status in a word; its title, the
+text of its link when it has one, in the form the item holds the link;
+then the sessions that took it or serve its heading, each a link to the
+session followed by its status, the first `drover-items--table-sessions'
+named, and its next step, while it is open or blocked."
+  (let* ((status (drover-items-item-status item))
+         (icon (alist-get status drover-items-status-icons))
+         (sessions (drover-items-sessions item))
+         (named (seq-take sessions drover-items--table-sessions))
+         (more (- (length sessions) (length named)))
+         (next (and (memq status '(open blocked)) (drover-bound-line (plist-get item :next) 300))))
+    (format "| %d | %s | %s | %s |"
+            (plist-get item :id)
+            (drover-items--table-cell (if (and (stringp icon) (not (string-blank-p icon)))
+                                          (format "%s %s" icon status)
+                                        (symbol-name status)))
+            (drover-items--table-cell (drover-items--table-link (car (plist-get item :link)) (plist-get item :title)))
+            (drover-items--table-cell
+             (string-join
+              (delq nil (list (and named
+                                   (concat (mapconcat #'drover-items--table-session named "; ")
+                                           (if (> more 0) (format "; +%d more" more) "")))
+                              next))
+              " · ")))))
+
+(defun drover-items-table (items)
+  "Return ITEMS, of a list, as a Markdown table, or nil for none.
+The list as drover holds it, a row an item in the list's order (see
+`drover-items--table-row'): what the user reads in the conversation.
+It holds `drover-items-table-limit' characters at most: the items past
+them are left out, and its last row tells how many."
+  (when items
+    ;; The sessions of another host's list are those it told.
+    (let ((drover-items--serving
+           (or drover-items--serving
+               (and (seq-some (lambda (item) (not (drover-items--there item))) items)
+                    (drover-items--serving-table)))))
+      (let* ((rows (mapcar #'drover-items--table-row items))
+             (left-out (lambda (count)
+                         (format "| … | | %d more item%s, left out of this table | |"
+                                 count (if (= count 1) "" "s"))))
+             (size (length drover-items--table-header))
+             (kept nil))
+        ;; A row fits when the row telling what is left out after it fits too.
+        (while (and rows
+                    (<= (+ size 1 (length (car rows))
+                           (if (cdr rows) (1+ (length (funcall left-out (length (cdr rows))))) 0))
+                        drover-items-table-limit))
+          (setq size (+ size 1 (length (car rows))))
+          (push (pop rows) kept))
+        (string-join (append (list drover-items--table-header)
+                             (nreverse kept)
+                             (and rows (list (funcall left-out (length rows)))))
+                     "\n")))))
+
 ;;;; Lists kept fresh
 
 ;; A heading changes state in Org with no word to drover: no hook tells

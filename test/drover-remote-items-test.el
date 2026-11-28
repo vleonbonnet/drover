@@ -1401,11 +1401,11 @@ told again, the user asking nothing."
         (should (equal (split-string (alist-get 'table (drover-remote-items-test-tool
                                                         #'drover-anvil--tool-items "remote:agent/fake/s0"))
                                      "\n")
-                       '("| # | Status | Item | Link | Sessions | Next |"
-                         "|---|---|---|---|---|---|"
-                         "| 1 | o open | Cache key |  |  |  |"
-                         "| 2 | v done | Old fix |  |  |  |"
-                         "| 3 | x blocked | Vendor |  | Session s1 (idle) |  |")))))
+                       '("| # | Status | Item | Next |"
+                         "|---|---|---|---|"
+                         "| 1 | o open | Cache key |  |"
+                         "| 2 | v done | Old fix |  |"
+                         "| 3 | x blocked | Vendor | [[agent-session://agent/fake/s1][Session s1]] (idle) |")))))
     ;; Given there: one added, one updated, the others kept.
     (let* ((answer (drover-remote-items-test-tool
                     #'drover-anvil--tool-items-set
@@ -1419,7 +1419,7 @@ told again, the user asking nothing."
       (should (equal (alist-get 'status (car items)) "blocked"))
       (should (equal (alist-get 'next (nth 3 items)) "Check it there"))
       ;; And the table of the list as kept there.
-      (should (string-search "| From another host |  |  | Check it there |" (alist-get 'table answer))))
+      (should (string-search "| From another host | Check it there |" (alist-get 'table answer))))
     (let ((there (drover-remote-items-test-there)))
       (should (equal (mapcar #'cadr there) '("Cache key, sharper" "Old fix" "Vendor" "From another host")))
       (should (equal (nth 2 (car there)) "blocked")))

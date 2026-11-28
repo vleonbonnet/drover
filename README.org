@@ -878,6 +878,48 @@ The first prompt, and the brief of an item saved, hold the goal, what is known w
 
 The items told of are marked sent; applying again tells only the items sent nowhere yet, or whose place changed since.  With no item to tell of, applying sends nothing and ends the review.  The side list stays shown.  Drover writes no heading: it writes only the ID of a heading you chose as a place, when that heading has none.
 
+** The list in the conversation
+
+When a session's agent gives drover its list and asks for a review, drover shows the list in the session's own view, as a table.  You read it there and quote a row of it into a prompt.  The agent writes nothing after the call: the table is drover's text, from what drover holds, not the agent's memory of the list.
+
+| Column   | What it holds                                                                                                                                              |
+|----------+------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =#=      | the item's number                                                                                                                                          |
+| =Status= | the icon of its status in the side list (=drover-items-status-icons=), then the word; the heading's status for an item with a heading                      |
+| =Item=   | its title; when the item has a link, the title is the link's text, in the form the item holds the link: =[[id:ID][Title]]=                                 |
+| =Next=   | the sessions that took it or serve its heading, each a link, =[[agent-session:…][Title]]=, with its host for a session of another host, followed by its status; then its next step, while it is open or blocked |
+
+Three sessions are named, then how many more; an archived one reads =(archived)=.  The table holds 12,000 characters at most (=drover-items-table-limit=): past that, its last row tells how many items were left out.
+
+| The session's view              | How the table shows                                                                                                                                              |
+|---------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| an OpenCode buffer              | under the call, open, as a rendered table whose links open; of this host's session or another host's                                                              |
+| a Claude Code terminal          | as a message of Claude Code to you, which the model does not get, in aligned plain text; it needs a hook in Claude Code's settings (below)                        |
+| agent-shell, Codex, a phone     | not shown: the side list shows the list (=*=)                                                                                                                    |
+
+In an OpenCode buffer, one table shows: under the last call that gave the session's own list and asked for a review.  It is the list as drover holds it now, drawn again as the list changes, and it stays open once you send another prompt; =TAB= on the call's line closes it.  The status of a session named in it is the one it had as the table was last drawn.  The calls before it show as any other call.  It needs an opencode.el that has =opencode-tool-result-functions=; with an older one, the call shows as any other.  =drover-opencode-items-tools= names the tool as OpenCode names it, =anvil-tools_drover-session-items-set= by default: the MCP server's name in OpenCode's configuration, then the tool's.
+
+In a Claude Code terminal, a hook shows the table (see [[*The items hook of Claude Code][The items hook of Claude Code]]).  The terminal shows the list as the call kept it, once: it is not drawn again as the list changes.
+
+*** The items hook of Claude Code
+
+The hook program =etc/drover-items-hook.mjs= of drover's repository shows the table the call returned, and needs Node.js alone.  Add this entry to =~/.claude/settings.json=, beside the other =PostToolUse= entries; the matcher names the tool after the MCP server of your settings, and the path is an example.
+
+The hook shows nothing for a call that asked no review, for a subagent's call, and for a call drover refused.
+
+#+begin_src json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__anvil-tools__drover-session-items-set",
+        "hooks": [{"type": "command", "command": "node ~/.emacs.d/elpaca/sources/drover/etc/drover-items-hook.mjs", "timeout": 10}]
+      }
+    ]
+  }
+}
+#+end_src
+
 ** The items of another host's sessions
 
 The host that runs a session keeps its list.  With =drover-remote-mode= (see [[*Other hosts][Other hosts]]), every other host shows that list as one of its own: the same lines, details and keys.  The other host reads the list from the owner, and asks the owner for each change.  It keeps nothing of the list in a file.
@@ -1435,18 +1477,7 @@ Both tools serve a session of another host, by its key, such as =remote:core/ope
 
 =drover-session-items= returns the list of a session, the caller's by default.  Each item tells its number (=id=), =title=, =status=, =link=, =next=, =note=, =heading= (its ID, title, and whether drover found it), the =session= it records, by its link, its =sessions= (the one it records, then those serving its heading, each with its key, link, title and status, and =archived= for one archived since), where it goes (=goes=: =keep=, =subagent=, =session=, =fork= or =save=, or =none= for an item done or decided), whether you chose that (=chosen_by=: =user=, or =default= while it stays unchosen), the =place= of its heading, and when it was =sent=.  The tool waits up to ten seconds for the archived sessions that a harness is fetching.
 
-Both tools also return =table=: the list as a Markdown table that drover rendered.  It is for the agent to print exactly as returned, so that you read the list in the conversation and can quote a row of it.  The text is what drover holds after the call, not what the agent remembers.
-
-| Column     | What it holds                                                                                              |
-|------------+------------------------------------------------------------------------------------------------------------|
-| =#=        | the item's number                                                                                          |
-| =Status=   | the icon of its status in the side list (=drover-items-status-icons=), then the word; the heading's status for an item with a heading |
-| =Item=     | its title                                                                                                  |
-| =Link=     | its link as the item holds it, an Org link such as =[[id:ID][title]]=                                       |
-| =Sessions= | the session that took it and those serving its heading, each with its status, =archived= for one archived; three named, then how many more |
-| =Next=     | its next step, while it is open or blocked                                                                 |
-
-The table holds 12,000 characters at most (=drover-anvil-table-limit=).  Past that, its last row tells how many items were left out; =items= still holds them all.  A session without a list has no table.
+Both tools also return =table=: the list as the Markdown table drover shows you in the conversation (see [[*The list in the conversation][The list in the conversation]]).  The agent prints nothing of it.  A session without a list has no table.
 
 ** Forks
 

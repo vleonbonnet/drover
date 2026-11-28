@@ -34,6 +34,8 @@
 (require 'drover-search)
 (require 'drover-prompt)
 (require 'drover-opencode-fixtures)
+(require 'drover-items)
+(require 'drover-remote-items)
 
 (defvar opencode-state-updated-functions)
 (defvar opencode-session-buffer-functions)
@@ -3997,6 +3999,164 @@ warnings of drover, newest first, `results' what THEN and ELSE got, as
                                          (lambda () (setq sent t))
                                          (lambda (message) (ert-fail message)))
           (should sent))))))
+
+;;;; The list of items, shown where it was given
+
+(defconst drover-opencode-test-items-tool "anvil-tools_drover-session-items-set"
+  "The name OpenCode gives the tool drover-session-items-set.")
+
+(defun drover-opencode-test-items-call (id input)
+  "Write the block of call ID of the items tool given INPUT, completed; return it."
+  (opencode-tool-start id drover-opencode-test-items-tool)
+  (opencode-tool-update id :input input :status "completed" :output "{\"outcome\":\"kept\"}"))
+
+(defun drover-opencode-test-items-program (id &rest inputs)
+  "Write the block of a code mode program ID calling the items tool with each of INPUTS."
+  (opencode-tool-start id "execute")
+  (opencode-tool-update
+   id :input '((code . "await tools[\"anvil-tools\"][\"drover-session-items-set\"]({})"))
+   :status "completed" :output "done"
+   :metadata `((toolCalls ((tool . "slack.get_user") (status . "completed") (input (name_or_id . "U1")))
+                          ,@(mapcar (lambda (input)
+                                      `((tool . "anvil-tools.drover-session-items-set") (status . "completed")
+                                        (input . ,input)))
+                                    inputs)))))
+
+(defun drover-opencode-test-shown-tables ()
+  "Return the rows of the tables the current buffer shows, their numbers and titles."
+  (let ((rows nil))
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "^| *\\([0-9]+\\) *| *[a-z ]+| *\\([^|]*?\\) *|" nil t)
+        (push (format "%s %s" (match-string-no-properties 1) (match-string-no-properties 2)) rows)))
+    (nreverse rows)))
+
+(ert-deftest drover-opencode-test-items-shown ()
+  "The last call that gave a session's list for a review shows it, as drover's table.
+In the session's buffer, open, as what the call returned; drawn again
+as the list changes."
+  (should (eq (alist-get drover-opencode-test-items-tool opencode-tool-result-functions nil nil #'equal)
+              #'drover-opencode--items-result))
+  (should (memq #'drover-opencode--items-replayed opencode-session-replayed-hook))
+  (should (memq #'drover-opencode--items-block-finished opencode-blocks-finished-functions))
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1") (drover-opencode-test-entry "ses_2"))
+    (drover-start)
+    (drover-test-with-state
+      (let ((drover-items--table nil)
+            (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+            (drover-items-changed-hook (list #'drover-opencode--items-changed))
+            (drover-opencode--items-buffers nil)
+            (session (drover-opencode-test-session "ses_1")))
+        (drover-opencode-test-with-buffers '("" "")
+          (with-current-buffer (nth 0 buffers)
+            (should (equal (drover-session-key (drover-buffer-session (current-buffer))) '(opencode . "ses_1")))
+            ;; A call for a session without a list shows as any other.
+            (let ((first (drover-opencode-test-items-call "call_1" '((items)))))
+              (should-not (opencode-block-shows-result-p first))
+              (should-not (overlay-get first 'opencode-expanded))
+              ;; The list given: the call shows it, open, drover's table.
+              (drover-items-set session (list (list :title "Cache key" :status 'open :next "Measure it")
+                                              (list :title "Old fix" :status 'done))
+                                t)
+              ;; Its buffer alone is drawn again, a moment later.
+              (should (timerp drover-opencode--items-timer))
+              (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
+              (drover-opencode--items-redraw)
+              (should (opencode-block-shows-result-p first))
+              (should (overlay-get first 'opencode-expanded))
+              (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix")))
+              (should (string-search "Measure it" (buffer-string)))
+              ;; The list changes: drawn again, a moment later.
+              (drover-items-set session (list (list :title "Later" :status 'blocked)) nil)
+              (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
+              (drover-opencode--items-redraw)
+              (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix" "3 Later")))
+              ;; A later call that asks no review, or gives another session's list, leaves it there.
+              (drover-opencode-test-items-call "call_2" '((items) (review)))
+              (drover-opencode-test-items-call "call_3" '((items) (key . "opencode/ses_2")))
+              ;; A call of the tool completing has its buffer drawn again.
+              (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
+              (drover-opencode--items-redraw)
+              (should (opencode-block-shows-result-p first))
+              (should-not (opencode-block-shows-result-p (opencode-block "call_2")))
+              (should-not (opencode-block-shows-result-p (opencode-block "call_3")))
+              ;; A later one from a code mode program, naming the session itself, takes it: one table shows.
+              (let ((program (drover-opencode-test-items-program "call_4" '((items) (review))
+                                                                 '((items) (key . "opencode/ses_1")))))
+                (drover-opencode--items-redraw)
+                (should-not (opencode-block-shows-result-p first))
+                (should-not (overlay-get first 'opencode-expanded))
+                ;; Its second call of the tool, the third of the program.
+                (should (equal (opencode-block-shows-result-p program) '(2)))
+                (should (overlay-get program 'opencode-expanded))
+                (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix" "3 Later")))
+                (should (equal (drover-opencode--items-calls session)
+                               '(("call_1") ("call_4" . 2)))))))
+          ;; The other session's buffer shows nothing of it, and its own list once it has one.
+          (with-current-buffer (nth 1 buffers)
+            (drover-opencode-test-items-call "call_5" '((items)))
+            (drover-opencode--items-redraw)
+            (should-not (drover-opencode-test-shown-tables))
+            (drover-items-set (drover-opencode-test-session "ses_2") (list (list :title "Of the other" :status 'open))
+                              t)
+            (should (equal drover-opencode--items-buffers (list (nth 1 buffers))))
+            (drover-opencode--items-redraw)
+            (should (equal (drover-opencode-test-shown-tables) '("1 Of the other"))))
+          ;; A transcript written again has its buffer drawn again too.
+          (with-current-buffer (nth 0 buffers)
+            (run-hooks 'opencode-session-replayed-hook)
+            (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
+            (drover-opencode--items-redraw)
+            (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix" "3 Later")))))))))
+
+(ert-deftest drover-opencode-test-items-of-another-host ()
+  "A session of another host, in a buffer of that host's service, shows the list its host told."
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (let* ((key '(remote:core opencode . "ses_9"))
+           (there (drover-session-create :backend 'remote:core :id '(opencode . "ses_9") :host "core"
+                                         :title "There" :status 'idle))
+           (drover-remote-items--lists (make-hash-table :test #'equal))
+           (drover-items-status-icons '((open . "o") (done . "v")))
+           (wanted nil))
+      (cl-letf (((symbol-function 'drover-remote-items-want) (lambda (key) (push key wanted))))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            ;; As the remote layer tells the session of a buffer of that host's service.
+            (setq-local drover-session-at-point-function (lambda () there))
+            ;; Not read yet: asked of its host, the call as any other meanwhile.
+            (let ((block (drover-opencode-test-items-call "call_1" '((items) (key . "opencode/ses_9")))))
+              (should (equal wanted (list key)))
+              (should-not (opencode-block-shows-result-p block))
+              ;; Told: the table of what that host holds.
+              (puthash key
+                       (list :read 1.0
+                             :list (list :key key :host "core"
+                                         :items (list (list :id 1 :title "From there" :status 'open
+                                                            :there (list :found nil :sessions nil)))))
+                       drover-remote-items--lists)
+              ;; As the list read arrives: told by its key, the session's own.
+              (drover-opencode--items-changed key)
+              (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
+              (drover-opencode--items-redraw)
+              (should (opencode-block-shows-result-p block))
+              (should (equal (drover-opencode-test-shown-tables) '("1 From there"))))))))))
+
+(ert-deftest drover-opencode-test-items-uninstalled ()
+  "Unloading stops showing lists; an opencode.el that shows no result is left alone."
+  (let ((opencode-tool-result-functions (copy-sequence opencode-tool-result-functions))
+        (opencode-session-replayed-hook (copy-sequence opencode-session-replayed-hook))
+        (opencode-blocks-finished-functions (copy-sequence opencode-blocks-finished-functions))
+        (drover-items-changed-hook (list #'drover-opencode--items-changed)))
+    (drover-opencode--items-uninstall)
+    (should-not (rassq #'drover-opencode--items-result opencode-tool-result-functions))
+    (should-not (memq #'drover-opencode--items-changed drover-items-changed-hook))
+    (should-not (memq #'drover-opencode--items-block-finished opencode-blocks-finished-functions))
+    (let ((drover-opencode-items-tools '("lists_set" "other_set")))
+      (drover-opencode--items-install)
+      (should (equal (mapcar #'car (seq-filter (lambda (entry) (eq (cdr entry) #'drover-opencode--items-result))
+                                               opencode-tool-result-functions))
+                     '("other_set" "lists_set"))))))
 
 (provide 'drover-opencode-test)
 ;;; drover-opencode-test.el ends here
