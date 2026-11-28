@@ -2517,182 +2517,6 @@ kept among the older sessions (see `drover--age-one')."
     (drover--age-one (car (rassq properties drover--backends)) id
                      (drover--bound-record (funcall (plist-get properties :session) id)))))
 
-;;;; Sessions aged into the older ones
-
-;; Whatever its backend, a session of this host closed and idle for
-;; `drover-history-days' leaves the live sessions for the older ones,
-;; which lists show on demand.  Drover moves it as its backend lists it:
-;; the backends list what they follow, and drover keeps the aged records
-;; aside, served with the older sessions backends fetch.
-
-(defcustom drover-history-days nil
-  "Days after which a closed session counts as older, whatever its harness.
-A session of this host idle for longer, no turn running, no work left
-running and no buffer showing it, is listed among the older sessions,
-which lists show on demand (see `drover-show-history'), its subagents
-with it; nil lists them all.  Claude Code deletes its transcripts after
-its own `cleanupPeriodDays', 30 by default."
-  :type '(choice (const :tag "List them all" nil) natnum)
-  :group 'drover)
-
-(defconst drover-age-check-interval 300
-  "Seconds between two looks at the live sessions for those aged meanwhile.")
-
-(defvar drover--aged (make-hash-table :test #'eq)
-  "The records aged past `drover-history-days', by backend.
-Each value is a hash table of the records by session identifier.")
-
-(defvar drover--age-timer nil
-  "The timer looking for sessions aged meanwhile, or nil.")
-
-(defun drover-history-cutoff (&optional now)
-  "Return the time before which a closed session counts as older, or nil.
-As `drover-history-days' says, from NOW, a float time, by default the
-current time; nil when every session is listed."
-  (and drover-history-days
-       (- (or now (float-time)) (* 86400 drover-history-days))))
-
-(defun drover--aged-p (record cutoff)
-  "Return non-nil when RECORD, a root, aged past CUTOFF, a float time.
-A session of this host, idle or done, no work left running, last active
-before CUTOFF, its buffer not live: what a front end shows stays."
-  (and cutoff
-       (null (drover-session-host record))
-       (memq (drover-session-status record) '(idle done))
-       (not (drover-session-busy-p record))
-       (< (or (drover-session-updated record) 0) cutoff)
-       (not (drover-session-buffer record))))
-
-(defun drover--aged-table (backend)
-  "Return the table of the aged records of BACKEND, made when missing."
-  (or (gethash backend drover--aged)
-      (puthash backend (make-hash-table :test #'equal) drover--aged)))
-
-(defun drover--age (backend records)
-  "Return RECORDS of BACKEND but those aged, which go aside.
-They replace those set aside before.  A subagent goes with its parent
-\(see `drover--aged-p')."
-  (let ((cutoff (drover-history-cutoff))
-        (before (gethash backend drover--aged)))
-    (if (not cutoff)
-        (progn
-          (when (and before (> (hash-table-count before) 0))
-            (remhash backend drover--aged)
-            (drover--aged-changed))
-          records)
-      (let ((aged (make-hash-table :test #'equal))
-            (ids (make-hash-table :test #'equal)))
-        (dolist (record records)
-          (puthash (drover-session-id record) record ids))
-        (cl-labels ((aged-p (record seen)
-                      (if-let* ((parent (drover-session-parent record))
-                                (above (gethash parent ids))
-                                ((not (member parent seen))))
-                          (aged-p above (cons parent seen))
-                        (and (not (drover-session-parent record))
-                             (drover--aged-p record cutoff)))))
-          (dolist (record records)
-            (when (aged-p record nil)
-              (puthash (drover-session-id record) record aged))))
-        (unless (and (null before) (= (hash-table-count aged) 0))
-          (puthash backend aged drover--aged)
-          (unless (and before (drover--same-keys-p before aged))
-            (drover--aged-changed)))
-        (if (= (hash-table-count aged) 0)
-            records
-          (seq-remove (lambda (record) (gethash (drover-session-id record) aged)) records))))))
-
-(defun drover--same-keys-p (one other)
-  "Return non-nil when hash tables ONE and OTHER have the same keys."
-  (and (= (hash-table-count one) (hash-table-count other))
-       (catch 'differ
-         (maphash (lambda (key _) (unless (gethash key other) (throw 'differ nil))) one)
-         t)))
-
-(defun drover--parent-aged-p (backend parent cutoff table)
-  "Return non-nil when session PARENT of BACKEND aged past CUTOFF.
-As TABLE, BACKEND's aged records, holds it, else as the index's record
-of it tells, it or its own parent aged: a subagent goes with its root,
-whichever of them is reported first."
-  (let ((seen nil)
-        (aged nil))
-    (while (and parent (not aged) (not (member parent seen)))
-      (push parent seen)
-      (if (gethash parent table)
-          (setq aged t)
-        (let ((record (and drover--index
-                           (gethash (cons backend parent) (drover--index-records drover--index)))))
-          (setq parent (and record (drover-session-parent record)))
-          (when (and record (not parent))
-            (setq aged (drover--aged-p record cutoff))))))
-    aged))
-
-(defun drover--age-one (backend id record)
-  "Return RECORD, session ID of BACKEND, or nil once aged, then set aside.
-A subagent goes with its parent, aged when its parent is (see
-`drover--parent-aged-p').  A RECORD of nil, the session gone, leaves the
-aged ones too.  A session active again brings back its subagents set
-aside, reported changed."
-  (let* ((cutoff (drover-history-cutoff))
-         (table (and cutoff (drover--aged-table backend)))
-         (was (and table (gethash id table)))
-         (aged (and record table
-                    (if-let* ((parent (drover-session-parent record)))
-                        (drover--parent-aged-p backend parent cutoff table)
-                      (drover--aged-p record cutoff)))))
-    (cond (aged (puthash id record table)
-                (unless was (drover--aged-changed))
-                nil)
-          (t (when was
-               (remhash id table)
-               (drover--aged-changed)
-               ;; Its subagents set aside come back with it.
-               (let ((children nil))
-                 (maphash (lambda (child aged)
-                            (when (equal (drover-session-parent aged) id)
-                              (push child children)))
-                          table)
-                 (dolist (child children)
-                   (drover-backend-changed backend child))))
-             record))))
-
-(defun drover--aged-sessions ()
-  "Return the records aged past `drover-history-days', of backends registered."
-  (let ((sessions nil))
-    (maphash (lambda (backend table)
-               (when (assq backend drover--backends)
-                 (maphash (lambda (_ record) (push record sessions)) table)))
-             drover--aged)
-    sessions))
-
-(defun drover--aged-changed ()
-  "Note that the aged sessions changed: lists showing older sessions redraw."
-  (drover--fetched-changed))
-
-(defun drover--age-check ()
-  "Report the live sessions aged past `drover-history-days' meanwhile.
-Their backends' records go aside as reported (see `drover--age-one')."
-  (drover-with-reporting "aged sessions"
-    (when-let* ((cutoff (drover-history-cutoff))
-                (index drover--index))
-      (let ((keys nil))
-        ;; Every key first: asking the index anything brings it up to date.
-        (maphash (lambda (key record)
-                   (when (if-let* ((parent (drover-session-parent record)))
-                             ;; Its subagents go with it.
-                             (drover--parent-aged-p (car key) parent cutoff (drover--aged-table (car key)))
-                           (drover--aged-p record cutoff))
-                     (push key keys)))
-                 (drover--index-records index))
-        (dolist (key keys)
-          (drover-backend-changed (car key) (cdr key)))))))
-
-(defun drover--watch-aging ()
-  "Look for sessions aged meanwhile every `drover-age-check-interval' seconds."
-  (unless (timerp drover--age-timer)
-    (setq drover--age-timer (run-with-timer drover-age-check-interval drover-age-check-interval
-                                            #'drover--age-check))))
-
 (defun drover--registration-rank (backend)
   "Return how many of the registered backends were registered before BACKEND."
   (or (seq-position (reverse (drover-backends)) backend)
@@ -3392,8 +3216,7 @@ its ARCHIVED set."
                              (and drover-show-archived
                                   (find (drover-archived-sessions)))
                              (and drover-show-history
-                                  (or (when-let* ((table (gethash backend drover--aged)))
-                                        (gethash id table))
+                                  (or (drover--aged-session backend id)
                                       (find (and (assq backend drover--backends)
                                                  (progn (drover--fetched-current)
                                                         (alist-get backend drover--history)))))))))
@@ -4153,6 +3976,187 @@ something changed."
         (when (or changed moved (drover--index-cyclic drover--index))
           (let ((drover-changed-sessions (drover--index-changes drover--index changed moved)))
             (drover-run-hook-reporting 'drover-changed-hook)))))))
+
+;;;; Sessions aged into the older ones
+
+;; Whatever its backend, a session of this host closed and idle for
+;; `drover-history-days' leaves the live sessions for the older ones,
+;; which lists show on demand.  Drover moves it as its backend lists it:
+;; the backends list what they follow, and drover keeps the aged records
+;; aside, served with the older sessions backends fetch.
+
+(defcustom drover-history-days nil
+  "Days after which a closed session counts as older, whatever its harness.
+A session of this host idle for longer, no turn running, no work left
+running and no buffer showing it, is listed among the older sessions,
+which lists show on demand (see `drover-show-history'), its subagents
+with it; nil lists them all.  Claude Code deletes its transcripts after
+its own `cleanupPeriodDays', 30 by default."
+  :type '(choice (const :tag "List them all" nil) natnum)
+  :group 'drover)
+
+(defconst drover-age-check-interval 300
+  "Seconds between two looks at the live sessions for those aged meanwhile.")
+
+(defvar drover--aged (make-hash-table :test #'eq)
+  "The records aged past `drover-history-days', by backend.
+Each value is a hash table of the records by session identifier.")
+
+(defvar drover--age-timer nil
+  "The timer looking for sessions aged meanwhile, or nil.")
+
+(defun drover-history-cutoff (&optional now)
+  "Return the time before which a closed session counts as older, or nil.
+As `drover-history-days' says, from NOW, a float time, by default the
+current time; nil when every session is listed."
+  (and drover-history-days
+       (- (or now (float-time)) (* 86400 drover-history-days))))
+
+(defun drover--aged-p (record cutoff)
+  "Return non-nil when RECORD, a root, aged past CUTOFF, a float time.
+A session of this host, idle or done, no work left running, last active
+before CUTOFF, its buffer not live: what a front end shows stays."
+  (and cutoff
+       (null (drover-session-host record))
+       (memq (drover-session-status record) '(idle done))
+       (not (drover-session-busy-p record))
+       (< (or (drover-session-updated record) 0) cutoff)
+       (not (drover-session-buffer record))))
+
+(defun drover--aged-table (backend)
+  "Return the table of the aged records of BACKEND, made when missing."
+  (or (gethash backend drover--aged)
+      (puthash backend (make-hash-table :test #'equal) drover--aged)))
+
+(defun drover--age (backend records)
+  "Return RECORDS of BACKEND but those aged, which go aside.
+They replace those set aside before.  A subagent goes with its parent
+\(see `drover--aged-p')."
+  (let ((cutoff (drover-history-cutoff))
+        (before (gethash backend drover--aged)))
+    (if (not cutoff)
+        (progn
+          (when (and before (> (hash-table-count before) 0))
+            (remhash backend drover--aged)
+            (drover--aged-changed))
+          records)
+      (let ((aged (make-hash-table :test #'equal))
+            (ids (make-hash-table :test #'equal)))
+        (dolist (record records)
+          (puthash (drover-session-id record) record ids))
+        (cl-labels ((aged-p (record seen)
+                      (if-let* ((parent (drover-session-parent record))
+                                (above (gethash parent ids))
+                                ((not (member parent seen))))
+                          (aged-p above (cons parent seen))
+                        (and (not (drover-session-parent record))
+                             (drover--aged-p record cutoff)))))
+          (dolist (record records)
+            (when (aged-p record nil)
+              (puthash (drover-session-id record) record aged))))
+        (unless (and (null before) (= (hash-table-count aged) 0))
+          (puthash backend aged drover--aged)
+          (unless (and before (drover--same-keys-p before aged))
+            (drover--aged-changed)))
+        (if (= (hash-table-count aged) 0)
+            records
+          (seq-remove (lambda (record) (gethash (drover-session-id record) aged)) records))))))
+
+(defun drover--same-keys-p (one other)
+  "Return non-nil when hash tables ONE and OTHER have the same keys."
+  (and (= (hash-table-count one) (hash-table-count other))
+       (catch 'differ
+         (maphash (lambda (key _) (unless (gethash key other) (throw 'differ nil))) one)
+         t)))
+
+(defun drover--parent-aged-p (backend parent cutoff table)
+  "Return non-nil when session PARENT of BACKEND aged past CUTOFF.
+As TABLE, BACKEND's aged records, holds it, else as the index's record
+of it tells, it or its own parent aged: a subagent goes with its root,
+whichever of them is reported first."
+  (let ((seen nil)
+        (aged nil))
+    (while (and parent (not aged) (not (member parent seen)))
+      (push parent seen)
+      (if (gethash parent table)
+          (setq aged t)
+        (let ((record (and drover--index
+                           (gethash (cons backend parent) (drover--index-records drover--index)))))
+          (setq parent (and record (drover-session-parent record)))
+          (when (and record (not parent))
+            (setq aged (drover--aged-p record cutoff))))))
+    aged))
+
+(defun drover--age-one (backend id record)
+  "Return RECORD, session ID of BACKEND, or nil once aged, then set aside.
+A subagent goes with its parent, aged when its parent is (see
+`drover--parent-aged-p').  A RECORD of nil, the session gone, leaves the
+aged ones too.  A session active again brings back its subagents set
+aside, reported changed."
+  (let* ((cutoff (drover-history-cutoff))
+         (table (and cutoff (drover--aged-table backend)))
+         (was (and table (gethash id table)))
+         (aged (and record table
+                    (if-let* ((parent (drover-session-parent record)))
+                        (drover--parent-aged-p backend parent cutoff table)
+                      (drover--aged-p record cutoff)))))
+    (cond (aged (puthash id record table)
+                (unless was (drover--aged-changed))
+                nil)
+          (t (when was
+               (remhash id table)
+               (drover--aged-changed)
+               ;; Its subagents set aside come back with it.
+               (let ((children nil))
+                 (maphash (lambda (child aged)
+                            (when (equal (drover-session-parent aged) id)
+                              (push child children)))
+                          table)
+                 (dolist (child children)
+                   (drover-backend-changed backend child))))
+             record))))
+
+(defun drover--aged-session (backend id)
+  "Return the record of session ID of BACKEND set aside as aged, or nil."
+  (when-let* ((table (gethash backend drover--aged)))
+    (gethash id table)))
+
+(defun drover--aged-sessions ()
+  "Return the records aged past `drover-history-days', of backends registered."
+  (let ((sessions nil))
+    (maphash (lambda (backend table)
+               (when (assq backend drover--backends)
+                 (maphash (lambda (_ record) (push record sessions)) table)))
+             drover--aged)
+    sessions))
+
+(defun drover--aged-changed ()
+  "Note that the aged sessions changed: lists showing older sessions redraw."
+  (drover--fetched-changed))
+
+(defun drover--age-check ()
+  "Report the live sessions aged past `drover-history-days' meanwhile.
+Their backends' records go aside as reported (see `drover--age-one')."
+  (drover-with-reporting "aged sessions"
+    (when-let* ((cutoff (drover-history-cutoff))
+                (index drover--index))
+      (let ((keys nil))
+        ;; Every key first: asking the index anything brings it up to date.
+        (maphash (lambda (key record)
+                   (when (if-let* ((parent (drover-session-parent record)))
+                             ;; Its subagents go with it.
+                             (drover--parent-aged-p (car key) parent cutoff (drover--aged-table (car key)))
+                           (drover--aged-p record cutoff))
+                     (push key keys)))
+                 (drover--index-records index))
+        (dolist (key keys)
+          (drover-backend-changed (car key) (cdr key)))))))
+
+(defun drover--watch-aging ()
+  "Look for sessions aged meanwhile every `drover-age-check-interval' seconds."
+  (unless (timerp drover--age-timer)
+    (setq drover--age-timer (run-with-timer drover-age-check-interval drover-age-check-interval
+                                            #'drover--age-check))))
 
 ;;;; View settings
 
