@@ -2340,7 +2340,7 @@ A refusal is told, and the title stays the shell's."
           (should-not requests)
           (drover-agent-shell-test-initialize shell "thread-1")
           (with-current-buffer shell
-            (drover-agent-shell--on-event '((:event . init-session))))
+            (drover-agent-shell--on-event '((:event . init-finished))))
           (should (equal (mapcar (lambda (request) (plist-get request :request)) requests)
                          '(((:method . "session/set_title")
                             (:params (sessionId . "thread-1") (title . "Probe the login")))))))))))

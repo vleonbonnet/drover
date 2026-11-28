@@ -1186,8 +1186,8 @@ viewport does."
         ('session-title-changed
          (when-let* ((session (drover-agent-shell--buffer-session)))
            (drover-follow-title session)))
-        ;; A title given before the session began.
-        ('init-session
+        ;; A title given before the shell was initialized.
+        ('init-finished
          (drover-agent-shell--tell-title (current-buffer)))
         ('session-selected
          ;; Another conversation, whose activity is its own.
