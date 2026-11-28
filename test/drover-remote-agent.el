@@ -93,6 +93,8 @@
 (defvar org-id-locations-file)
 (defvar org-agenda-files)
 (defvar org-todo-keywords)
+(defvar drover-items-fresh-interval)
+(defvar drover-remote-items-check-delay)
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
 (declare-function drover-items-set "drover-items" (session items review))
 (declare-function drover-items-list-of "drover-items" (session))
@@ -694,6 +696,37 @@ noted, and their cancellations."
            (insert (plist-get args :text)))
          (find-file-noselect file)
          (funcall reply (list :file file))))
+      ("org-todo"
+       ;; The heading of ID HEADING, in the Org file NAME of its own
+       ;; directory, takes the state STATE, as Org's commands set one:
+       ;; in its buffer, saved or not.
+       (require 'org)
+       (let ((file (expand-file-name (plist-get args :name)
+                                     (or (getenv "DROVER_AGENT_DIR") default-directory))))
+         (with-current-buffer (find-file-noselect file)
+           (org-with-wide-buffer
+            (goto-char (point-min))
+            (re-search-forward (format "^[ \t]*:ID:[ \t]+%s[ \t]*$" (regexp-quote (plist-get args :heading))))
+            (org-back-to-heading t)
+            (let ((org-log-done nil) (org-log-into-drawer nil) (org-todo-log-states nil))
+              (org-todo (plist-get args :state))))
+           (when (plist-get args :save)
+             (let ((save-silently t)) (save-buffer))))
+         (funcall reply (list :ok t))))
+      ("items-goes"
+       ;; The item N of the list of session ID goes to GOES, as its
+       ;; user says in its side list there.
+       (require 'drover-items)
+       (drover-items-set-goes (drover-items--key (drover-index-session (cons 'fake (plist-get args :id))))
+                              (plist-get args :n) (intern (plist-get args :goes)))
+       (funcall reply (list :ok t)))
+      ("items-tell"
+       ;; The review of the list of session ID is over, its user having
+       ;; applied where its items go there.
+       (require 'drover-items)
+       (let ((record (drover-index-session (cons 'fake (plist-get args :id)))))
+         (drover-items-tell record (drover-items--key record)))
+       (funcall reply (list :ok t)))
       ("items-set"
        ;; The list of session ID given ITEMS, as its agent gives them,
        ;; each [TITLE STATUS HEADING NUMBER], the last two when it has a
@@ -1190,6 +1223,10 @@ A batch Emacs waiting longer does not wake for timers armed meanwhile."
           drover-transcript-engines (append (and (getenv "DROVER_AGENT_CLAUDE") '(claude-code))
                                             (and (getenv "DROVER_AGENT_CODEX") '(codex)))
           drover-refresh-delay 0.02
+          ;; What changes with no word to it, a heading in Org, a session
+          ;; serving one, is looked at often, a test waiting for it.
+          drover-items-fresh-interval 0.3
+          drover-remote-items-check-delay 0.2
           ;; Its headings are those of the Org files a test has it
           ;; write, never the user's ID locations nor agenda.
           org-id-locations-file (expand-file-name "id-locations" dir)

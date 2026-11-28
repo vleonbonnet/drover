@@ -92,6 +92,7 @@
 (declare-function drover-remote-items-key-state "drover-remote-items" (key))
 (declare-function drover-remote-items-read-key "drover-remote-items" (key &optional callback wait))
 (declare-function drover-remote-items-want "drover-remote-items" (key))
+(declare-function drover-remote-items-keep-fresh "drover-remote-items" (key))
 (declare-function drover-remote-items-review-since "drover-remote-items" (session))
 (declare-function drover-remote-items-refusal "drover-remote-items" (session &optional action))
 (declare-function drover-remote-items-set-goes "drover-remote-items" (session number goes))
@@ -719,6 +720,21 @@ while a fetch is awaited."
     (drover-keep-fetched '(archived) drover-items-archived-fetch-age)
     (drover-fetch-pending-p 10)))
 
+(defun drover-items-fetch-gone (keys)
+  "Fetch the archived sessions again when a session among KEYS is listed no more.
+KEYS are the keys of sessions told with the items of a list of this
+host; while `drover-changed-hook' runs, which tells the sessions that
+changed.  A session archived leaves the live ones at once, and is known
+as archived only once the archived sessions are fetched again, which
+`drover-items-want-archived' does every five minutes at most: its item
+would show no session meanwhile.  Fetched, it has what depends on
+`drover-fetched-serial' drawn or told again."
+  (when (and (consp drover-changed-sessions)
+             (seq-some (lambda (key) (and (member key keys) (null (drover-index-session key))))
+                       drover-changed-sessions))
+    ;; Whenever they were fetched last: that fetch knew nothing of this one.
+    (drover-keep-fetched '(archived))))
+
 (defun drover-items-link-text (item)
   "Return the link of ITEM as Org writes it, [[TARGET][DESCRIPTION]], or nil."
   (when-let* ((link (plist-get item :link)))
@@ -726,17 +742,21 @@ while a fetch is awaited."
         (format "[[%s][%s]]" (car link) (cdr link))
       (format "[[%s]]" (car link)))))
 
-(defun drover-items--refresh (list)
+(defun drover-items--refresh (list &optional known)
   "Bring the statuses of the items of LIST with a heading up to date.
 As their headings tell them now (see `drover-items-item-status'), and
 the titles of those headings; and the session an item records by its
 key, by its conversation once its engine tells it, which names it after
 its buffer closed.  Return non-nil when one changed, LIST then changed
-now.  The list of another host is as that host told it."
+now.  The list of another host is as that host told it.  With KNOWN,
+no heading is read: those read before, whose buffers did not change
+since, alone tell their items (see `drover-task-known-info')."
   (let ((changed nil))
     (unless (plist-get list :host)
       (dolist (item (plist-get list :items))
-        (when-let* ((info (drover-items-heading-info item)))
+        (when-let* ((info (if known
+                              (and (plist-get item :heading) (drover-task-known-info (plist-get item :heading)))
+                            (drover-items-heading-info item))))
           (let ((status (drover-task-org-status info))
                 (title (and (stringp (plist-get info :title)) (drover-bound-line (plist-get info :title) 300))))
             (unless (and (eq status (plist-get item :status)) (equal title (plist-get item :heading-title)))
@@ -793,6 +813,91 @@ are brought up to date then, and kept."
                                      (set-marker marker nil))
                                    (when (zerop (cl-decf left))
                                      (funcall finish))))))))
+
+;;;; Lists kept fresh
+
+;; A heading changes state in Org with no word to drover: no hook tells
+;; it, and a buffer changes for many reasons.  So the lists someone
+;; looks at are looked at again every few seconds: the list the side
+;; list shows, and the lists of this host other hosts follow (see
+;; `drover-items-followed-functions').  A look costs a lookup for each
+;; heading whose buffer did not change; the headings of a buffer that
+;; changed are read again, for `drover-items-heading-budget' seconds at
+;; most at a time.  The list of another host the side list shows is
+;; asked of its host again from the same timer, should a change told
+;; have been lost (see `drover-remote-items-keep-fresh').
+
+(defvar drover-items-fresh-interval 3
+  "Seconds between two looks at the lists shown or followed, for what changed.
+The headings of their items, whose state in Org changes with no word to
+drover, and the list of another host the side list shows.")
+
+(defconst drover-items-heading-budget 0.03
+  "Seconds at most headings are read again for, at a time.
+What is left is read a moment later, Emacs free meanwhile.")
+
+(defvar drover-items-followed-functions nil
+  "Functions returning the keys of the lists of this host to keep fresh.
+Each is called with no argument, and returns the keys of conversations
+whose lists someone follows though no view shows them here, as other
+hosts do (see `drover-remote-items').  Their headings are looked at
+every `drover-items-fresh-interval' seconds.")
+
+(defvar drover-items--fresh-timer nil
+  "The timer looking at the lists shown or followed, or nil.")
+
+(defun drover-items--fresh-keys ()
+  "Return the keys of the lists to keep fresh.
+The list the side list shows in a window, of this host or another, and
+the lists of this host `drover-items-followed-functions' tell."
+  (let ((keys nil))
+    (run-hook-wrapped 'drover-items-followed-functions
+                      (lambda (function)
+                        (drover-with-reporting "items followed"
+                          (setq keys (append (funcall function) keys)))
+                        nil))
+    (when-let* ((buffer (drover-items--shown-p))
+                (key (with-current-buffer buffer (drover-items--shown-key))))
+      (push key keys))
+    (delete-dups keys)))
+
+(defun drover-items--keep-fresh ()
+  "Look at the lists shown or followed, and tell what changed; from a timer.
+The headings read before whose buffers changed since are read again,
+within `drover-items-heading-budget'; an item whose heading tells
+another status or title takes it, its list kept, views and the hosts
+following it told.  The list of another host is asked of its host
+again when it was read long ago.  With no list to look at, the timer
+stops, until one shows or is followed (see `drover-items-keep-fresh')."
+  (drover-with-reporting "items kept fresh"
+    (setq drover-items--fresh-timer nil)
+    (when-let* ((keys (drover-items--fresh-keys)))
+      (let ((deadline (+ (float-time) drover-items-heading-budget))
+            (behind nil))
+        (dolist (key keys)
+          (if (drover-items--there-p key)
+              (when (and (featurep 'drover-remote-items) (fboundp 'drover-remote-items-keep-fresh))
+                (drover-remote-items-keep-fresh key))
+            (when-let* ((list (drover-items--list key)))
+              (dolist (item (plist-get list :items))
+                (when-let* ((id (plist-get item :heading))
+                            ((drover-task-info-stale-p id)))
+                  (if (< (float-time) deadline)
+                      (drover-task-info id)
+                    (setq behind t))))
+              (when (drover-items--refresh list t)
+                (drover-items--keep)
+                (drover-items--changed key)))))
+        (setq drover-items--fresh-timer
+              (run-at-time (if behind 0.2 drover-items-fresh-interval) nil #'drover-items--keep-fresh))))))
+
+(defun drover-items-keep-fresh ()
+  "Have the lists shown or followed looked at every few seconds, from now on.
+For what shows a list or has one followed; see `drover-items--keep-fresh',
+which stops by itself once no list is shown nor followed."
+  (unless (timerp drover-items--fresh-timer)
+    (setq drover-items--fresh-timer
+          (run-at-time drover-items-fresh-interval nil #'drover-items--keep-fresh))))
 
 ;;;; Reviews
 
@@ -1672,6 +1777,8 @@ The headings of another host's list are that host's to look for."
 
 (defun drover-items--draw ()
   "Draw the side list anew for the session it shows, point kept on its item.
+What follows the user and the sessions is set up again, should it have
+been lost while the side list lived (see `drover-items--watch').
 The session's line, then, while its list waits for a review, a line
 saying so, then a line per item (see `drover-items--line'), its details
 under it, hidden unless they showed; a session without a list has one
@@ -1698,6 +1805,7 @@ was first shown."
                          windows))
          (shown (seq-keep (lambda (section) (and (not (oref section hidden)) (oref section value)))
                           (drover-items--sections))))
+    (drover-items--watch)
     ;; Before measuring, which is for the width the fringes leave.
     (mapc #'drover-list--set-up-side-window windows)
     (drover-list--measure-begin)
@@ -1807,6 +1915,9 @@ shown again."
         (if (not (drover-items--shown-p))
             (setq drover-items--stale t)
           (pcase-let ((`(,serial ,keys ,headings) drover-items--drawn))
+            ;; A list of this host: its sessions are this host's to know.
+            (unless (drover-items--there-p (drover-items--shown-key))
+              (drover-items-fetch-gone keys))
             (when (or (eq drover-changed-sessions t)
                       (not (eql serial (drover-fetched-serial)))
                       (seq-some (lambda (key)
@@ -1826,6 +1937,7 @@ Or what it shows, while no window showed it.  On its
       (with-current-buffer (window-buffer window)
         (when (derived-mode-p 'drover-items-mode)
           (drover-list--set-up-side-window window)
+          (drover-items-keep-fresh)
           (when (or drover-items--stale
                     (not (eql drover-items--width (drover-list--line-width))))
             (drover-items--draw)))))))
@@ -2008,7 +2120,13 @@ window shows the side list."
       (setq drover-items--follow-timer (run-with-idle-timer 0.1 nil #'drover-items--follow-now)))))
 
 (defun drover-items--watch ()
-  "Follow the user, the sessions and the themes while the side list lives."
+  "Follow the user, the sessions, the themes and Org while the side list lives.
+As its mode starts, and again each time it is drawn: these hooks are
+global, and nothing else puts them back for a side list that lives on.
+Seen on 2026-11-28: a side list alive for days had lost them, followed
+nothing, and showed another session's list only once hidden and shown
+again."
+  (drover-items-keep-fresh)
   (add-hook 'post-command-hook #'drover-items--follow-soon)
   (add-hook 'window-selection-change-functions #'drover-items--follow-soon)
   (add-hook 'window-buffer-change-functions #'drover-items--follow-soon)
@@ -2016,19 +2134,24 @@ window shows the side list."
   (add-hook 'enable-theme-functions #'drover-items--face-changed)
   (add-hook 'disable-theme-functions #'drover-items--face-changed))
 
-(defun drover-items--unwatch ()
+(defun drover-items--unwatch (&optional whatever)
   "Stop following the user, the sessions and the themes.
-On the `kill-buffer-hook' and `change-major-mode-hook' of the side list."
+On the `kill-buffer-hook' and `change-major-mode-hook' of a buffer of
+the side list's mode: when that buffer is the side list, or no side
+list lives.  Another buffer of its mode going, as one made to look at
+the mode, leaves the side list followed.  With WHATEVER non-nil, the
+side list living or not."
   (drover-with-reporting "items side list"
-    (remove-hook 'post-command-hook #'drover-items--follow-soon)
-    (remove-hook 'window-selection-change-functions #'drover-items--follow-soon)
-    (remove-hook 'window-buffer-change-functions #'drover-items--follow-soon)
-    (remove-hook 'drover-changed-hook #'drover-items--on-change)
-    (remove-hook 'enable-theme-functions #'drover-items--face-changed)
-    (remove-hook 'disable-theme-functions #'drover-items--face-changed)
-    (when (timerp drover-items--follow-timer)
-      (cancel-timer drover-items--follow-timer))
-    (setq drover-items--follow-timer nil)))
+    (when (or whatever (memq (drover-items--buffer) (list nil (current-buffer))))
+      (remove-hook 'post-command-hook #'drover-items--follow-soon)
+      (remove-hook 'window-selection-change-functions #'drover-items--follow-soon)
+      (remove-hook 'window-buffer-change-functions #'drover-items--follow-soon)
+      (remove-hook 'drover-changed-hook #'drover-items--on-change)
+      (remove-hook 'enable-theme-functions #'drover-items--face-changed)
+      (remove-hook 'disable-theme-functions #'drover-items--face-changed)
+      (when (timerp drover-items--follow-timer)
+        (cancel-timer drover-items--follow-timer))
+      (setq drover-items--follow-timer nil))))
 
 ;;;; Commands of the side list
 
@@ -2494,6 +2617,8 @@ Hidden, it is drawn as a window shows it."
     (when-let* ((buffer (drover-items--buffer)))
       (with-current-buffer buffer
         (when (derived-mode-p 'drover-items-mode)
+          ;; What follows the user and the sessions may be gone with the older drover.
+          (drover-items--watch)
           (if (drover-items--shown-p)
               (drover-items--draw)
             (setq drover-items--stale t)))))))
@@ -2510,7 +2635,10 @@ The lists stay in their file."
           ;; The reviews other hosts told are still told.
           (and (fboundp 'drover-remote-items--row-review) #'drover-remote-items--row-review)))
   (remove-hook 'drover-items-changed-hook #'drover-items--refresh-views)
-  (drover-items--unwatch)
+  (drover-items--unwatch t)
+  (when (timerp drover-items--fresh-timer)
+    (cancel-timer drover-items--fresh-timer))
+  (setq drover-items--fresh-timer nil)
   nil)
 
 (provide 'drover-items)

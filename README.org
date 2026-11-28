@@ -804,6 +804,17 @@ The side list shows the list of the session you are on, and follows as that chan
 
 =*= itself, called from a buffer that tells no session, shows the session at point in the list of drover shown on the frame, as the menu acts on that session.  The side list then keeps that session until you move to a session's buffer, to the prompt or to a list.
 
+The side list shows what drover holds, with no key pressed:
+
+| What changes                                          | When it shows                                                                                      |
+|-------------------------------------------------------+----------------------------------------------------------------------------------------------------|
+| the list: its agent's tool, where an item goes, a review asked or over | at once                                                                           |
+| a session serving the heading of an item: it starts, works, ends | at once                                                                                 |
+| such a session is archived                            | it leaves the line at once, and comes back with the archive's glyph once its backend listed it     |
+| the state of a heading in Org, its schedule, its title | within 3 seconds (=drover-items-fresh-interval=), the buffer saved or not                         |
+
+Drover looks at the headings of the list shown every 3 seconds.  A look reads a heading again only when its Org buffer changed.  A file changed on disk shows once Emacs reverted its buffer.
+
 Its first line names the session, after the glyph of its status.  Then come the items, one line each, cut to the window's width as the sidebar cuts its rows.  There is no header line.
 
 | Part of a line       | What it shows                                                                                                      |
@@ -880,6 +891,13 @@ The host that runs a session keeps its list.  With =drover-remote-mode= (see [[*
 | =g=                           | the list is read from the owner again                                                                                                     |
 
 A list that changes on the owner shows on the other hosts without =g=: the owner tells the hosts that follow it, and each reads again the lists it showed.  The icon of a review shows on the session's row on every host.
+
+| What changes on the owner                                   | When it shows on the other host                                              |
+|-------------------------------------------------------------+------------------------------------------------------------------------------|
+| the list: its agent's tool, where an item goes, a review    | within a second                                                              |
+| a session serving the heading of an item, or archived       | within about 2 seconds                                                       |
+| the state of a heading in the owner's Org                   | within about 4 seconds: the owner looks at the headings of the lists that other hosts read, every 3 seconds |
+| anything, the owner's word lost, or the owner on a drover older than 2026-11-28 | within 30 seconds (=drover-remote-items-poll-interval=): the side list reads its list again while it shows |
 
 The side list needs no =g= when the link changes either.  While the owner cannot tell the list, a line says why: =Core is not connected=, or that Core runs an older drover.  The list shows by itself once the owner connects, comes back after its drover restarted, or tells that it keeps lists.  A read that failed is tried again after 5, 15 and 60 seconds (=drover-remote-items-retry-delays=) while the side list shows that session.
 

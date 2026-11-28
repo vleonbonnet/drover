@@ -909,6 +909,271 @@ window shows; and so while it is itself selected, or a minibuffer is."
     (drover-items)
     (should (equal (car (drover-items-test-lines)) "◐ Session s2"))))
 
+;;;; A list that changes while it shows
+
+;; Whatever changes what the side list shows of a list draws it again,
+;; no key pressed: the list kept (a tool, where an item goes, a review),
+;; the state of a heading in Org, the sessions serving a heading; and
+;; the side list goes on following the user.  The same tests run across
+;; hosts in drover-remote-items-test.el.
+
+(defun drover-items-test-shows (lines &optional seconds)
+  "Wait until the side list shows LINES, SECONDS at most, 5 by default.
+Timers run meanwhile, no key is pressed.  Return non-nil when it does."
+  (let ((deadline (+ (float-time) (or seconds 5))))
+    (while (and (not (equal (drover-items-test-lines) lines)) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    (equal (drover-items-test-lines) lines)))
+
+(defmacro drover-items-test-kept-fresh (&rest body)
+  "Run BODY over the fixture of sessions, lists looked at every twentieth of a second."
+  (declare (indent 0) (debug t))
+  `(let ((drover-items-fresh-interval 0.05))
+     (when (timerp drover-items--fresh-timer)
+       (cancel-timer drover-items--fresh-timer))
+     (setq drover-items--fresh-timer nil)
+     (unwind-protect
+         (drover-items-test-with-sessions ,@body)
+       (when (timerp drover-items--fresh-timer)
+         (cancel-timer drover-items--fresh-timer))
+       (setq drover-items--fresh-timer nil))))
+
+(defun drover-items-test-todo (file id state)
+  "Give the heading of ID in the Org FILE the state STATE, in its buffer, unsaved."
+  (with-current-buffer (find-buffer-visiting file)
+    (org-with-wide-buffer
+     (goto-char (point-min))
+     (re-search-forward (format "^:ID: %s$" id))
+     (org-back-to-heading t)
+     (let ((org-log-done nil) (org-todo-log-states nil))
+       (org-todo state)))))
+
+(ert-deftest drover-items-test-shows-the-list-changing ()
+  "The list of a session changing shows in the side list: a tool, where an item goes, a review.
+And what changed while the side list showed another session, as the
+user comes back."
+  (drover-items-test-kept-fresh
+    (let* ((s1 (drover-find 'fake "s1"))
+           (key (drover-items--key s1)))
+      (drover-items)
+      (should (equal (drover-items-test-lines)
+                     '("· Session s1" "§ Waits for your review"
+                       "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+      ;; Its agent gives an item with the tool.
+      (drover-items-set s1 (list (list :title "Later" :status 'open)) nil)
+      (should (equal (last (drover-items-test-lines)) '("= o 6 Later")))
+      ;; Where an item goes is said elsewhere, as another host asks.
+      (drover-items-set-goes key 1 'session)
+      (should (equal (nth 2 (drover-items-test-lines)) "+ o 1 Cache key"))
+      ;; The review ends, the session told.
+      (drover-items-tell s1 key)
+      (should-not (member "§ Waits for your review" (drover-items-test-lines)))
+      (should (equal (nth 1 (drover-items-test-lines)) "+ o 1 Cache key"))
+      ;; One is asked again.
+      (drover-items-set s1 (list (list :id 4 :title "Rename" :status 'blocked)) t)
+      (should (equal (seq-take (drover-items-test-lines) 2) '("· Session s1" "§ Waits for your review")))
+      (should (equal (nth 5 (drover-items-test-lines)) "= x 4 Rename"))
+      ;; On another session, as commands and windows changing have it follow.
+      (should (memq #'drover-items--follow-soon (default-value 'post-command-hook)))
+      (switch-to-buffer other)
+      (drover-items--follow-now)
+      (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2")))
+      ;; Meanwhile the list of the first changes: an item, a heading done.
+      (drover-items-set s1 (list (list :title "Meanwhile" :status 'open)) nil)
+      (drover-items-test-todo file "H-WAITING" "DONE")
+      (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2")))
+      ;; Back: as it is now.
+      (switch-to-buffer drover-handoff-test-buffer)
+      (drover-items--follow-now)
+      (should (equal (drover-items-test-lines)
+                     '("· Session s1" "§ Waits for your review"
+                       "+ o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor" "= x 4 Rename" "= o 5 Benchmark"
+                       "= o 6 Later" "= o 7 Meanwhile"))))))
+
+(ert-deftest drover-items-test-shows-a-heading-changing-state ()
+  "The heading of an item changing state in Org shows in the side list, no key pressed.
+Nothing tells drover of it: the list shown is looked at every few
+seconds, its headings read again only when their buffer changed."
+  (drover-items-test-kept-fresh
+    (let ((reads 0)
+          (read (symbol-function 'drover-task-org-read)))
+      (drover-items)
+      (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor"))
+      (cl-letf (((symbol-function 'drover-task-org-read)
+                 (lambda (marker) (cl-incf reads) (funcall read marker))))
+        ;; Nothing changes: looked at, nothing is read.
+        (accept-process-output nil 0.3)
+        (should (timerp drover-items--fresh-timer))
+        (should (= reads 0))
+        ;; Its heading waited: done, in its buffer, not saved.
+        (drover-items-test-todo file "H-WAITING" "DONE")
+        (should (drover-items-test-shows
+                 '("· Session s1" "§ Waits for your review"
+                   "= o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+        ;; Read once, and kept: the list tells it to tools and to other hosts.
+        (should (= reads 1))
+        (should (eq (plist-get (nth 2 (plist-get (drover-items-list-of (drover-find 'fake "s1")) :items)) :status)
+                    'done))
+        (accept-process-output nil 0.3)
+        (should (= reads 1))
+        ;; To do again, then scheduled.
+        (drover-items-test-todo file "H-WAITING" "TODO")
+        (should (drover-items-test-shows
+                 '("· Session s1" "§ Waits for your review"
+                   "= o 1 Cache key" "  v 2 Old fix" "= o 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+        (with-current-buffer (find-buffer-visiting file)
+          (goto-char (point-min))
+          (re-search-forward "^\\*\\* TODO Hear from the vendor$")
+          (insert "\nSCHEDULED: <2026-12-03 Thu>"))
+        (should (drover-items-test-shows
+                 '("· Session s1" "§ Waits for your review"
+                   "= o 1 Cache key" "  v 2 Old fix" "= s 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+        ;; The heading gone from its file: its item keeps the status it had, and is looked for no more.
+        (with-current-buffer (find-buffer-visiting file)
+          (goto-char (point-min))
+          (re-search-forward "^:ID: H-WAITING$")
+          (delete-region (line-beginning-position) (line-end-position)))
+        (accept-process-output nil 0.3)
+        (should (equal (nth 4 (drover-items-test-lines)) "= s 3 Vendor"))
+        (should-not (drover-task-info-stale-p "H-WAITING"))
+        (drover-test-wait-commands)
+        ;; Hidden, a list no host follows is looked at no more: the timer stops.
+        (drover-items)
+        (accept-process-output nil 0.3)
+        (should-not (timerp drover-items--fresh-timer))
+        ;; Shown again, it is again.
+        (drover-items)
+        (should (timerp drover-items--fresh-timer))))))
+
+(ert-deftest drover-items-test-headings-read-a-little-at-a-time ()
+  "Headings whose buffer changed are read again for a moment at a time, never all at once."
+  (drover-items-test-kept-fresh
+    (let* ((s1 (drover-find 'fake "s1"))
+           (ids '("H-TODO" "H-STARTED" "H-WAITING" "H-SCHEDULED" "H-DONE" "H-CANCELED"))
+           (reads nil)
+           (read (symbol-function 'drover-task-org-read)))
+      (drover-items-set s1 (mapcar (lambda (id) (list :title id :status 'open :heading id)) ids) nil)
+      (drover-items)
+      (should (length= (drover-items-test-lines) 13))
+      (when (timerp drover-items--fresh-timer)
+        (cancel-timer drover-items--fresh-timer))
+      (setq drover-items--fresh-timer nil)
+      (with-current-buffer (find-buffer-visiting file)
+        (goto-char (point-max))
+        (insert "\n"))
+      (should (seq-every-p #'drover-task-info-stale-p ids))
+      ;; Each read takes longer than a look may: one is read a look.
+      (cl-letf (((symbol-function 'drover-task-org-read)
+                 (lambda (marker)
+                   (push (float-time) reads)
+                   (let ((end (+ (float-time) (* 2 drover-items-heading-budget))))
+                     (while (< (float-time) end)))
+                   (funcall read marker))))
+        (let ((drover-items-fresh-interval 1000))
+          (drover-items--keep-fresh)
+          (should (length= reads 1))
+          ;; The others a moment later, not an interval later.
+          (should (< (- (float-time (timer--time drover-items--fresh-timer)) (float-time)) 1))
+          (let ((deadline (+ (float-time) 10)))
+            (while (and (seq-some #'drover-task-info-stale-p ids) (< (float-time) deadline))
+              (accept-process-output nil 0.02)))
+          (should-not (seq-some #'drover-task-info-stale-p ids))
+          (should (length= reads 6))
+          ;; All read: the next look is an interval later.
+          (accept-process-output nil 0.4)
+          (should (> (- (float-time (timer--time drover-items--fresh-timer)) (float-time)) 500)))))))
+
+(ert-deftest drover-items-test-shows-the-sessions-of-an-item ()
+  "The sessions serving the heading of an item show in the side list as they change.
+One starting, working, ending, and archived."
+  (drover-items-test-kept-fresh
+    (let ((archived nil)
+          (fetched 0))
+      (cl-letf (((symbol-function 'drover-known-sessions)
+                 (lambda (&rest _) (append drover-test-sessions archived)))
+                ((symbol-function 'drover-keep-fetched)
+                 (lambda (kinds &optional age)
+                   (when (and (equal kinds '(archived)) (null age))
+                     (cl-incf fetched)))))
+        (cl-flet ((serve (id &rest properties)
+                    (setq drover-test-sessions
+                          (append (seq-remove (lambda (session) (equal (drover-session-id session) id))
+                                              drover-test-sessions)
+                                  (and properties
+                                       (list (apply #'drover-test-session id :engine 'handfake
+                                                    :engine-id (concat "conv-" id) properties)))))
+                    (drover-backend-changed 'fake id)
+                    (drover-changed-now)))
+          (drover-items)
+          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor"))
+          ;; One starts on the heading.
+          (drover-task-note-session '(fake . "s4") "H-WAITING")
+          (serve "s4" :status 'working :updated 10.0)
+          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor ◐"))
+          ;; It waits for the user, then ends.
+          (serve "s4" :status 'waiting :updated 11.0)
+          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor !"))
+          (serve "s4" :status 'done :updated 12.0)
+          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor ✓"))
+          (should (= fetched 0))
+          ;; Archived: listed no more, the archived sessions are fetched at once.
+          (serve "s4")
+          (should (= fetched 1))
+          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor"))
+          ;; Fetched, it shows as archived.
+          (setq archived (list (drover-test-session "s4" :engine 'handfake :engine-id "conv-s4"
+                                                    :status 'idle :archived 13.0)))
+          (drover--fetched-changed)
+          (drover--schedule-changed)
+          (drover-changed-now)
+          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor ▣"))
+          ;; A session of no item going fetches nothing.
+          (serve "s3")
+          (should (= fetched 1)))))))
+
+(ert-deftest drover-items-test-stays-followed ()
+  "The side list goes on following the user and the sessions while it lives.
+Seen on 2026-11-28: one alive for days followed nothing, its list of
+another session showing only once it was hidden and shown again."
+  (drover-items-test-kept-fresh
+    (cl-flet ((followed-p ()
+                (and (memq #'drover-items--follow-soon (default-value 'post-command-hook))
+                     (memq #'drover-items--follow-soon (default-value 'window-selection-change-functions))
+                     (memq #'drover-items--follow-soon (default-value 'window-buffer-change-functions))
+                     (memq #'drover-items--on-change drover-changed-hook)
+                     t)))
+      (drover-items)
+      (should (followed-p))
+      ;; Another buffer of its mode goes, as one made to look at the mode: it follows still.
+      (with-temp-buffer
+        (drover-items-mode))
+      (should (followed-p))
+      (switch-to-buffer other)
+      (drover-items--follow-now)
+      (should (equal (car (drover-items-test-lines)) "◐ Session s2"))
+      ;; What follows lost, as on that day: a drover loading over it puts it back,
+      (drover-items--unwatch t)
+      (should-not (followed-p))
+      (drover-items--redraw-loaded)
+      (should (followed-p))
+      ;; hidden then too,
+      (drover-items)
+      (drover-items--unwatch t)
+      (drover-items--redraw-loaded)
+      (should (followed-p))
+      ;; and so does drawing it, whatever draws it.
+      (drover-items)
+      (drover-items--unwatch t)
+      (drover-items-set (drover-find 'fake "s2") (list (list :title "More" :status 'open)) nil)
+      (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2" "= o 2 More")))
+      (should (followed-p))
+      (switch-to-buffer drover-handoff-test-buffer)
+      (drover-items--follow-now)
+      (should (equal (car (drover-items-test-lines)) "· Session s1"))
+      ;; Killed, it follows nothing more.
+      (kill-buffer (drover-items--buffer))
+      (should-not (followed-p)))))
+
 ;;;; Lines
 
 (ert-deftest drover-items-test-lines ()

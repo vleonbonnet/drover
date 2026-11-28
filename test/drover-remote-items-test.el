@@ -833,6 +833,224 @@ its transcript, under another key."
           (when (buffer-live-p buffer)
             (kill-buffer buffer)))))))
 
+;;;; A list that changes while it shows
+
+;; Whatever changes what a host tells of a list shows on the hosts
+;; showing it, no key pressed: the list kept (its agent's tool, where an
+;; item goes, a review), the state of a heading in Org, the sessions
+;; serving a heading.  Each test below shows the list of the agent's
+;; session s0, read, and never reads it again by itself: the agent
+;; tells.
+
+(defmacro drover-remote-items-test-shown (&rest body)
+  "Run BODY, the side list showing the list of the agent's session s0, read.
+The list given by `drover-remote-items-test-give'.  This host asks for
+no list by itself meanwhile: what shows, the agent told."
+  (declare (indent 0) (debug t))
+  `(let ((drover-remote-items-poll-interval 100000)
+         (drover-items-fresh-interval 0.2))
+     (drover-remote-items-test-with nil
+       (drover-remote-items-test-give)
+       (drover-remote-items-test-with-view
+         (drover-items)
+         (should (drover-remote-test-wait #'drover-remote-items-test-list))
+         (should (equal (drover-items-test-lines)
+                        '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ·")))
+         ,@body))))
+
+(defun drover-remote-items-test-shows (lines &optional timeout)
+  "Wait until the side list shows LINES, 10 seconds or TIMEOUT at most.
+Return non-nil when it does; no key is pressed meanwhile."
+  (drover-remote-test-wait (lambda () (equal (drover-items-test-lines) lines)) (or timeout 10)))
+
+(ert-deftest drover-remote-items-test-shows-the-list-changing ()
+  "The list its host keeps changing shows here: a tool, where an item goes, a review."
+  (drover-remote-items-test-shown
+    (let ((session (drover-remote-items-test-session)))
+      ;; Its agent gives an item with the tool.
+      (drover-remote-test-command "items-set" :id "s0" :review :false :items [["Benchmark" "open"]])
+      (should (drover-remote-items-test-shows
+               '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ·" "= o 4 Benchmark")))
+      ;; Its user says there where an item goes.
+      (drover-remote-test-command "items-goes" :id "s0" :n 1 :goes "session")
+      (should (drover-remote-items-test-shows
+               '("· Session s0" "+ o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ·" "= o 4 Benchmark")))
+      ;; The user says so here: shown at once, and kept there.
+      (with-current-buffer (drover-items--buffer)
+        (drover-items--set-goes (drover-items--find (drover-remote-items-test-list) 4) 'fork))
+      (should (equal (last (drover-items-test-lines)) '("Y o 4 Benchmark")))
+      (should (drover-remote-test-wait
+               (lambda () (equal (nth 3 (nth 3 (drover-remote-items-test-there))) "fork"))))
+      (drover-remote-items-test-settled)
+      (should (equal (last (drover-items-test-lines)) '("Y o 4 Benchmark")))
+      ;; A review is asked there.
+      (drover-remote-test-command "items-set" :id "s0" :review t :items [["Cache key" "open" :false 1]])
+      (should (drover-remote-items-test-shows
+               '("· Session s0" "§ Waits for your review"
+                 "+ o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ·" "Y o 4 Benchmark")))
+      (should (drover-items-review-since session))
+      ;; And ends there, its user applying where the items go.
+      (drover-remote-test-command "items-tell" :id "s0")
+      (should (drover-remote-test-wait
+               (lambda () (not (member "§ Waits for your review" (drover-items-test-lines)))) 10))
+      (should-not (drover-items-review-since session)))))
+
+(ert-deftest drover-remote-items-test-shows-a-heading-changing-state ()
+  "The heading of an item changing state in Org on its host shows here, nothing read by hand.
+Nothing tells drover of it there: its host looks at the headings of the
+lists other hosts read."
+  (drover-remote-items-test-shown
+    ;; Its heading waited: done, in its buffer there, not saved.
+    (drover-remote-test-command "org-todo" :name "there.org" :heading "H-WAITING" :state "DONE")
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor ·")))
+    (should (equal (mapcar #'drover-items-item-status (plist-get (drover-remote-items-test-list) :items))
+                   '(open done done)))
+    ;; Back to do, then canceled, saved.
+    (drover-remote-test-command "org-todo" :name "there.org" :heading "H-WAITING" :state "TODO")
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= o 3 Vendor ·")))
+    (drover-remote-test-command "org-todo" :name "there.org" :heading "H-WAITING" :state "CANCELED" :save t)
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "  d 3 Vendor ·")))
+    ;; Hidden meanwhile, it shows what its host holds as it shows again.
+    (drover-items)
+    (drover-remote-test-command "org-todo" :name "there.org" :heading "H-WAITING" :state "WAITING")
+    (should (drover-remote-test-wait
+             (lambda () (eq (drover-items-item-status (nth 2 (plist-get (drover-remote-items-test-list) :items)))
+                            'blocked))
+             10))
+    (drover-items)
+    (should (equal (drover-items-test-lines)
+                   '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ·")))))
+
+(ert-deftest drover-remote-items-test-shows-the-sessions-of-an-item ()
+  "The sessions serving the heading of an item show here as they change on its host.
+One starting, working, ending, and archived."
+  (drover-remote-items-test-shown
+    ;; The one serving it works.
+    (drover-remote-test-command "change" :ids ["s1"] :status "working" :now t)
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ◐")))
+    ;; Another starts on the heading there.
+    (drover-remote-test-command "task-session" :id "s2" :heading "H-WAITING")
+    (drover-remote-test-command "add" :ids ["s2"])
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ◐◐")))
+    ;; It ends.
+    (drover-remote-test-command "change" :ids ["s2"] :status "done" :now t)
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ✓◐")))
+    ;; And is archived: listed no more, it is told so.
+    (drover-archive (drover-remote-test-session "s2"))
+    (should (drover-remote-items-test-shows
+             '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor ◐▣")))
+    (let ((told (drover-items-sessions (nth 2 (plist-get (drover-remote-items-test-list) :items)))))
+      (should (equal (mapcar #'drover-session-id told) '((fake . "s1") (fake . "s2"))))
+      (should (drover-session-archived (nth 1 told))))))
+
+(ert-deftest drover-remote-items-test-back-to-a-list-told-meanwhile ()
+  "A list told while the side list shows another session shows as the user comes back.
+What its host told meanwhile, at once: this host read it as it was told."
+  (drover-remote-items-test-shown
+    ;; On another session of that host.
+    (with-current-buffer shown
+      (setq-local drover-session-at-point-function (lambda () (drover-remote-test-session "s1"))))
+    (drover-items--follow)
+    (should (drover-remote-items-test-shows '("· Session s1" "No items")))
+    ;; Meanwhile: an item more, a heading done, a review asked.
+    (drover-remote-test-command "items-set" :id "s0" :review t :items [["Later" "open"]])
+    (drover-remote-test-command "org-todo" :name "there.org" :heading "H-WAITING" :state "DONE")
+    (should (drover-remote-test-wait
+             (lambda ()
+               (let ((items (plist-get (drover-items-list-of (drover-remote-items-test-session)) :items)))
+                 (and (length= items 4) (eq (drover-items-item-status (nth 2 items)) 'done))))
+             10))
+    (should (equal (car (drover-items-test-lines)) "· Session s1"))
+    ;; Back, as commands and windows changing have it follow.
+    (with-current-buffer shown
+      (setq-local drover-session-at-point-function (lambda () (drover-remote-items-test-session))))
+    (should (memq #'drover-items--follow-soon (default-value 'post-command-hook)))
+    (drover-items--follow-now)
+    (should (equal (drover-items-test-lines)
+                   '("· Session s0" "§ Waits for your review"
+                     "= o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor ·" "= o 4 Later")))))
+
+(ert-deftest drover-remote-items-test-read-again-while-shown ()
+  "A list shown whose host told no change is read again after a while all the same.
+As a host of an older drover, which tells no heading changing state,
+or a change told that was lost."
+  (let ((drover-remote-items-poll-interval 0.5)
+        (drover-items-fresh-interval 0.2)
+        (on-message (symbol-function 'drover-remote-items-on-message))
+        (deaf nil))
+    (drover-remote-items-test-with nil
+      (drover-remote-items-test-give)
+      (drover-remote-items-test-with-view
+        (cl-letf (((symbol-function 'drover-remote-items-on-message)
+                   (lambda (&rest arguments) (unless deaf (apply on-message arguments)))))
+          (drover-items)
+          (should (drover-remote-test-wait #'drover-remote-items-test-list))
+          (setq deaf t)
+          (drover-remote-test-command "org-todo" :name "there.org" :heading "H-WAITING" :state "DONE")
+          (should (drover-remote-items-test-shows
+                   '("· Session s0" "= o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor ·")))
+          ;; Told the same again and again, it is not drawn anew.
+          (drover-remote-test-settle 0.4)
+          (let ((tick (with-current-buffer (drover-items--buffer) (buffer-chars-modified-tick)))
+                (read (plist-get (drover-remote-items--entry drover-remote-items-test-key) :read)))
+            (should (drover-remote-test-wait
+                     (lambda ()
+                       (> (plist-get (drover-remote-items--entry drover-remote-items-test-key) :read) read))
+                     10))
+            (should (= (with-current-buffer (drover-items--buffer) (buffer-chars-modified-tick)) tick)))
+          ;; Hidden, it is asked for no more.
+          (drover-items)
+          (drover-remote-test-settle 0.5)
+          (let ((read (plist-get (drover-remote-items--entry drover-remote-items-test-key) :read)))
+            (drover-remote-test-settle 1.5)
+            (should (= (plist-get (drover-remote-items--entry drover-remote-items-test-key) :read) read))))))))
+
+(ert-deftest drover-remote-items-test-told-by-digest ()
+  "A list told otherwise is read again: by its digest, else by when it changed."
+  (drover-remote-items-test-with nil
+    (drover-remote-items-test-give)
+    (let* ((key drover-remote-items-test-key)
+           (peer (drover-remote--peer "agent"))
+           (list (drover-remote-items-test-read))
+           (asked 0)
+           (told (lambda (&rest properties)
+                   (drover-remote-items-on-message
+                    peer (append (list :t "items" :k (vector (vector "fake" "s0")) :a :false) properties)))))
+      (should (stringp (plist-get list :digest)))
+      (cl-letf (((symbol-function 'drover-remote-items--read-again) (lambda (_key) (cl-incf asked))))
+        ;; The digest of the list held: nothing to read, whatever the time told.
+        (funcall told :u 1.0 :d (plist-get list :digest))
+        (should (= asked 0))
+        ;; Another: told otherwise, though the list kept there is as it was.
+        (funcall told :u (plist-get list :stamp) :d "00000000000000000000000000000000")
+        (should (= asked 1))
+        ;; No digest, as an older drover tells: by when it changed.
+        (funcall told :u (plist-get list :stamp))
+        (should (= asked 1))
+        (funcall told :u (1+ (plist-get list :stamp)))
+        (should (= asked 2))
+        ;; A digest that is none counts for none.
+        (funcall told :u (plist-get list :stamp) :d "<script>")
+        (should (= asked 2))
+        ;; A list read from an older drover holds none: by when it changed.
+        (plist-put (plist-get (drover-remote-items--entry key) :list) :digest nil)
+        (funcall told :u (plist-get list :stamp) :d "00000000000000000000000000000000")
+        (should (= asked 2))))
+    ;; The digest is another whenever something else is told.
+    (let ((items (vector (list :n 1 :st "open"))))
+      (should (equal (drover-remote-items--digest :false 1.0 items)
+                     (drover-remote-items--digest :false 1.0 (vector (list :n 1 :st "open")))))
+      (should-not (equal (drover-remote-items--digest :false 1.0 items)
+                         (drover-remote-items--digest :false 1.0 (vector (list :n 1 :st "done")))))
+      (should-not (equal (drover-remote-items--digest :false 1.0 items)
+                         (drover-remote-items--digest 2.0 1.0 items))))))
+
 ;;;; A link that opens, an owner that restarts
 
 (ert-deftest drover-remote-items-test-link-opens-after-the-view ()

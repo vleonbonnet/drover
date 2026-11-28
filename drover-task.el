@@ -536,14 +536,39 @@ ID is the one it was asked by, perhaps its ORIG_ID."
 What was read of it, while its buffer did not change since, else read
 now: from a buffer visiting its file, or the file the ID locations name
 for it (see `drover-task-org-marker').  Nil for a heading found in
-neither, which `drover-task-org-find' may look for."
+neither, which `drover-task-org-find' may look for; one read before and
+found no more is looked for with ripgrep, once."
   (let ((info (gethash id drover-task--infos)))
     (if (and info (not (plist-member info :missing)) (drover-task-org-fresh-p info))
         info
-      (when-let* ((marker (drover-task-org-marker id)))
-        (unwind-protect
-            (drover-task-read marker id)
-          (set-marker marker nil))))))
+      (if-let* ((marker (drover-task-org-marker id)))
+          (unwind-protect
+              (drover-task-read marker id)
+            (set-marker marker nil))
+        ;; Read before and found no more, its file closed or its heading
+        ;; gone: looked for as a pending one is, not at each call.
+        (when (and info (not (plist-member info :missing)))
+          (puthash id (list :missing (float-time)) drover-task--infos)
+          (drover-task--search id))
+        nil))))
+
+(defun drover-task-info-stale-p (id)
+  "Return non-nil when the heading of ID was read, and may tell something else now.
+Its buffer changed since, or is gone.  A lookup: nothing is read, and a
+heading never found, or found no more, is not looked for."
+  (let ((info (gethash id drover-task--infos)))
+    (and info
+         (not (plist-member info :missing))
+         (not (drover-task-org-fresh-p info)))))
+
+(defun drover-task-known-info (id)
+  "Return what was read of the heading of ID while it still tells it, or nil.
+A lookup: nothing is read (see `drover-task-info')."
+  (let ((info (gethash id drover-task--infos)))
+    (and info
+         (not (plist-member info :missing))
+         (drover-task-org-fresh-p info)
+         info)))
 
 (defun drover-task--read-pending ()
   "Read the pending headings, for 30 ms at most, then tell views what changed.
