@@ -583,14 +583,23 @@ is forgotten."
 ;; value evaluated; its printer, without `print-circle', prints a
 ;; structure again from every path reaching it.  A structure leading
 ;; back to what holds it prints with the square of what that holds.
+;;
+;; Counting the characters calls Lisp for each, which allocates, so
+;; garbage can be collected while Emacs prints.  A collection removes
+;; the entries of a weak table whose keys died, and Emacs's printer,
+;; which counted the table's entries as it began it, then reads past
+;; their end and crashes (Emacs 31.1).  What drover keeps holds such
+;; tables, and earlier tests leave dead keys in them.
 
 (defun drover-test-printed-length (object limit)
   "Return how many characters `prin1' writes for OBJECT, or nil past LIMIT.
-It prints whole, as Emacs prints an error's data, and stops at LIMIT."
+It prints whole, as Emacs prints an error's data, and stops at LIMIT.
+No garbage is collected meanwhile, the weak tables printing whole too."
   (let ((count 0)
         (print-length nil)
         (print-level nil)
-        (print-circle nil))
+        (print-circle nil)
+        (gc-cons-threshold most-positive-fixnum))
     (catch 'drover-test-printed-length
       (prin1 object (lambda (_char)
                       (when (> (setq count (1+ count)) limit)

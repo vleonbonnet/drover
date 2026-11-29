@@ -412,6 +412,25 @@ functions, have their setters defined with them."
     (should (>= (cdr extent) width))
     (should (<= (length cut) 41))))
 
+(ert-deftest drover-robustness-test-printed-length-of-weak-table ()
+  "A weak table whose keys died measures whole, collecting garbage held off.
+Each character the measure counts calls Lisp, which allocates; a
+collection then would empty the table under Emacs's printer."
+  (let ((table (make-hash-table :test #'eq :weakness 'key))
+        (keys nil)
+        (gc-cons-threshold 100000)
+        (gc-cons-percentage 0.0))
+    (dotimes (index 2000)
+      (let ((key (list index (make-string 10 ?x))))
+        (push key keys)
+        (puthash key index table)))
+    (let ((length (let ((print-length nil) (print-level nil) (print-circle nil))
+                    (length (prin1-to-string table)))))
+      ;; Collected now, the keys still held, nothing is due as they die.
+      (garbage-collect)
+      (setq keys nil)
+      (should (equal (drover-test-printed-length table (* 2 length)) length)))))
+
 (defun drover-robustness-test-help-echoes ()
   "Return the strings of the property `help-echo' in the current buffer."
   (let ((position (point-min))
