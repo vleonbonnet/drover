@@ -43,7 +43,10 @@
 ;; give them, and writes Org files of its own for their headings and
 ;; places, its ID locations and agenda its own; its cheap model answers
 ;; what a command says, and it tells the notices pending for a session,
-;; which Claude Code's hooks take on command.
+;; which Claude Code's hooks take on command.  With DROVER_AGENT_ORG set,
+;; it loads Org and its modules before it listens: done by its first
+;; command, that took Emacs 11 s with every processor busy, past the
+;; heartbeat's timeout, and its peer dropped it.
 ;; Its fake sessions fork in no window, the fork a session of their own,
 ;; compact, and hold prompts unsent, which "pending" sets and its
 ;; backend takes back.
@@ -1379,6 +1382,10 @@ A batch Emacs waiting longer does not wake for timers armed meanwhile."
     (drover-remote-agent--register)
     (when (getenv "DROVER_AGENT_OPENCODE")
       (drover-remote-agent--opencode))
+    (when (getenv "DROVER_AGENT_ORG")
+      ;; Org's mode loads `org-modules', its link types, as it first starts.
+      (require 'org)
+      (with-temp-buffer (org-mode)))
     (when-let* ((checkout (getenv "DROVER_AGENT_TASKS")))
       ;; A repository whose tasks it starts and finishes for its peers,
       ;; in sessions of its fake backend.

@@ -76,7 +76,7 @@ caller.  What drover tells the user is kept in
              (drover-anvil-log-file nil)
              (drover-anvil--jobs (make-hash-table :test #'equal)))
          (let ((process-environment (append ,environment
-                                            '("DROVER_AGENT_ACCESS=full" "DROVER_AGENT_LINKABLE=1")
+                                            '("DROVER_AGENT_ACCESS=full" "DROVER_AGENT_LINKABLE=1" "DROVER_AGENT_ORG=1")
                                             process-environment)))
            (drover-remote-test-connect (drover-remote-test-start-agent dir)))
          (drover-remote-test-wait (lambda () (drover-remote--peer-granted (drover-remote--peer "agent"))))
