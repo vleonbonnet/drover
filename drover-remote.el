@@ -424,9 +424,9 @@ it runs goals on its sessions for its peers, tells them as they change
 `drover-remote-goal'); \"task-agent\": a request `task' starting a
 session may name the agent it runs (:agent), refused when its harness
 does not offer it; \"items\": it keeps the lists of the items of its
-sessions for its peers (see `drover-remote-items'): it tells one, and
-the sessions whose lists wait for a review (request `items'), each list
-as it changes (message `items'), says where an item goes
+sessions for its peers (see `drover-remote-items'): it tells one
+\(request `items'), each list as it changes (message `items'), says
+where an item goes
 \(`items-goes'), applies the choices, with the places of headings by
 their Org IDs (`items-apply'), keeps the items an agent of the peer
 gives (`items-set'), and offers places to a peer reading none
@@ -1565,8 +1565,8 @@ STATE is the remote layer's."
 
 (defun drover-remote--follow (peer)
   "Follow what PEER tells as it changes, on the connection kept with it.
-Its goals, while this host shows goals, and its lists of items: the
-reviews waiting, which rows show, and the lists views show.  As PEER
+Its goals, while this host shows goals, and its lists of items, which
+views show.  As PEER
 grants this host access on that connection, and as a connection it
 granted access on before comes to be the one kept: PEER tells changes
 on the connection it was asked on, and what was asked on another is

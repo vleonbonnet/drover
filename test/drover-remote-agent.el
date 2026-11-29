@@ -96,7 +96,7 @@
 (defvar drover-items-fresh-interval)
 (defvar drover-remote-items-check-delay)
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
-(declare-function drover-items-set "drover-items" (session items review))
+(declare-function drover-items-set "drover-items" (session items))
 (declare-function drover-items-list-of "drover-items" (session))
 (declare-function drover-items-session-link "drover-items" (session))
 (declare-function drover-claude-code-notice-file "drover-claude-code" (id))
@@ -737,8 +737,7 @@ noted, and their cancellations."
                               (plist-get args :n) (intern (plist-get args :goes)))
        (funcall reply (list :ok t)))
       ("items-tell"
-       ;; The review of the list of session ID is over, its user having
-       ;; applied where its items go there.
+       ;; The user of session ID applied where its items go there.
        (require 'drover-items)
        (let ((record (drover-index-session (cons 'fake (plist-get args :id)))))
          (drover-items-tell record (drover-items--key record)))
@@ -746,7 +745,7 @@ noted, and their cancellations."
       ("items-set"
        ;; The list of session ID given ITEMS, as its agent gives them,
        ;; each [TITLE STATUS HEADING NUMBER], the last two when it has a
-       ;; heading and updates an item; REVIEW asks its user to review it.
+       ;; heading and updates an item.
        (require 'drover-items)
        (drover-changed-now)
        (drover-items-set
@@ -755,18 +754,16 @@ noted, and their cancellations."
                   (append (list :title (aref item 0) :status (intern (aref item 1)))
                           (and (length> item 2) (stringp (aref item 2)) (list :heading (aref item 2)))
                           (and (length> item 3) (natnump (aref item 3)) (list :id (aref item 3)))))
-                (plist-get args :items))
-        (plist-get args :review))
+                (plist-get args :items)))
        (funcall reply (list :ok t)))
       ("items"
-       ;; The list of session ID as it keeps it: since when it waits for
-       ;; a review, and each item as [NUMBER TITLE STATUS GOES PLACE SENT].
+       ;; The list of session ID as it keeps it: each item as
+       ;; [NUMBER TITLE STATUS GOES PLACE SENT].
        (require 'drover-items)
        (let* ((record (drover-index-session (cons 'fake (plist-get args :id))))
               (list (and record (drover-items-list-of record))))
          (funcall reply
-                  (list :asked (or (plist-get list :asked) :false)
-                        :items (vconcat
+                  (list :items (vconcat
                                 (mapcar (lambda (item)
                                           (vector (plist-get item :id) (plist-get item :title)
                                                   (symbol-name (plist-get item :status))
@@ -850,8 +847,7 @@ noted, and their cancellations."
                           (drover-items-set
                            (drover-index-session (cons 'fake id))
                            (mapcar (lambda (item) (list :title (aref item 0) :status (intern (aref item 1))))
-                                   items)
-                           nil))
+                                   items)))
                         (run-at-time away nil (lambda () (drover-remote-mode 1)))))))
       ("caps"
        ;; The capabilities it tells from now on, as an older drover updated:

@@ -100,9 +100,7 @@
 ;;
 ;; With `drover-show-archived', the list shows archived sessions too,
 ;; dimmed, after `opencode-archived-icon', in a group of their own when
-;; grouped by status.  A session whose list of items waits for a review
-;; shows `drover-list-review-icon' after its status (see
-;; `drover-list-review-function').
+;; grouped by status.
 ;;
 ;; Another side list may take the sidebar's look, and measure and cut
 ;; its lines with the functions of this file: `drover-list-sidebar-look',
@@ -1193,33 +1191,6 @@ the field `goal' is hidden."
        (drover-with-reporting "goal"
          (funcall drover-list-goal-function session form))))
 
-(defvar drover-list-review-function nil
-  "Function of a session returning since when its list of items waits for a review.
-A float, or nil while none waits: the session's row then shows
-`drover-list-review-icon' (see `drover-list--review-glyph').  It is
-called for every row drawn, so it must cost a lookup.  `drover-items'
-sets it.")
-
-(defcustom drover-list-review-icon "\U000F0756" ; nf-md-format_list_checks
-  "Icon telling that the list of items of a session waits for your review.
-It shows on the session's row, after its status, in the face
-`drover-list-review', and in the side list of items (see
-`drover-items').  A Nerd Font icon by default; any short string will
-do."
-  :type 'string
-  :group 'drover-list)
-
-(defface drover-list-review '((t :inherit opencode-session-status-waiting))
-  "Face of the icon telling that a session's list of items waits for a review."
-  :group 'drover-faces)
-
-(defun drover-list--review (session)
-  "Return since when the list of items of SESSION waits for a review, or nil.
-See `drover-list-review-function'."
-  (and drover-list-review-function
-       (drover-with-reporting "items review"
-         (funcall drover-list-review-function session))))
-
 (defun drover-list--attempt-text (session &optional any)
   "Return the attempt SESSION works in as its column shows it, or nil.
 Its number, then its label, of the task SESSION serves (see
@@ -1376,21 +1347,12 @@ when known."
                                (format "Archived %s ago" (opencode-format-age archived now))
                              "Archived"))))
 
-(defun drover-list--review-glyph (session)
-  "Return the glyph telling that the list of items of SESSION waits for a review.
-In a cell of its own, or nil while none waits (see
-`drover-list-review-function' and `drover-list-review-icon')."
-  (when (and (drover-list--review session) (not (string-empty-p drover-list-review-icon)))
-    (propertize (drover-list--icon (drover-face drover-list-review-icon 'drover-list-review))
-                'help-echo "Its list of items waits for your review")))
-
 (defun drover-list--icons (session metrics)
   "Return what comes before the title of SESSION: its glyphs and a space.
 The glyph of its status comes first, still for a session of a host not
 connected, whose status may be past, then, when subagents of SESSION are
 in the middle of a turn, or work its ended turn left running runs, the
-glyphs telling so, then, while its list of
-items waits for a review, the glyph telling so, then, when SESSION is
+glyphs telling so, then, when SESSION is
 archived, the glyph telling so; one space separates each.  METRICS give
 the cells of glyphs, the frames of animated ones, the active subagents
 of each session and the time."
@@ -1398,13 +1360,11 @@ of each session and the time."
                     (and (plist-get metrics :active)
                          (gethash (drover-session-key session) (plist-get metrics :active)))
                     metrics (drover-session-background session)))
-        (review (drover-list--review-glyph session))
         (archived (drover-list--archived-glyph session (plist-get metrics :now))))
     (concat (drover-list--status-glyph (drover-session-status session) metrics
                                        (drover-session-stale session))
             " "
             (and indicator (concat indicator " "))
-            (and review (concat review " "))
             (and archived (concat archived " ")))))
 
 (defun drover-list--title-face (state)
@@ -1823,7 +1783,6 @@ place, is the same row; see `drover-list--inputs'."
                 (plist-get metrics :frames))
         opencode-session-status-icons opencode-subagent-icons opencode-session-status-animations
         opencode-archived-icon opencode-session-status-animation-interval drover-list-context-bar-width
-        drover-list-review-icon
         ;; Printed with each row, so a digest of the harnesses, not them.
         (md5 (prin1-to-string (list drover-harnesses opencode-provider-icons drover-harness-default-icon
                                     drover-host drover-host-labels drover-host-icon drover-context-pie-icons)))
@@ -1845,9 +1804,8 @@ its prompt cache is live, the frame of its animated glyph, the age of
 its archiving and since when its host is not connected, the stamp of
 METRICS (see `drover-list--metrics-stamp'), its usage, which its
 cost shows (see `drover-list-usage-function'), the task it serves,
-whose project its project shows (see `drover-session-task'), its goal
-\(see `drover-list-goal-function'), and whether its list of items waits
-for a review (see `drover-list-review-function')."
+whose project its project shows (see `drover-session-task'), and its
+goal (see `drover-list-goal-function')."
   (let* ((now (plist-get metrics :now))
          (status (drover-session-status session))
          (archived (drover-session-archived session))
@@ -1866,8 +1824,7 @@ for a review (see `drover-list-review-function')."
             (plist-get metrics :stamp)
             (drover-list--usage session 'value)
             (drover-session-task session)
-            (drover-list--goal session 'value)
-            (and (drover-list--review session) t))))
+            (drover-list--goal session 'value))))
 
 (defun drover-list--same-inputs-p (a b &optional any-stamp)
   "Return non-nil when row inputs A and B are the same.

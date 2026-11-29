@@ -29,8 +29,7 @@
 ;;
 ;; The owner answers five requests of its peers telling the capability
 ;; `items': `items', the list of one of its sessions, and, followed
-;; with :follow, the sessions whose lists wait for a review, then a
-;; message `items' naming each list as it changes; `items-goes', where
+;; with :follow, a message `items' naming each list as it changes; `items-goes', where
 ;; the user says an item goes; `items-apply', the choices applied, with
 ;; the place of each heading, an Org ID this host must find among its
 ;; own Org files; `items-set', the items an agent of the peer gives;
@@ -40,8 +39,7 @@
 ;; it comes, and performed in no window, asking nothing.
 ;;
 ;; The viewer keeps what each host told, in memory: the lists it read,
-;; by the key here of their session, and the reviews waiting, which
-;; rows show.  A list is read as the side list shows its session, and
+;; by the key here of their session.  A list is read as the side list shows its session, and
 ;; again as its host tells it changed; a change asked shows at once, and
 ;; what the host kept once it answers.  Nothing is waited for.
 ;;
@@ -56,8 +54,13 @@
 ;; never answered stops counting after a while.
 ;;
 ;; Neither end loads `drover-items' before it has a list to tell or to
-;; show: a host of no list answers that it has none, and the rows of a
-;; host showing none tell the reviews through this file.
+;; show: a host of no list answers that it has none.
+;;
+;; Lists waited for a review of the user once, which hosts told one
+;; another: :a in a list and in a message `items', :reviews in an
+;; answer, :review in the items given.  A host tells none of them now,
+;; and reads none: what an older drover tells of a review is ignored,
+;; and one told nothing of it takes it that no review waits.
 
 ;;; Code:
 
@@ -95,7 +98,7 @@
 (declare-function drover-items-set-goes "drover-items" (key number goes))
 (declare-function drover-items-tell "drover-items" (session key))
 (declare-function drover-items-check "drover-items" (session given callback))
-(declare-function drover-items-set "drover-items" (session items review))
+(declare-function drover-items-set "drover-items" (session items &optional call))
 (declare-function drover-items-keep-fresh "drover-items" ())
 (declare-function drover-items-fetch-gone "drover-items" (keys))
 (declare-function drover-handoff-note-place "drover-handoff" (place))
@@ -120,10 +123,6 @@
 (defvar drover-items-followed-functions)
 (defvar drover-items-changed-hook)
 (defvar drover-handoff-places)
-(defvar drover-list-review-function)
-
-(defconst drover-remote-items-reviews-limit 200
-  "Sessions at most whose review waiting a host tells its peers.")
 
 (defconst drover-remote-items-sessions-limit 10
   "Sessions a host tells of an item at most.
@@ -193,11 +192,6 @@ It looks for headings among its Org files, from a process.")
 
 (defvar drover-remote-items--check-timer nil
   "The timer telling the followers the lists whose sessions changed, or nil.")
-
-(defvar drover-remote-items--told (make-hash-table :test #'equal)
-  "Since when the list of each session waits for a review, as last told.
-By the key of the session, for those told the followers in a message
-`items' (see `drover-remote-items--sessions-changed').")
 
 (defvar drover-remote-items--watched (make-hash-table :test #'equal)
   "The lists of this host peers read, by the key of their conversation.
@@ -279,17 +273,17 @@ SESSIONS when given, as `drover-items-sessions' tells them."
             :c (or (drover-remote--number (plist-get item :created)) :false)
             :u (or (drover-remote--number (plist-get item :updated)) :false)))))
 
-(defun drover-remote-items--digest (asked updated items)
-  "Return the digest of a list as told: ASKED, UPDATED and ITEMS, as they travel.
+(defun drover-remote-items--digest (updated items)
+  "Return the digest of a list as told: UPDATED and ITEMS, as they travel.
 A short string, another whenever a peer would be told something else of
 the list: an item, the status a heading gives one, a session serving
 one or its status.  A peer holding the list reads it again when told a
 digest that is not the one of the list it holds."
-  (secure-hash 'md5 (encode-coding-string (prin1-to-string (list asked updated items)) 'utf-8 t)))
+  (secure-hash 'md5 (encode-coding-string (prin1-to-string (list updated items)) 'utf-8 t)))
 
 (defun drover-remote-items--told-list (list)
   "Return what LIST, of this host, tells peers now, as a plist.
-:asked, :updated and :items as they travel, :digest, their digest, and
+:updated and :items as they travel, :digest, their digest, and
 what they depend on, as `drover-remote-items--watched' keeps it: :serial,
 :keys and :headings."
   (let* ((drover-items--serving (or drover-items--serving
@@ -302,10 +296,9 @@ what they depend on, as `drover-remote-items--watched' keeps it: :serial,
                                (push (drover-session-key session) keys))
                              (drover-remote-items--wire-item item sessions)))
                          (plist-get list :items))))
-         (asked (or (drover-remote--number (plist-get list :asked)) :false))
          (updated (or (drover-remote--number (plist-get list :updated)) 0)))
-    (list :asked asked :updated updated :items items
-          :digest (drover-remote-items--digest asked updated items)
+    (list :updated updated :items items
+          :digest (drover-remote-items--digest updated items)
           :serial (drover-fetched-serial)
           :keys (delete-dups keys)
           :headings (seq-uniq (seq-keep (lambda (item) (plist-get item :heading)) (plist-get list :items))))))
@@ -319,8 +312,8 @@ still fetched: asked again, it may tell more of them.  TOLD is what
     (list :k (drover-remote-items--wire-key (drover-session-key record))
           :ti (or (drover-remote--plain (drover-bound-line (format "%s" (drover-session-display-title record)) 300))
                   "")
-          :a (plist-get told :asked)
           :u (plist-get told :updated)
+          :w (or (and (natnump (plist-get list :whole)) (plist-get list :whole)) :false)
           :d (plist-get told :digest)
           :more (if more t :false)
           :items (plist-get told :items))))
@@ -382,24 +375,6 @@ Than they were last told: a second later, several checks made once."
     (setq drover-remote-items--check-timer
           (run-at-time drover-remote-items-check-delay nil #'drover-remote-items--tell))))
 
-(defun drover-remote-items--wire-reviews ()
-  "Return the sessions of this host whose lists wait for a review, as they travel.
-A vector of [KEY SINCE], `drover-remote-items-reviews-limit' at most."
-  (let ((reviews nil)
-        (count 0))
-    (when (drover-remote-items--kept-p)
-      (drover-remote-items--load)
-      (maphash (lambda (key list)
-                 (when-let* ((asked (drover-remote--number (plist-get list :asked))))
-                   (dolist (session (drover-items--session-keys key))
-                     (when-let* (((< count drover-remote-items-reviews-limit))
-                                 ((drover-remote--served session))
-                                 (wire (drover-remote-items--wire-key session)))
-                       (cl-incf count)
-                       (push (vector wire asked) reviews)))))
-               (drover-items--table-lists (drover-items-load))))
-    (vconcat (nreverse reviews))))
-
 (defun drover-remote-items--await-archived (then)
   "Call THEN once the archived sessions fetched arrived.
 Or after `drover-remote-items-wait' seconds: a backend may never answer."
@@ -418,27 +393,25 @@ Or after `drover-remote-items-wait' seconds: a backend may never answer."
   "Tell CONNECTION's peer, through REPLY, what MESSAGE asks of this host's lists.
 With its :key, the list of that session, false when it has none, once
 its headings were looked for; with :wait, once the archived sessions
-serving them arrived too.  With :follow, the sessions whose lists wait
-for a review, and the peer is told as a list changes, in messages
-`items'."
+serving them arrived too.  With :follow, the peer is told as a list
+changes, in messages `items'."
   (condition-case err
       (let* ((follow (eq (plist-get message :follow) t))
-             (reviews (and follow (list :reviews (drover-remote-items--wire-reviews))))
              (record (drover-remote-items--session message)))
         (when follow
           (puthash connection t drover-remote-items--followers)
           (add-hook 'drover-items-changed-hook #'drover-remote-items--list-changed)
           (add-hook 'drover-changed-hook #'drover-remote-items--sessions-changed))
         (cond
-         ((null (plist-get message :key)) (funcall reply reviews))
+         ((null (plist-get message :key)) (funcall reply nil))
          ((not record) (funcall reply nil "no such session here"))
-         ((not (drover-remote-items--kept-p)) (funcall reply (append reviews (list :list :false))))
+         ((not (drover-remote-items--kept-p)) (funcall reply (list :list :false)))
          (t
           (drover-remote-items--load)
           (let ((list (drover-items-list-of record))
                 (key (drover-session-key record)))
             (if (null list)
-                (funcall reply (append reviews (list :list :false)))
+                (funcall reply (list :list :false))
               (let ((pending (drover-items-want-archived list))
                     (tell (lambda ()
                             (drover-with-reporting "remote items"
@@ -448,11 +421,10 @@ for a review, and the peer is told as a list changes, in messages
                                      (told (drover-remote-items--told-list list)))
                                 (drover-remote-items--watch (plist-get list :key) told)
                                 (funcall reply
-                                         (append reviews
-                                                 (list :list (drover-remote-items--wire-list
-                                                              record list
-                                                              (drover-fetch-pending-p drover-remote-items-wait)
-                                                              told)))))))))
+                                         (list :list (drover-remote-items--wire-list
+                                                      record list
+                                                      (drover-fetch-pending-p drover-remote-items-wait)
+                                                      told))))))))
                 (drover-items-find-headings
                  list (lambda ()
                         (drover-with-reporting "remote items"
@@ -472,17 +444,6 @@ host; a list of another host changing here is that host's to tell."
       (cl-pushnew key drover-remote-items--changed :test #'equal)
       (unless drover-remote-items--timer
         (setq drover-remote-items--timer (run-at-time 0.1 nil #'drover-remote-items--tell))))))
-
-(defun drover-remote-items--untold (session)
-  "Return the key of the list of SESSION when its review is untold, else nil.
-SESSION is the key of a session.  Its review is untold when this host
-serves SESSION, its list waits for a review, and the followers were not
-told so of SESSION."
-  (when-let* ((record (car (drover-remote--served session)))
-              (key (drover-items--key record))
-              (asked (plist-get (drover-items--list key) :asked))
-              ((not (equal (gethash session drover-remote-items--told) asked))))
-    key))
 
 (defun drover-remote-items--watched-changed ()
   "Check the lists peers read whose sessions changed, and tell them if need be.
@@ -511,35 +472,19 @@ sessions changed: see `drover-remote-items--check'."
            drover-remote-items--watched))
 
 (defun drover-remote-items--sessions-changed ()
-  "Tell the followers the reviews of the sessions that came to show a list.
-A list is its conversation's, and the session showing a conversation
-changes: a terminal resuming it takes the place of the record of its
-transcript, under another key, which the followers were told nothing
-of.  And the lists peers read whose sessions changed are checked (see
-`drover-remote-items--watched-changed').  For `drover-changed-hook',
+  "Check the lists peers read whose sessions changed.
+See `drover-remote-items--watched-changed'.  For `drover-changed-hook',
 while a peer follows and lists are kept."
   (drover-with-reporting "remote items"
     (when (and (drover-remote-items--following-p)
                (featurep 'drover-items))
-      (drover-remote-items--watched-changed)
-      (let ((untold nil))
-        (if (eq drover-changed-sessions t)
-            (maphash (lambda (key list)
-                       (when (plist-get list :asked)
-                         (when (seq-some #'drover-remote-items--untold (drover-items--session-keys key))
-                           (push key untold))))
-                     (drover-items--table-lists (drover-items-load)))
-          (dolist (session drover-changed-sessions)
-            (when-let* ((key (drover-remote-items--untold session)))
-              (push key untold))))
-        (mapc #'drover-remote-items--list-changed untold)))))
+      (drover-remote-items--watched-changed))))
 
 (defun drover-remote-items--tell ()
-  "Tell the followers the lists that changed: their sessions, and their reviews.
+  "Tell the followers the lists that changed, and their sessions.
 A message `items' each: :k, the keys of the sessions showing its
-conversation that this host serves, :a, since when it waits for a
-review, or false, :u, when it changed last, and, for a list a peer
-read, :d, the digest of what is told of it now (see
+conversation that this host serves, :u, when it changed last, and,
+for a list a peer read, :d, the digest of what is told of it now (see
 `drover-remote-items--digest').  A list kept as it was whose sessions
 changed (see `drover-remote-items--check') is told only when its digest
 is another than the one last told."
@@ -572,7 +517,6 @@ is another than the one last told."
                          (or (member key changed)
                              (and told (not (equal (plist-get told :digest) (plist-get watch :digest))))))
                 (let ((message (append (list :t "items" :k sessions
-                                             :a (or (drover-remote--number (plist-get list :asked)) :false)
                                              :u (or (drover-remote--number (plist-get list :updated)) 0))
                                        (and told (list :d (plist-get told :digest))))))
                   (when told
@@ -580,10 +524,6 @@ is another than the one last told."
                                        :serial (plist-get told :serial) :keys (plist-get told :keys)
                                        :headings (plist-get told :headings))
                              drover-remote-items--watched))
-                  (dolist (session (drover-items--session-keys key))
-                    (if (plist-get list :asked)
-                        (puthash session (plist-get list :asked) drover-remote-items--told)
-                      (remhash session drover-remote-items--told)))
                   (dolist (connection (hash-table-keys drover-remote-items--followers))
                     (drover-remote--send connection message)))))))))))
 
@@ -815,15 +755,13 @@ no array of `drover-items-limit' items at most."
 (defun drover-remote-items--set (peer message finish)
   "Keep for PEER the items MESSAGE gives the list of one of this host's sessions.
 MESSAGE's :key names the session, its :items the items, as an agent of
-PEER gave them (see `drover-remote-items--given'), and :review, false
-to keep the list without asking the user to review it.  They are
+PEER gave them (see `drover-remote-items--given').  They are
 checked here, where their links and headings are (see
 `drover-items-check'): what refuses them is told, each item named, and
 nothing kept.  FINISH is the function of `drover-remote-items--once'."
   (drover-remote-items--load)
   (let* ((record (drover-remote-items--session message))
          (given (drover-remote-items--given (plist-get message :items)))
-         (review (not (eq (plist-get message :review) :false)))
          (title (and record (drover-bound-line (format "%s" (drover-session-display-title record)) 80))))
     (cond
      ((not record) (funcall finish (list :failure "no such session here")))
@@ -840,7 +778,7 @@ nothing kept.  FINISH is the function of `drover-remote-items--once'."
                    (funcall finish (list :refused (vconcat (mapcar (lambda (problem)
                                                                      (drover-bound-line problem 600))
                                                                    (seq-take (cdr result) 200)))))
-                 (let ((list (drover-quietly (drover-items-set record (car result) review))))
+                 (let ((list (drover-quietly (drover-items-set record (car result) t))))
                    (drover-remote--event peer 'items "gave the list of %s %d item%s" title (length given)
                                          (if (length= given 1) "" "s"))
                    (funcall finish (list :kept (length given))
@@ -929,10 +867,6 @@ a list a view wants: it is read once its host can tell it.")
 Each a plist: :tries, how many requests to follow it failed in a row,
 and :timer, the timer of the next try.")
 
-(defvar drover-remote-items--reviews (make-hash-table :test #'equal)
-  "The sessions of each host whose lists wait for a review, by the host's name.
-Each a hash table of since when, by the session's key there.")
-
 (defun drover-remote-items--offset (peer)
   "Return how far PEER's clock is ahead of this host's, in seconds."
   (or (when-let* ((connection (drover-remote--peer-connection peer)))
@@ -1002,29 +936,6 @@ answers were lost, and the list would never be read again."
     (if (and (> pending 0) since (< (- (float-time) since) drover-remote-items-timeout))
         pending
       0)))
-
-(defun drover-remote-items-review-since (session)
-  "Return since when the list of SESSION, of another host, waits for a review.
-As its host told, on this host's clock; nil when it does not.  A lookup:
-lists ask it of every row they draw."
-  (when-let* ((reviews (gethash (drover-session-host session) drover-remote-items--reviews)))
-    (gethash (drover-session-id session) reviews)))
-
-(defun drover-remote-items--row-review (session)
-  "Return since when the list of SESSION waits for a review, for a row of a list.
-A value of `drover-list-review-function', of this file alone: the lists
-of this host's sessions are told by `drover-items', which takes its
-place as it loads."
-  (and (drover-session-host session)
-       (drover-remote-items-review-since session)))
-
-(defun drover-remote-items--tell-rows ()
-  "Have the rows of lists tell the reviews other hosts told wait.
-When nothing tells them of reviews: without loading `drover-items',
-which a host of no list has no use for, and which tells them itself
-once loaded (see `drover-items-review-since')."
-  (unless (bound-and-true-p drover-list-review-function)
-    (setq drover-list-review-function #'drover-remote-items--row-review)))
 
 (defun drover-remote-items--refusal (key &optional action)
   "Return why the list of the session KEY, a key here, cannot be read, or nil.
@@ -1157,9 +1068,9 @@ when DATA names no session."
       (list :key (drover-remote-session-key name there)
             :host name
             :title (drover-remote--line (plist-get data :ti) 300)
-            :asked (drover-remote--time (plist-get data :a) offset)
             :updated (or (drover-remote--time (plist-get data :u) offset) 0)
             :stamp (drover-remote--number (plist-get data :u))
+            :whole (let ((whole (plist-get data :w))) (and (natnump whole) whole))
             :digest (drover-remote-items--told-digest (plist-get data :d))
             :more (eq (plist-get data :more) t)
             :items (and (vectorp items)
@@ -1169,20 +1080,6 @@ when DATA names no session."
                                       (puthash (plist-get item :id) t seen)
                                       item))
                                   (seq-take items drover-items-limit)))))))
-
-(defun drover-remote-items--review (name there since)
-  "Note that the list of the session THERE of the host NAME waits since SINCE.
-THERE is its key on NAME; SINCE nil when it does not wait.  Its rows
-are drawn again when that changed."
-  (let ((reviews (or (gethash name drover-remote-items--reviews)
-                     (puthash name (make-hash-table :test #'equal) drover-remote-items--reviews))))
-    (unless (equal (gethash there reviews) since)
-      (if (and since (or (gethash there reviews)
-                         (< (hash-table-count reviews) (* 2 drover-remote-items-reviews-limit))))
-          (puthash there since reviews)
-        (remhash there reviews))
-      (drover-remote-items--tell-rows)
-      (drover-views-changed (list (drover-remote-session-key name there))))))
 
 (defun drover-remote-items--install (key name data offset)
   "Keep DATA, the list the host NAME told of the session KEY, and show it.
@@ -1199,7 +1096,6 @@ the same again, by its digest, is kept and draws nothing."
     (if (and (consp data) (or (null list) (not (equal (plist-get list :key) key))))
         'invalid
       (drover-remote-items--note key :list list :read (float-time) :asked nil :failure nil :tries nil)
-      (drover-remote-items--review name (cdr key) (plist-get list :asked))
       (unless same
         (drover-items--changed key))
       list)))
@@ -1447,11 +1343,11 @@ true for a value that is neither a text nor a number, :unknown and
                wire))
            (seq-take given drover-items-limit))))
 
-(defun drover-remote-items-give (session given review callback)
+(defun drover-remote-items-give (session given callback)
   "Have the host of SESSION keep GIVEN, the items an agent gives its list.
 GIVEN is as `drover-items-check' takes it; that host checks it, where
-the links and headings of its items are, and keeps it.  REVIEW non-nil
-asks its user to review the list.  Nothing is waited for: CALLBACK gets
+the links and headings of its items are, and keeps it.  Nothing is
+waited for: CALLBACK gets
 \(:list LIST), the list as kept, or (:failure WHY), with :problems, what
 refuses each item, strings, when that host refused the items."
   (drover-remote-items--load)
@@ -1464,8 +1360,7 @@ refuses each item, strings, when that host refused the items."
         (drover-remote--request
          peer (list :op "items-set" :id (drover-remote--action-id peer)
                     :key (drover-remote--wire-key session)
-                    :items (drover-remote-items--wire-given given)
-                    :review (if review t :false))
+                    :items (drover-remote-items--wire-given given))
          (lambda (reply error)
            (drover-with-reporting "remote items"
              (let ((refused (and (not error) (drover-remote-items--refused reply))))
@@ -1492,36 +1387,9 @@ Those read, and those a view wanted while NAME could not tell them."
              drover-remote-items--lists)
     keys))
 
-(defun drover-remote-items--store-reviews (name value offset)
-  "Keep VALUE, the reviews the host NAME told wait, its clock OFFSET ahead.
-VALUE is a vector of [KEY SINCE]; the rows of the sessions whose review
-began or ended are drawn again."
-  (let ((old (gethash name drover-remote-items--reviews))
-        (new (make-hash-table :test #'equal))
-        (changed nil))
-    (when (vectorp value)
-      (seq-doseq (entry (seq-take value drover-remote-items-reviews-limit))
-        (when-let* (((and (vectorp entry) (length= entry 2)))
-                    (there (drover-remote--key (aref entry 0)))
-                    (since (drover-remote--time (aref entry 1) offset)))
-          (puthash there since new))))
-    (maphash (lambda (there since)
-               (unless (equal (and old (gethash there old)) since)
-                 (push there changed)))
-             new)
-    (when old
-      (maphash (lambda (there _since)
-                 (unless (gethash there new)
-                   (push there changed)))
-               old))
-    (puthash name new drover-remote-items--reviews)
-    (drover-remote-items--tell-rows)
-    (when changed
-      (drover-views-changed (mapcar (lambda (there) (drover-remote-session-key name there)) changed)))))
-
 ;;;###autoload
 (defun drover-remote-items-follow (peer)
-  "Follow PEER's lists of items: the reviews waiting now, and each change.
+  "Follow PEER's lists of items: each change of one is told.
 For the remote layer, as PEER grants this host access on the connection
 kept with it: as it connects, as it comes back, as its drover starts
 anew, updated perhaps to one keeping lists.  The lists of its sessions
@@ -1548,13 +1416,11 @@ See `drover-remote-items-follow'."
         (drover-remote-items-read-key key)))
     (drover-remote--request
      peer (list :op "items" :follow t)
-     (lambda (reply error)
+     (lambda (_reply error)
        (drover-with-reporting "remote items"
          (if error
              (drover-remote-items--follow-again name connection)
-           (remhash name drover-remote-items--follows)
-           (drover-remote-items--store-reviews name (plist-get reply :reviews)
-                                               (drover-remote-items--offset peer)))))
+           (remhash name drover-remote-items--follows))))
      (+ (float-time) drover-remote-request-timeout)
      ;; A stream that ended brings another grant, which follows anew.
      t)))
@@ -1563,7 +1429,7 @@ See `drover-remote-items-follow'."
   "Ask the peer NAME to be followed again later, a request to having failed.
 After the next of `drover-remote-items-retry-delays', while CONNECTION,
 the one the request went by, is still the one kept with it: a peer that
-did not answer is told of no list changing, and tells no review."
+did not answer is told of no list changing."
   (let* ((tries (or (plist-get (gethash name drover-remote-items--follows) :tries) 0))
          (delay (nth tries drover-remote-items-retry-delays)))
     (when delay
@@ -1582,22 +1448,19 @@ did not answer is told of no list changing, and tells no review."
 ;;;###autoload
 (defun drover-remote-items-on-message (peer message)
   "Take MESSAGE, PEER's `items' message: a list of its sessions changed.
-Its :k names the sessions showing it, its :a since when it waits for a
-review, its :u when it changed, and its :d the digest of what PEER
-tells of it now.  The rows of those sessions tell the review; a list
+Its :k names the sessions showing it, its :u when it changed, and its
+:d the digest of what PEER tells of it now.  A list
 read here that is told otherwise since is read again: by its digest,
 which changes with the status a heading gives an item and with the
 sessions serving one, else, PEER an older drover or the list read from
 one, by when it changed."
   (let* ((name (drover-remote--peer-name peer))
-         (since (drover-remote--time (plist-get message :a) (drover-remote-items--offset peer)))
          (stamp (drover-remote--number (plist-get message :u)))
          (digest (drover-remote-items--told-digest (plist-get message :d)))
          (sessions (plist-get message :k)))
     (when (vectorp sessions)
       (seq-doseq (wire (seq-take sessions 8))
         (when-let* ((there (drover-remote--key wire)))
-          (drover-remote-items--review name there since)
           (let* ((key (drover-remote-session-key name there))
                  (entry (drover-remote-items--entry key)))
             ;; While a change asked here is awaited, its answer tells the list.
@@ -1610,7 +1473,7 @@ one, by when it changed."
               (drover-remote-items--read-again key))))))))
 
 (defun drover-remote-items-unload-function ()
-  "Stop telling peers of this host's lists, and rows of other hosts' reviews.
+  "Stop telling peers of this host's lists.
 The lists stay with the hosts keeping them."
   (remove-hook 'drover-items-changed-hook #'drover-remote-items--list-changed)
   (remove-hook 'drover-changed-hook #'drover-remote-items--sessions-changed)
@@ -1627,8 +1490,6 @@ The lists stay with the hosts keeping them."
         drover-remote-items--check-timer nil
         drover-remote-items--checks nil
         drover-remote-items--changed nil)
-  (when (eq (bound-and-true-p drover-list-review-function) #'drover-remote-items--row-review)
-    (setq drover-list-review-function nil))
   nil)
 
 (provide 'drover-remote-items)
