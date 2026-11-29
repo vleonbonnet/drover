@@ -358,7 +358,7 @@ that a peer running an older drover keeps working without it.")
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
-    "file" "attach")
+    "file" "attach" "fanout")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -450,7 +450,11 @@ there, for its peers to visit (see `drover-review-visit'); \"attach\":
 an action `send', and a request `new', may carry the files of the
 prompt's attachments (:files, [NAME BASE64] each), which it keeps for
 `drover-remote-attachment-days' and gives the session's backend as its
-own attachments, or names in the prompt's text.")
+own attachments, or names in the prompt's text; \"fanout\": a request
+`task' of kind \"fanout\" has it fan out a task of the peer working
+in a worktree here, of the attempts the peer chose, as `drover-fanout'
+does (see `drover-fanout-remote-answer'), telling where each works in
+messages `task-write', which the peer writes on the task's heading.")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -1374,6 +1378,25 @@ session up (see `drover-wrap-up')."
               (text (drover-bound-line text 300)))
     (drover-remote--event peer 'note "told: %s" text)
     (drover-remote--send connection (list :t "note" :text text))))
+
+(defun drover-remote-tell-task (name task properties note)
+  "Have the peer NAME write PROPERTIES and NOTE on the heading of its TASK.
+PROPERTIES, (NAME . VALUE) each, VALUE nil removing it, and NOTE, a
+LOGBOOK note or nil, as `drover-task-org-write' takes them: where the
+attempts of a fan-out this host runs for it work (message
+`task-write', see `drover-task-remote-write').  Return non-nil once
+sent; nothing is sent while NAME is not connected."
+  (when-let* ((peer (drover-remote--peer name))
+              (connection (drover-remote--peer-connection peer))
+              ((spyglass-connection-live-p connection)))
+    (drover-remote--event peer 'note "wrote on the heading of task %s" task)
+    (drover-remote--send connection
+                         (list :t "task-write" :task task
+                               :props (vconcat (mapcar (lambda (property)
+                                                         (vector (car property) (or (cdr property) :false)))
+                                                       properties))
+                               :note (or note :false)))
+    t))
 
 (defun drover-remote--hello (connection &optional ask)
   "Greet CONNECTION's peer; with ASK, asking it to greet back."
@@ -7067,6 +7090,10 @@ when of that peer, opened here once started.  For
    ((equal type "cvc") (drover-remote--cv-stop connection (plist-get message :id) nil))
    ((member type '("cvd" "cve"))
     (drover-run-hook-reporting 'drover-remote-conversation-functions peer message))
+   ;; A host fanning out a task of this one tells where its attempts work.
+   ((and (equal type "task-write") peer (locate-library "drover-task"))
+    (require 'drover-task)
+    (drover-task-remote-write (drover-remote--peer-name peer) message))
    ((equal type "jobs")
     (drover-run-hook-reporting 'drover-remote-jobs-functions peer message))
    ((equal type "goals")
@@ -7211,6 +7238,7 @@ message `chg'."
 ;;;; Tasks
 
 (declare-function drover-task-remote-answer "drover-task" (peer access message reply))
+(declare-function drover-task-remote-write "drover-task" (peer message))
 
 (defun drover-remote--on-task (peer message reply)
   "Answer PEER's MESSAGE about a task of this host, through REPLY.
@@ -7242,6 +7270,9 @@ REQUEST naming an :agent is not asked of a peer that would not read it."
       (funcall callback nil (format "%s is not connected" (drover-remote--label peer))))
      ((not (drover-remote--capable-p peer "task"))
       (funcall callback nil (format "%s runs an older drover, which has no tasks: update it there"
+                                    (drover-remote--label peer))))
+     ((and (equal (plist-get request :kind) "fanout") (not (drover-remote--capable-p peer "fanout")))
+      (funcall callback nil (format "%s runs an older drover, which fans out no task: update it there"
                                     (drover-remote--label peer))))
      ;; An older drover would start it with its own agent, saying nothing.
      ((and (stringp (plist-get request :agent)) (not (drover-remote--capable-p peer "task-agent")))

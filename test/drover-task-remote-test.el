@@ -265,5 +265,83 @@ process still uses."
       (should-not reply)
       (should (string-match-p "older drover, which has no tasks" error)))))
 
+(defun drover-task-remote-test-fanout-answers ()
+  "Return a `completing-read' choosing one attempt of the agent's fake harness, side by side.
+Its own default model and agent, no goal."
+  (let ((added nil))
+    (lambda (prompt collection &optional _predicate _require _initial _history default &rest _)
+      (cond
+       ((string-match-p "\\`Attempts: " prompt) "Side by side: every attempt at once")
+       ((string-match-p "\\`Side by side, " prompt) (if added "Start" (setq added "Add an attempt")))
+       ((string-match-p "\\`Goal: " prompt) "No goal: the checks run as turns end")
+       (default (if (consp default) (car default) default))
+       (t (car (all-completions "" collection)))))))
+
+(ert-deftest drover-task-remote-test-fanout ()
+  "A task working on another host fans out there, as chosen here, where each attempt works written here.
+That host makes the worktrees and starts the sessions, in no window;
+what it may write on the heading is the place of the attempts it runs,
+nothing else; a goal takes full access."
+  (require 'drover-fanout)
+  (drover-remote-test-with nil
+    (drover-test-with-state
+      (drover-task-remote-test-with-repo
+        (with-environment-variables (("DROVER_AGENT_ACCESS" "act") ("DROVER_AGENT_TASKS" checkout))
+          (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+        (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "fanout"))))
+        (let* ((worktree (plist-get (drover-task-remote-test-start "t6-fan") :worktree))
+               (second (expand-file-name "agent/worktrees/test-repo/t6-fan-2/" dir))
+               (drover-fanout--table (drover-fanout--table-make))
+               (drover-fanout-mode t))
+          (drover-task-test-with-org
+              (format "* TODO Task t6-fan\n:PROPERTIES:\n:ID: T6-FAN\n:DROVER_WORKTREE: %s\n:DROVER_BRANCH: t6-fan\n:DROVER_ATTEMPT_REPO: test/repo\n:DROVER_HOST: agent\n:END:\nDo it.\n"
+                      worktree)
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 'completing-read) (drover-task-remote-test-fanout-answers)))
+              (drover-fanout))
+            ;; Made there, written here: its place, and notes.
+            (let ((marker (drover-task-org-marker "T6-FAN")))
+              (should (drover-remote-test-wait (lambda () (org-entry-get marker "DROVER_WORKTREE_2")) 60))
+              (should (equal (org-entry-get marker "DROVER_HOST_2") "agent"))
+              (should (equal (org-entry-get marker "DROVER_BRANCH_2") "t6-fan-2"))
+              (should (equal (file-name-as-directory (expand-file-name (org-entry-get marker "DROVER_WORKTREE_2")))
+                             second))
+              (should (string-match-p "Fan-out, side by side: attempt 1 .*, attempt 2 Fake" (buffer-string)))
+              (should (string-match-p "Attempt 2 (Fake · its default model): Worktree" (buffer-string))))
+            (should (file-directory-p second))
+            (should (drover-remote-test-wait
+                     (lambda () (seq-find (lambda (call) (equal (file-name-as-directory (nth 1 call)) second))
+                                          (drover-remote-test-calls "create")))
+                     30))
+            ;; Nothing it does not run: another host's name, a property of no place, a task of none of its attempts.
+            (let ((warned nil))
+              (cl-letf (((symbol-function 'drover-warn)
+                         (lambda (format-string &rest args) (push (apply #'format format-string args) warned))))
+                (drover-task-remote-write "agent" (list :task "T6-FAN" :props [["DROVER_HOST_3" "elsewhere"]]
+                                                        :note "Moved"))
+                (drover-task-remote-write "agent" (list :task "T6-FAN" :props [["DROVER_GOAL_CHECKS" "rm -rf /"]]
+                                                        :note :false))
+                (drover-task-remote-write "other" (list :task "T6-FAN" :props [] :note "Hello")))
+              (should (length= warned 3))
+              (should (string-match-p "may not write on the heading of task T6-FAN" (car warned)))
+              (should-not (org-entry-get (drover-task-org-marker "T6-FAN") "DROVER_HOST_3"))
+              (should-not (string-search "Moved" (buffer-string))))
+            ;; & now says that host compares them.
+            (should (string-match-p "run on agent, which compares and keeps them"
+                                    (cadr (should-error (drover-fanout) :type 'user-error)))))
+          ;; Not twice there; a goal takes full access.
+          (pcase-let ((`(,reply ,error)
+                       (drover-task-remote-test-ask
+                        (list :kind "fanout" :task "T6-FAN" :title "Task t6-fan" :repo "test/repo" :worktree worktree
+                              :branch "t6-fan" :mode "parallel" :first 3 :goal :false :body "Do it."
+                              :choices (vector (list :b "fake" :e "fake" :l "Fake" :m :false :mn :false
+                                                     :v :false :a :false))))))
+            (should-not reply)
+            (should (string-match-p "fanned out here already" error)))
+          (pcase-let ((`(,reply ,error)
+                       (drover-task-remote-test-ask (list :kind "fanout" :task "T6-FAN" :goal t))))
+            (should-not reply)
+            (should (string-match-p "act access: a goal runs its checks here, which takes full" error))))))))
+
 (provide 'drover-task-remote-test)
 ;;; drover-task-remote-test.el ends here
