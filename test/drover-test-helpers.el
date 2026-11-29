@@ -253,6 +253,7 @@ PROPERTIES are more properties of `drover-register-backend', such as
          (drover--seen-asked (make-hash-table :test #'equal))
          (drover--interrupted (make-hash-table :test #'equal))
          (drover--aged (make-hash-table :test #'eq))
+         (drover--crashes (make-hash-table :test #'equal))
          (drover-history-days nil)
          (drover-sort-activity-tolerance 60)
          (drover-changed-hook nil)

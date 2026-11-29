@@ -97,7 +97,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 43))
   (load "drover-core" nil t))
 
 ;; Drover does not require claude-code-ide, so this file compiles
@@ -1982,9 +1982,19 @@ With several, the most recently used."
               (drover-claude-code-ide--claude-buffer-p (current-buffer)))
       (drover-backend-changed 'claude-code-ide))))
 
-(defun drover-claude-code-ide--terminal-exited (&rest _)
-  "Report a terminal whose program exited."
+(defun drover-claude-code-ide--terminal-exited (&optional buffer event &rest _)
+  "Report a terminal BUFFER whose program exited, as the sentinel's EVENT tells.
+Its session leaves the live ones.  A CLI that exited with an error
+crashed: its conversation shows failed until seen (see
+`drover-agent-crashed'), claude-code-ide killing the terminal; one the
+user quit is no crash."
   (drover-with-reporting "Claude terminal"
+    (when-let* (((stringp event))
+                ((string-match "exited abnormally with code \\([0-9]+\\)" event))
+                (code (match-string 1 event))
+                ((buffer-live-p buffer))
+                (id (ignore-errors (drover-claude-code-ide-live-session-id buffer))))
+      (drover-agent-crashed 'claude-code id (format "Claude Code exited with code %s" code)))
     (drover-backend-changed 'claude-code-ide)))
 
 (defun drover-claude-code-ide--setup-terminal ()

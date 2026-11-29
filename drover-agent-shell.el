@@ -95,7 +95,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 39))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 43))
   (load "drover-core" nil t))
 
 ;; Drover does not require agent-shell, so this file compiles without
@@ -189,6 +189,15 @@ when there are several."
 
 (defvar-local drover-agent-shell--title nil
   "Title the user gave this shell's session, or nil.")
+
+(defvar-local drover-agent-shell--crash-told nil
+  "When the adapter's connection was lost, as told to drover, or nil.
+See `drover-agent-shell--tell-crash'.")
+
+(defvar-local drover-agent-shell--crash-seen nil
+  "When the adapter's connection was lost, as the user saw it, or nil.
+A shell whose lost connection the user saw is listed no longer, until
+it connects again (see `drover-agent-shell--gone-p').")
 
 (defvar-local drover-agent-shell--told-title nil
   "The title last sent to this shell's agent, or nil.
@@ -1029,6 +1038,7 @@ again receives it whole, which is no activity of the conversation."
 (defun drover-agent-shell--session (buffer)
   "Return the `drover-session' of the shell of BUFFER."
   (with-current-buffer buffer
+    (drover-agent-shell--tell-crash)
     (let* ((state agent-shell--state)
            (status (drover-agent-shell--status state))
            (engine (drover-agent-shell--engine))
@@ -1066,9 +1076,39 @@ again receives it whole, which is no activity of the conversation."
        :engine-id engine-id
        run))))
 
+(defun drover-agent-shell--lost-p (&optional buffer)
+  "Return when the shell of BUFFER lost its adapter, not retrying, or nil.
+BUFFER is the current buffer by default."
+  (with-current-buffer (or buffer (current-buffer))
+    (and (map-elt agent-shell--state :connection-error)
+         (not (map-elt agent-shell--state :connection-retrying))
+         (or (map-elt agent-shell--state :connection-since) t))))
+
+(defun drover-agent-shell--gone-p (buffer)
+  "Return non-nil when the shell of BUFFER is no session drover lists.
+Its adapter's connection is lost, and the user saw it: nothing is left to
+do in it, its conversation listed as its engine records it.  Retrying,
+it is listed again."
+  (when-let* ((lost (drover-agent-shell--lost-p buffer)))
+    (equal lost (buffer-local-value 'drover-agent-shell--crash-seen buffer))))
+
+(defun drover-agent-shell--tell-crash ()
+  "Tell drover once that the current shell's adapter crashed, its connection lost.
+Its conversation shows failed until seen, whatever lists it (see
+`drover-agent-crashed')."
+  (when-let* ((lost (drover-agent-shell--lost-p))
+              ((not (equal lost drover-agent-shell--crash-told)))
+              (engine-id (map-nested-elt agent-shell--state '(:session :id))))
+    (setq drover-agent-shell--crash-told lost)
+    (drover-agent-crashed (drover-agent-shell--engine) engine-id
+                          (format "%s" (map-elt agent-shell--state :connection-error))
+                          (and (numberp lost) lost))))
+
 (defun drover-agent-shell--sessions ()
-  "Return the sessions of the live shells."
-  (mapcar #'drover-agent-shell--session (drover-agent-shell--shells)))
+  "Return the sessions of the live shells, but those gone.
+See `drover-agent-shell--gone-p'."
+  (mapcar #'drover-agent-shell--session
+          (seq-remove #'drover-agent-shell--gone-p (drover-agent-shell--shells))))
 
 (defun drover-agent-shell--buffer (session)
   "Return the live buffer of the shell of SESSION, or nil.
@@ -1354,11 +1394,17 @@ agent-shell takes from its queue."
     (setq drover-agent-shell--written (cons file (delete file drover-agent-shell--written)))))
 
 (defun drover-agent-shell--seen (buffer)
-  "Mark the ended turn of the shell of BUFFER seen, reporting the change."
-  (when (buffer-local-value 'drover-agent-shell--outcome buffer)
-    (with-current-buffer buffer
-      (setq drover-agent-shell--outcome nil))
-    (drover-backend-changed 'agent-shell (buffer-local-value 'drover-agent-shell--id buffer))))
+  "Mark the ended turn of the shell of BUFFER seen, reporting the change.
+A lost connection seen, the shell is listed no longer (see
+`drover-agent-shell--gone-p')."
+  (let ((lost (drover-agent-shell--lost-p buffer)))
+    (when (or (buffer-local-value 'drover-agent-shell--outcome buffer)
+              (and lost (not (equal lost (buffer-local-value 'drover-agent-shell--crash-seen buffer)))))
+      (with-current-buffer buffer
+        (setq drover-agent-shell--outcome nil)
+        (when lost
+          (setq drover-agent-shell--crash-seen lost)))
+      (drover-backend-changed 'agent-shell (buffer-local-value 'drover-agent-shell--id buffer)))))
 
 ;;;; Actions
 

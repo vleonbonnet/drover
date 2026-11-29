@@ -1012,6 +1012,41 @@ reported changed, which sets them aside."
         (should (equal (sort (mapcar #'drover-session-id (drover--history-sessions)) #'string<)
                        '("s" "sub")))))))
 
+(ert-deftest drover-test-agent-crashed ()
+  "A conversation whose agent crashed shows failed until seen, whatever lists it.
+Its front end's record while it lists one, else the record of the
+backend recording the conversation; a turn since forgets it, and a
+session of another host tells its host's."
+  (drover-test-with-backend nil
+    (drover-test-with-state
+      (let ((drover--crashes (make-hash-table :test #'equal))
+            (seen nil))
+        (drover-test-register-simple 'records #'ignore :recorded '(fake)
+                                     :mark-seen (lambda (session) (push (drover-session-id session) seen)))
+        (let ((recorded (drover-test-record "c1" :status 'idle :updated 100.0)))
+          (drover-agent-crashed 'fake "c1" "Adapter disconnected" 200.0)
+          (let ((shown (drover--bound-record recorded)))
+            (should (eq (drover-session-status shown) 'failed))
+            (should (equal (drover-session-detail shown) "Adapter disconnected"))
+            (should (= (drover-session-since shown) 200.0)))
+          ;; Another host's record of the same identifier tells its own.
+          (should (eq (drover-session-status
+                       (drover--bound-record (drover-test-record "c1" :status 'idle :updated 100.0 :host "reaver")))
+                      'idle))
+          ;; Seen, whatever asks: as it was.
+          (drover-backend-call recorded :mark-seen)
+          (should (equal seen '("c1")))
+          (should (eq (drover-session-status (drover--bound-record recorded)) 'idle))
+          ;; A turn since the crash forgets it; one running shows as it runs.
+          (drover-agent-crashed 'fake "c1" "Adapter disconnected" 200.0)
+          (should (eq (drover-session-status
+                       (drover--bound-record (drover-test-record "c1" :status 'working :updated 201.0)))
+                      'working))
+          (should (eq (drover-session-status
+                       (drover--bound-record (drover-test-record "c1" :status 'done :updated 300.0)))
+                      'done))
+          (should-not (gethash '(fake . "c1") drover--crashes)))))))
+
 (ert-deftest drover-test-recorded-deleted ()
   "A conversation deleted, whatever its front end, has what its engine leaves deleted.
 Once its deletion is confirmed, by the backends recording its engine;

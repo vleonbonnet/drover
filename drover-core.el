@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 42
+(defconst drover-core-generation 43
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -927,8 +927,9 @@ notifications (see `drover--with-notify') or of its work left running
                                 (plist-put (copy-sequence request) :summary (drover-bound-text summary))
                               request)))
                         requests))))
-      (drover--with-background-work
-       (drover--with-notify (drover--with-changes (drover--briefed (or copy record))))))))
+      (drover--with-crash
+       (drover--with-background-work
+        (drover--with-notify (drover--with-changes (drover--briefed (or copy record)))))))))
 
 (defun drover-session-key (session)
   "Return the key of SESSION, unique across backends."
@@ -2399,6 +2400,9 @@ its :supports function says it does not apply to SESSION."
         (user-error "%s cannot %s%s" (drover-session-display-title session)
                     (drover--operation-name operation)
                     (if (stringp why) (concat ": " (drover-bound-line why)) ""))))
+    ;; Seen, whatever asks: what crashed its agent is seen too.
+    (when (eq operation :mark-seen)
+      (drover--forget-crash session))
     (apply function session arguments)))
 
 (defun drover--start-backend (name)
@@ -7601,6 +7605,76 @@ See `drover--see-looked-at'."
   (add-hook 'drover-changed-hook #'drover--follow-titles)
   (unless (advice-function-member-p #'drover--see-looked-at after-focus-change-function)
     (add-function :after after-focus-change-function #'drover--see-looked-at)))
+
+;;;; Agents that crashed
+
+;; An agent whose process died under its front end, as an ACP adapter
+;; gone or a CLI that exited with an error, needs the user once: the
+;; session's turn did not end as its records tell.  Whatever its front
+;; end, its conversation shows failed, what ended it its detail, until
+;; the user sees it; then it is as its records tell, and the front end
+;; lists it no longer, nothing being left to do there.  A front end
+;; tells the crash (`drover-agent-crashed'), drover keeps it, by
+;; conversation, and every record of that conversation of this host
+;; shows it, the front end's own while it lists one, else the record of
+;; the backend recording the conversation, as for a terminal killed with
+;; its CLI.  An agent that ended normally, as a CLI the user quit, is no
+;; crash: its front end lists it no longer, at once.
+
+(defvar drover--crashes (make-hash-table :test #'equal)
+  "The conversations whose agent crashed, not seen since, by engine key.
+Each value is (TIME . MESSAGE), when it crashed and what ended it.")
+
+(defconst drover--crash-slack 5
+  "Seconds of activity after a crash that still belong to the crashed turn.")
+
+(defun drover-agent-crashed (engine engine-id message &optional time)
+  "Tell drover that the agent of ENGINE's conversation ENGINE-ID crashed.
+MESSAGE tells what ended it, a line; TIME is when, a float time, now by
+default.  Every record of the conversation of this host then shows it
+failed until the user sees it (see `drover--with-crash'), the backends
+recording it reporting it changed."
+  (when (and engine engine-id)
+    (let ((time (or time (float-time))))
+      (puthash (cons engine engine-id) (cons time (drover-bound-line (or message "its agent ended")))
+               drover--crashes)
+      (dolist (backend (drover--recording-backends engine))
+        (drover-backend-changed backend engine-id)))))
+
+(defun drover-crash (session)
+  "Return (TIME . MESSAGE) of the crash of SESSION's agent not seen, or nil.
+See `drover-agent-crashed'."
+  (and (null (drover-session-host session))
+       (when-let* ((key (drover-session-engine-key session)))
+         (gethash key drover--crashes))))
+
+(defun drover--forget-crash (session)
+  "Forget the crash of SESSION's agent: the user saw it.
+The backends recording its conversation report it changed."
+  (when-let* ((key (and (null (drover-session-host session)) (drover-session-engine-key session)))
+              ((gethash key drover--crashes)))
+    (remhash key drover--crashes)
+    (dolist (backend (drover--recording-backends (car key)))
+      (drover-backend-changed backend (cdr key)))))
+
+(defun drover--with-crash (record)
+  "Return RECORD, or a copy telling its agent crashed, failed, until seen.
+Unless a turn ran since, which forgets the crash (see
+`drover-agent-crashed'): the conversation went on, in this front end or
+another."
+  (if-let* (((drover-session-p record))
+            (crash (drover-crash record)))
+      (cond
+       ((> (or (drover-session-updated record) 0) (+ (car crash) drover--crash-slack))
+        (remhash (drover-session-engine-key record) drover--crashes)
+        record)
+       ((drover-session-active-p record) record)
+       (t (let ((copy (copy-sequence record)))
+            (setf (drover-session-status copy) 'failed
+                  (drover-session-since copy) (car crash)
+                  (drover-session-detail copy) (cdr crash))
+            copy)))
+    record))
 
 (defun drover--with-notify (record)
   "Return RECORD, or a copy telling whether its conversation notifies the user.

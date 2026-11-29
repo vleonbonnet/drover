@@ -1499,18 +1499,28 @@ One of OpenCode keeps the provider it names, and has nothing recorded."
           (should-not (plist-get recap :error)))))))
 
 (ert-deftest drover-agent-shell-test-status-disconnected ()
-  "Seeing a disconnected shell cannot clear its transport failure."
+  "A shell whose adapter crashed fails until seen, then is listed no longer.
+Its conversation is told crashed once; retrying, the shell is listed
+again, and connected, idle."
   (drover-agent-shell-test-with
-    (let ((shell (drover-agent-shell-test-followed 'claude-code)))
+    (let ((shell (drover-agent-shell-test-followed 'claude-code))
+          (crashes nil))
       (with-current-buffer shell
         (setf (map-elt agent-shell--state :connection-error) "Adapter disconnected"
               (map-elt agent-shell--state :connection-since) 123.0
               (map-elt agent-shell--state :init-finished) nil))
-      (drover-agent-shell-test-emit shell 'error :message "Adapter disconnected")
-      (drover-agent-shell--mark-seen (drover-agent-shell-test-session shell))
-      (should (equal (drover-agent-shell-test-status shell)
-                     '(failed "Adapter disconnected" nil)))
-      (should (= (drover-session-since (drover-agent-shell-test-session shell)) 123.0))
+      (cl-letf (((symbol-function 'drover-agent-crashed)
+                 (lambda (&rest arguments) (push arguments crashes))))
+        (drover-agent-shell-test-emit shell 'error :message "Adapter disconnected")
+        (should (equal (drover-agent-shell-test-status shell)
+                       '(failed "Adapter disconnected" nil)))
+        (should (= (drover-session-since (drover-agent-shell-test-session shell)) 123.0))
+        (drover-agent-shell-test-session shell)
+        (should (equal crashes '((claude-code "acp-session" "Adapter disconnected" 123.0))))
+        ;; Seen: nothing is left to do in the shell.
+        (drover-agent-shell--mark-seen (drover-agent-shell-test-session shell))
+        (should-not (drover-agent-shell-test-session shell))
+        (should (buffer-live-p shell)))
       (with-current-buffer shell
         (setf (map-elt agent-shell--state :connection-retrying) t))
       (drover-agent-shell-test-emit shell 'init-started)

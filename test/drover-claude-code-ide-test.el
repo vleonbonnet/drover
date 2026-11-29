@@ -2783,5 +2783,22 @@ A refusal tells what the box or the cursor's line holds, bounded."
                                        'claude-code-ide--create-terminal-session)))
       (drover-claude-code-ide--uninstall))))
 
+(ert-deftest drover-claude-code-ide-test-cli-crashed ()
+  "A CLI exiting with an error crashed its conversation; one the user quit did not."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude:drover*"))
+          (crashes nil))
+      (with-current-buffer terminal
+        (setq-local drover-claude-code-ide-session-id "conv-1"))
+      (cl-letf (((symbol-function 'drover-agent-crashed)
+                 (lambda (&rest arguments) (push arguments crashes)))
+                ((symbol-function 'drover-claude-code-ide--pid) #'ignore))
+        (drover-claude-code-ide--terminal-exited terminal "finished
+")
+        (should-not crashes)
+        (drover-claude-code-ide--terminal-exited terminal "exited abnormally with code 1
+")
+        (should (equal crashes '((claude-code "conv-1" "Claude Code exited with code 1"))))))))
+
 (provide 'drover-claude-code-ide-test)
 ;;; drover-claude-code-ide-test.el ends here
