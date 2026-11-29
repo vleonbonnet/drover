@@ -102,8 +102,10 @@ test-compile:
 # seconds and RSS_LIMIT kB of resident memory, its standard input
 # closed so that a test reading it fails rather than waits.  A line
 # tells each Emacs's count as it ends, then the log of each that failed
-# shows.  TEST_SHARDS names the longest files, longest first, and how
-# many Emacs share the tests of each, which start first: shares that
+# shows.  The directory of the logs is removed once every Emacs passed,
+# else kept and named, as when the run is interrupted.  TEST_SHARDS
+# names the longest files, longest first, and how many Emacs share the
+# tests of each, which start first: shares that
 # take about as long as one another by the times of the last run.
 # SELECTOR, a regexp, runs some tests only.  TEST_CACHE keeps between
 # runs those times and the trampolines native compilation makes for
@@ -123,6 +125,7 @@ TEST_ENV = SELECTOR="$(SELECTOR)" BATCH_TESTS_ELN="$(TEST_CACHE)/eln"
 
 test: test-compile
 	@logs=$$(mktemp -d "$${TMPDIR:-/tmp}/drover-tests.XXXXXX"); start=$$(date +%s); \
+	trap 'test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)); exit 130' HUP INT TERM; \
 	mkdir "$$logs/times"; cp "$(TEST_CACHE)"/times/*.times "$$logs/times" 2> /dev/null; \
 	$(MAKE) --no-print-directory -j$(JOBS) TEST_LOGS="$$logs" $(addprefix test-job/,$(TEST_JOBS)); \
 	test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)) "$(TEST_CACHE)/times"
