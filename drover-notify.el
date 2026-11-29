@@ -53,7 +53,7 @@
 (require 'drover-core)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 37))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 44))
   (load "drover-core" nil t))
 
 (declare-function opencode-notify-os-native "opencode-notify" (notification))

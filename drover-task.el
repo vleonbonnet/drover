@@ -67,7 +67,7 @@
 (require 'drover-repo)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 44))
   (load "drover-core" nil t))
 
 (declare-function drover-prompt-to-markdown "drover-prompt" (text))
