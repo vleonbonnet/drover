@@ -483,9 +483,9 @@ functions, have their setters defined with them."
                                   (drover-fixture-claude-append
                                    (drover-fixture-claude-file "big" project)
                                    (drover-fixture-claude-user "big" project 1790000100.0 prompt))
-                                  (let ((start (float-time)))
-                                    (drover-claude-code-transcripts-test-scan)
-                                    (should (< (- (float-time) start) 0.1))))))
+                                  ;; The time Emacs ran: a busy machine keeps it waiting.
+                                  (should (< (car (drover-test-run-time #'drover-claude-code-transcripts-test-scan))
+                                             0.1)))))
                   (should (drover-robustness-test-bounded-p messages)))
                 (should (drover-robustness-test-bounded-help-p (drover-robustness-test-help-echoes)))))
           (kill-buffer buffer))))))
