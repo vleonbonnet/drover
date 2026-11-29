@@ -589,14 +589,25 @@ The failing lines first, then the end of the output, within
 ;;;; The worktree
 
 (defvar drover-goal--indexes nil
-  "The temporary indexes of the trees being written, file names.")
+  "The trees being written, an alist of their temporary indexes to their commands.")
+
+(defvar drover-goal--exiting nil
+  "Non-nil while Emacs exits: a tree ending then is not told.")
 
 (defun drover-goal--delete-indexes ()
   "Delete the indexes of the trees being written, as Emacs exits.
-On Windows, Emacs ends their shells without letting them remove them.
-An error is reported, and lets Emacs exit."
+On Windows, Emacs then ends their processes without a signal their
+shells can trap, and Git could write an index or its lock after it was
+deleted: the trees are given 2 seconds to end first, their shells
+removing their indexes, and are not told.  An error is reported, and
+lets Emacs exit."
   (drover-with-reporting "goal tree"
-    (dolist (index drover-goal--indexes)
+    (when (memq system-type '(windows-nt ms-dos))
+      (let ((drover-goal--exiting t)
+            (end (+ (float-time) 2)))
+        (dolist (command (mapcar #'cdr drover-goal--indexes))
+          (drover-command-wait command (max 0 (- end (float-time)))))))
+    (dolist (index (mapcar #'car drover-goal--indexes))
       (dolist (file (list index (concat index ".lock")))
         (when (file-exists-p file)
           (ignore-errors (delete-file file)))))))
@@ -606,27 +617,29 @@ An error is reported, and lets Emacs exit."
 Its files as they are, tracked or not but ignored ones, written through
 a temporary index, so that the worktree's own index is not touched.
 The shell removes that index as it ends, stopped or not, and Emacs as
-it exits before the shell ended."
+it exits before the shell ended (see `drover-goal--delete-indexes')."
   (let ((index (make-temp-name (expand-file-name "drover-goal-index-" temporary-file-directory)))
         (drover-command-environment drover-task-git-environment))
-    (push index drover-goal--indexes)
     (add-hook 'kill-emacs-hook #'drover-goal--delete-indexes)
     (condition-case err
-        (drover-command-run
-         "goal tree"
-         (list drover-goal-shell "-c"
-               (format "GIT_INDEX_FILE=%s; export GIT_INDEX_FILE; trap 'rm -f \"$GIT_INDEX_FILE\" \"$GIT_INDEX_FILE.lock\"' EXIT; trap 'exit 143' HUP INT TERM; %s read-tree HEAD && %s add -A && %s write-tree"
-                       (shell-quote-argument index) drover-task-git-program drover-task-git-program
-                       drover-task-git-program))
-         (lambda (result)
-           (drover-with-reporting "goal tree"
-             (setq drover-goal--indexes (delete index drover-goal--indexes))
-             (funcall callback (and (eql (plist-get result :exit) 0)
-                                    (let ((line (string-trim (or (plist-get result :output) ""))))
-                                      (and (string-match-p "\\`[0-9a-f]\\{40,64\\}\\'" line) line))))))
-         directory)
-      (error (setq drover-goal--indexes (delete index drover-goal--indexes))
-             (drover-warn "Goal: %s" (drover-error-message err))
+        (let ((command
+               (drover-command-run
+                "goal tree"
+                (list drover-goal-shell "-c"
+                      (format "GIT_INDEX_FILE=%s; export GIT_INDEX_FILE; trap 'rm -f \"$GIT_INDEX_FILE\" \"$GIT_INDEX_FILE.lock\"' EXIT; trap 'exit 143' HUP INT TERM; %s read-tree HEAD && %s add -A && %s write-tree"
+                              (shell-quote-argument index) drover-task-git-program drover-task-git-program
+                              drover-task-git-program))
+                (lambda (result)
+                  (drover-with-reporting "goal tree"
+                    (setq drover-goal--indexes (assoc-delete-all index drover-goal--indexes))
+                    (unless drover-goal--exiting
+                      (funcall callback (and (eql (plist-get result :exit) 0)
+                                             (let ((line (string-trim (or (plist-get result :output) ""))))
+                                               (and (string-match-p "\\`[0-9a-f]\\{40,64\\}\\'" line)
+                                                    line)))))))
+                directory)))
+          (push (cons index command) drover-goal--indexes))
+      (error (drover-warn "Goal: %s" (drover-error-message err))
              (funcall callback nil)))))
 
 (defun drover-goal--glob-regexp (glob)

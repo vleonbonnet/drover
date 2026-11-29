@@ -162,6 +162,18 @@ the command's identifier, for `drover-command-live-p' and
   "Return non-nil while the command ID of `drover-command-run' runs."
   (and id (gethash id drover-command--jobs) t))
 
+(defun drover-command-wait (id seconds)
+  "Wait up to SECONDS for the process of the command ID to end.
+ID is of `drover-command-run'.  Only that process's output is read, and
+no timer runs, so that its callback may not be called yet; of a command
+the runner runs, the process is the runner, which runs on.  Return
+non-nil once the command or its process ended."
+  (let ((end (+ (float-time) seconds))
+        (process (plist-get (gethash id drover-command--jobs) :process)))
+    (while (and (drover-command-live-p id) (process-live-p process) (< (float-time) end))
+      (accept-process-output process 0.05 nil 1))
+    (or (not (drover-command-live-p id)) (not (process-live-p process)))))
+
 (defun drover-command-cancel (id)
   "Stop the command ID of `drover-command-run', if it runs, unannounced."
   (when-let* ((job (and id (gethash id drover-command--jobs))))
