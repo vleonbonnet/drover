@@ -1203,7 +1203,9 @@ heading to look for.  A relative file name is of DIRECTORY."
          (path (and type (substring target (1+ (length type))))))
     (cond
      ((member (downcase (or type "")) '("http" "https")) nil)
-     ((and (null type) (string-match-p "\\`\\(?:/\\|~\\|\\./\\|\\.\\./\\)" target))
+     ;; A file name before a type, as Org reads a link: c:/… is a file of Windows.
+     ((or (file-name-absolute-p target)
+          (and (null type) (string-match-p "\\`\\(?:~\\|\\./\\|\\.\\./\\)" target)))
       (drover-items--file-problem target directory))
      ((null type)
       "names no link type: give a link, such as https://… or [[id:ID]]")
