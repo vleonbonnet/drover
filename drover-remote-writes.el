@@ -22,7 +22,10 @@
 ;; `task-write', which the other host writes on the task's heading (see
 ;; `drover-task-remote-write').  Those it cannot deliver, that host not
 ;; connected, wait in `drover-state-directory', saved, and go in order
-;; once its connection is kept (see `drover-remote--use').
+;; once its connection is kept (see `drover-remote--use'), or again
+;; after a while when a request failed.  It tells that host too, in a
+;; message `fanout-changed', as such a fan-out changes, for the
+;; comparison shown there to ask for it anew.
 
 ;;; Code:
 
@@ -47,6 +50,13 @@ An alist (PEER . WRITES), WRITES oldest first, each a plist of :task,
 
 (defvar drover-remote-writes--sending nil
   "The peers a write is being delivered to now.")
+
+(defconst drover-remote-writes-backoff '(5 15 30 60 120 300)
+  "Seconds before a write a connected peer did not take goes again, by attempt.
+The last repeats.")
+
+(defvar drover-remote-writes--retries nil
+  "The writes waiting to go again, an alist (PEER TIMER . FAILURES).")
 
 (defun drover-remote-writes-file ()
   "Return the file keeping the writes on peers' headings not delivered yet."
@@ -104,12 +114,14 @@ NAME took it, in order with the others (see
 (defun drover-remote-writes-deliver (name)
   "Deliver to the peer NAME the writes on its headings it has not taken, in order.
 One at a time, as a request `task-write', each dropped once NAME
-answered, written or refused; a request failing, NAME gone, leaves it
-and those after for when its connection is kept anew."
+answered, written or refused; a request failing leaves it and those
+after, asked again after `drover-remote-writes-backoff' while NAME stays
+connected, else once its connection is kept anew."
   (let ((peer (drover-remote--peer name))
         (entry (assoc name (drover-remote-writes--load))))
     (when (and peer (cdr entry) (not (member name drover-remote-writes--sending))
                (eq (drover-remote--peer-state peer) 'open))
+      (drover-remote-writes--cancel-retry name)
       (push name drover-remote-writes--sending)
       (let ((write (cadr entry)))
         (drover-remote--request
@@ -125,12 +137,65 @@ and those after for when its connection is kept anew."
              (when (plist-get reply :refused)
                (drover-remote--event peer 'error "refused a write on its heading: %s"
                                      (drover-bound-line (format "%s" (plist-get reply :refused))))))
-           (when (or reply (and error (string-match-p "unknown request" error)))
-             (when-let* ((entry (assoc name (drover-remote-writes--load))))
-               (setcdr entry (delq write (cdr entry))))
-             (drover-remote-writes--save)
-             (drover-remote-writes-deliver name)))
+           (if (or reply (and error (string-match-p "unknown request" error)))
+               (progn
+                 (setq drover-remote-writes--retries (assoc-delete-all name drover-remote-writes--retries))
+                 (when-let* ((entry (assoc name (drover-remote-writes--load))))
+                   (setcdr entry (delq write (cdr entry))))
+                 (drover-remote-writes--save)
+                 (drover-remote-writes-deliver name))
+             (drover-remote-writes--retry name)))
          (+ (float-time) 60) t)))))
+
+(defun drover-remote-writes--cancel-retry (name)
+  "Cancel the timer delivering the writes of the peer NAME again.
+Its failures are kept, for the next delay."
+  (when-let* ((entry (assoc name drover-remote-writes--retries))
+              ((timerp (cadr entry))))
+    (cancel-timer (cadr entry))
+    (setf (cadr entry) nil)))
+
+(defun drover-remote-writes--retry (name)
+  "Deliver the writes of the peer NAME again later, the more it failed the later.
+After the next delay of `drover-remote-writes-backoff', while NAME is
+connected; otherwise its connection kept anew delivers them."
+  (let* ((entry (or (assoc name drover-remote-writes--retries)
+                    (car (push (cons name (cons nil 0)) drover-remote-writes--retries))))
+         (failures (cddr entry))
+         (delay (nth (min failures (1- (length drover-remote-writes-backoff))) drover-remote-writes-backoff)))
+    (drover-remote-writes--cancel-retry name)
+    (setcdr (cdr entry) (1+ failures))
+    (setf (cadr entry)
+          (run-at-time delay nil
+                       (lambda ()
+                         (drover-with-reporting "remote writes"
+                           (when-let* ((entry (assoc name drover-remote-writes--retries)))
+                             (setf (cadr entry) nil))
+                           (drover-remote-writes-deliver name)))))))
+
+(defconst drover-remote-writes-changed-delay 1.0
+  "Seconds the changes of a fan-out are gathered before its peer is told.")
+
+(defvar drover-remote-writes--changed (make-hash-table :test #'equal)
+  "The timers telling peers their fan-outs changed, by (PEER . TASK).")
+
+(defun drover-remote-writes-changed (name task)
+  "Tell the peer NAME, soon, that the fan-out this host runs of its TASK changed.
+In one message `fanout-changed' for the changes of
+`drover-remote-writes-changed-delay' seconds; nothing while NAME is not
+connected, whose comparison asks anew as it comes back."
+  (let ((key (cons name task)))
+    (unless (gethash key drover-remote-writes--changed)
+      (puthash key
+               (run-at-time drover-remote-writes-changed-delay nil
+                            (lambda ()
+                              (drover-with-reporting "remote fan-out"
+                                (remhash key drover-remote-writes--changed)
+                                (when-let* ((peer (drover-remote--peer name))
+                                            (connection (drover-remote--peer-connection peer))
+                                            ((eq (drover-remote--peer-state peer) 'open)))
+                                  (drover-remote--send connection (list :t "fanout-changed" :task task))))))
+               drover-remote-writes--changed))))
 
 (defun drover-remote-writes-on-write (name message reply)
   "Write on its heading what the peer NAME tells of its attempts in MESSAGE.

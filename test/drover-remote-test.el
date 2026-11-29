@@ -4541,11 +4541,14 @@ Conversation
 (ert-deftest drover-remote-test-writes-wait-for-the-peer ()
   "Writes on a peer's headings wait, saved, while it is away, and go in order once it is back.
 One it answered, written or refused, goes; one whose request failed
-stays, first, for the next connection; past the limit, the oldest go."
+stays, first, and goes again after a while; past the limit, the oldest
+go."
   (require 'drover-remote-writes)
   (drover-test-with-state
     (let ((drover-remote-writes--writes 'unread)
           (drover-remote-writes--sending nil)
+          (drover-remote-writes--retries nil)
+          (drover-remote-writes-backoff '(0.05))
           (peer (drover-remote--peer-make :name "viewer" :state 'reconnecting))
           (asked nil))
       (cl-letf (((symbol-function 'drover-remote--peer) (lambda (name) (and (equal name "viewer") peer)))
@@ -4562,11 +4565,11 @@ stays, first, for the next connection; past the limit, the oldest go."
         (should (length= asked 1))
         (should (equal (plist-get (caar asked) :note) "Attempt 2"))
         (should (equal (plist-get (caar asked) :props) [["DROVER_WORKTREE_2" "/w/2"]]))
-        ;; Its stream ended first: it stays, and nothing else goes until asked again.
-        (funcall (cdar asked) nil "viewer is not connected")
+        ;; Its request failed: it stays, and goes again after a while, the peer still connected.
+        (funcall (cdar asked) nil "viewer did not answer in 60s")
         (should (length= asked 1))
-        (drover-remote-writes-deliver "viewer")
-        (should (length= asked 2))
+        (should (timerp (cadr (assoc "viewer" drover-remote-writes--retries))))
+        (should (drover-remote-test-wait (lambda () (length= asked 2)) 2))
         (should (equal (plist-get (caar asked) :note) "Attempt 2"))
         ;; Taken: the next goes; refused, it goes too.
         (funcall (cdar asked) (list :ok t) nil)
