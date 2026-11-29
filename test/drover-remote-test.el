@@ -28,6 +28,7 @@
 (require 'drover-test-helpers)
 (require 'drover-brief)
 (require 'drover-remote)
+(require 'drover-remote-schedule)
 (require 'drover-links)
 (require 'drover-list)
 (require 'drover-prompt)
@@ -994,7 +995,7 @@ restart of the host's remote layer, its counters rising."
                                (plist-get reply :jobs))))
         ;; Told back, decoded: every host's queue, as an agent lists it.
         (let ((told nil))
-          (drover-remote-jobs-later (lambda (hosts) (setq told hosts)))
+          (drover-remote-schedule-jobs-later (lambda (hosts) (setq told hosts)))
           (drover-remote-test-wait (lambda () told) 10)
           (should (equal (mapcar (lambda (host) (plist-get host :host)) told) '("agent")))
           (let* ((jobs (plist-get (car told) :jobs))
@@ -1014,7 +1015,7 @@ restart of the host's remote layer, its counters rising."
         (drover-remote-test-wait (lambda () (not (eq (drover-remote--peer-state peer) 'open))) 10)
         (should (plist-get (schedule "in 1h") :failure))
         (let ((told nil))
-          (drover-remote-jobs-later (lambda (hosts) (setq told hosts)))
+          (drover-remote-schedule-jobs-later (lambda (hosts) (setq told hosts)))
           (drover-remote-test-wait (lambda () told) 10)
           (should (equal (plist-get (car told) :failure) "not connected")))))))
 
@@ -1026,20 +1027,20 @@ restart of the host's remote layer, its counters rising."
     (drover-schedule-define-trigger 'reply "Slack reply" :read #'ignore :repeat t
                                     :describe (lambda (thread) (concat "thread " thread)))
     (let (answer)
-      (drover-remote--on-triggers (lambda (reply) (setq answer reply)))
+      (drover-remote-schedule--on-triggers (lambda (reply) (setq answer reply)))
       (should (equal (plist-get answer :tr) [(:n "emacs-restart" :l "Emacs restart")])))
     (let ((job (list :id "J" :link "agent-session:claude-code/x" :backend 'fake :directory "/" :title "T"
                      :prompt "Look" :after "reply:T1" :trigger 'reply :argument "T1" :repeat t
                      :due nil :status 'pending)))
       (cl-letf (((symbol-function 'drover-index-sessions) #'ignore))
-        (should (equal (plist-get (drover-remote--wire-job job) :w)
-                       '(:after "Slack reply" :tr "reply" :ea t :ar "thread T1")))
-        (should (equal (plist-get (drover-remote--wire-job (list :trigger 'emacs-restart :after "k" :prompt "p"
+        (should (equal (plist-get (drover-remote-schedule--wire-job job) :w)
+                       '(:after "Slack reply" :tr "reply" :ea t :ar "thread T1" :av "T1")))
+        (should (equal (plist-get (drover-remote-schedule--wire-job (list :trigger 'emacs-restart :after "k" :prompt "p"
                                                                  :status 'pending))
                                   :w)
                        '(:after "Emacs restart" :tr "emacs-restart")))
         ;; A recurring prompt travels as due at its next run, how it recurs told.
-        (should (equal (plist-get (drover-remote--wire-job (list :due 100.0 :every '(:days (1 2 3 4 5) :at (9 . 0))
+        (should (equal (plist-get (drover-remote-schedule--wire-job (list :due 100.0 :every '(:days (1 2 3 4 5) :at (9 . 0))
                                                                  :prompt "p" :status 'pending))
                                   :w)
                        '(:at 100.0 :ev "every weekday at 09:00")))))))

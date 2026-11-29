@@ -48,6 +48,18 @@
 ;; cancels one, r retries it or sends it now, RET shows it whole, +
 ;; schedules one for a session chosen there.
 ;;
+;; A session of another host gets its prompts from that host's queue,
+;; which delivers them through its own front ends: scheduling one here
+;; reads when as for a session of this host, the events offered being
+;; that host's, and sends it there (`drover-remote-schedule').  The list
+;; shows every connected host's queue too, as it told it last, which k
+;; and r act on there; this host's prompts and theirs are shown and acted
+;; on alike, as `drover-schedule-view' describes them.  An event may be
+;; shared between hosts, such as a reply in a Slack thread, which any
+;; host may see: this host asks for it on behalf of the prompts of other
+;; hosts waiting for it, and tells them once it happened (:shared of
+;; `drover-schedule-define-trigger').
+;;
 ;; An event may concern something, its argument, such as the Slack
 ;; thread whose replies are the event, and may repeat: a prompt waiting
 ;; for such an event, a watch, is sent on each, out of every window, and
@@ -83,6 +95,15 @@
 
 (defvar vertico-preselect)
 (autoload 'drover-handoff-expand-sent "drover-handoff")
+(declare-function drover-remote-schedule-target "drover-remote-schedule" (session))
+(declare-function drover-remote-schedule-events "drover-remote-schedule" (name))
+(declare-function drover-remote-schedule-now "drover-remote-schedule"
+                  (session when text argument &optional by options))
+(declare-function drover-remote-schedule-ask "drover-remote-schedule"
+                  (session when text argument by options callback &optional once))
+(declare-function drover-remote-schedule-views "drover-remote-schedule" ())
+(declare-function drover-remote-schedule-act "drover-remote-schedule" (view action &optional now))
+(declare-function drover-remote-schedule-follow-all "drover-remote-schedule" (&optional again))
 
 ;;;; Options
 
@@ -179,6 +200,17 @@ names backends, and printed models whole.")
 
 (defvar drover-schedule--triggers nil
   "Events prompts may wait for, an alist (NAME . PLIST) in registration order.")
+
+(defvar drover-schedule--events nil
+  "The events of another host, while reading when a prompt goes there, or nil.
+As (HOST . EVENTS), EVENTS as `drover-schedule--triggers' holds them:
+those HOST told, and this host's taking an argument, which HOST does
+not tell, read here (see `drover-schedule--events-of').  Nil while
+reading for a session of this host, whose events are its own.")
+
+(defun drover-schedule--event-list ()
+  "Return the events a time being read may name, as `drover-schedule--triggers'."
+  (if drover-schedule--events (cdr drover-schedule--events) drover-schedule--triggers))
 
 (defvar drover-schedule-changed-hook nil
   "Hook run, with no argument, whenever the scheduled prompts changed.
@@ -504,6 +536,15 @@ a plist of:
              goes on waiting until cancelled.
  :lifetime   Seconds a watch goes on waiting after it was scheduled or
              last sent; past them, it ends.  Nil, until cancelled.
+ :shared     Non-nil for an event outside any host, which every host
+             may see, such as a reply in a Slack thread, rather than one
+             of this host's own, such as its restart.  The prompts of
+             other hosts waiting for it, which another host defining it
+             shared too keeps, are then waited for here as well: their
+             event is asked for here (:request), and once it happens,
+             their hosts are told, and release them (see
+             `drover-schedule-relay-functions').  An event two hosts both
+             see releases such a prompt twice.
 
 Defining NAME again replaces its label and properties and keeps its
 place."
@@ -521,6 +562,24 @@ place."
 (defun drover-schedule--trigger-get (trigger property)
   "Return PROPERTY of event TRIGGER, nil when it is not defined."
   (plist-get (alist-get trigger drover-schedule--triggers) property))
+
+(defun drover-schedule--event-get (event property)
+  "Return PROPERTY of EVENT, among those a time being read may name, or nil.
+This host's events, or another host's while reading when a prompt goes
+there (see `drover-schedule--events'); only what reads a time asks
+them, timers running meanwhile asking this host's."
+  (plist-get (alist-get event (drover-schedule--event-list)) property))
+
+(defun drover-schedule--event-label (event)
+  "Return the label of EVENT, as `drover-schedule--event-get' finds it."
+  (or (drover-schedule--event-get event :label) (symbol-name event)))
+
+(defun drover-schedule-shared-p (trigger)
+  "Return non-nil when the event TRIGGER, defined here, is shared between hosts.
+See :shared of `drover-schedule-define-trigger'."
+  (and (symbolp trigger)
+       (plist-get (alist-get trigger drover-schedule--triggers) :shared)
+       t))
 
 (defun drover-schedule-triggers (&optional all)
   "Return the events prompts may wait for, as (NAME . LABEL), in order.
@@ -548,11 +607,10 @@ which only the user here can tell, are left out unless ALL is non-nil."
 
 (defun drover-schedule--event-text (job)
   "Return when JOB, waiting for an event, goes, as lists and messages tell it."
-  (let* ((trigger (plist-get job :trigger))
-         (argument (drover-schedule--describe-argument trigger (plist-get job :argument))))
-    (concat (if (plist-get job :repeat) "on each " "after the next ")
-            (drover-schedule--trigger-label trigger)
-            (and argument (concat ": " argument)))))
+  (let ((trigger (plist-get job :trigger)))
+    (drover-schedule--event-line
+     (list :each (plist-get job :repeat) :after (drover-schedule--trigger-label trigger)
+           :argument (drover-schedule--describe-argument trigger (plist-get job :argument))))))
 
 (defun drover-schedule--waiting-p (job &optional key)
   "Return non-nil when JOB waits for an event, the one of KEY when given."
@@ -561,14 +619,27 @@ which only the user here can tell, are left out unless ALL is non-nil."
        (plist-get job :after)
        (or (null key) (equal key (plist-get job :after)))))
 
+(defvar drover-schedule--held (make-hash-table :test #'equal)
+  "The events asked for here on behalf of the prompts of other hosts, by key.
+Each (TRIGGER ARGUMENT COUNT): COUNT prompts of other hosts wait for
+the shared event TRIGGER on ARGUMENT (see
+`drover-schedule-hold-for-peers').")
+
+(defun drover-schedule--held-count (key)
+  "Return how many prompts of other hosts wait for the event of KEY here."
+  (or (nth 2 (gethash key drover-schedule--held)) 0))
+
 (defun drover-schedule-waiting-count (key)
   "Return how many prompts wait for the event of KEY.
-It reads nothing: before the queue was read, none."
-  (if (and (drover-schedule--queue-p drover-schedule--queue)
-           (drover-layout-current-p drover-schedule--queue 'drover-schedule--queue))
-      (seq-count (lambda (job) (drover-schedule--waiting-p job key))
-                 (drover-schedule--queue-jobs drover-schedule--queue))
-    0))
+Those of other hosts waiting for it here count (see :shared of
+`drover-schedule-define-trigger').  It reads nothing: before the queue
+was read, only theirs."
+  (+ (drover-schedule--held-count key)
+     (if (and (drover-schedule--queue-p drover-schedule--queue)
+              (drover-layout-current-p drover-schedule--queue 'drover-schedule--queue))
+         (seq-count (lambda (job) (drover-schedule--waiting-p job key))
+                    (drover-schedule--queue-jobs drover-schedule--queue))
+       0)))
 
 (defun drover-schedule--request (trigger &optional argument)
   "Ask for event TRIGGER to happen, and return the key it was asked by.
@@ -582,14 +653,81 @@ ARGUMENT is what it concerns, for an event that takes one."
       (error "The request of %s returned no key" (drover-schedule--trigger-label trigger)))
     key))
 
+(defun drover-schedule--release-key (key trigger)
+  "Withdraw the request of KEY, for event TRIGGER, once nothing waits for it.
+Neither a pending prompt here, nor one of another host waiting for it
+here."
+  (unless (or (null key)
+              (gethash key drover-schedule--held)
+              (seq-some (lambda (other) (drover-schedule--waiting-p other key)) (drover-schedule--jobs)))
+    (when-let* ((release (drover-schedule--trigger-get trigger :release))
+                ((functionp release)))
+      (funcall release key))))
+
 (defun drover-schedule--release (job)
   "Withdraw the request JOB made, once no pending prompt waits for it."
-  (let ((key (plist-get job :after)))
-    (unless (or (null key)
-                (seq-some (lambda (other) (drover-schedule--waiting-p other key)) (drover-schedule--jobs)))
-      (when-let* ((release (drover-schedule--trigger-get (plist-get job :trigger) :release))
-                  ((functionp release)))
-        (funcall release key)))))
+  (drover-schedule--release-key (plist-get job :after) (plist-get job :trigger)))
+
+(defun drover-schedule-hold-for-peers (wanted)
+  "Wait here for the shared events WANTED tells, on behalf of other hosts.
+WANTED holds a (TRIGGER . ARGUMENT) for each prompt of another host
+waiting for a shared event, as that host told it (see :shared of
+`drover-schedule-define-trigger'); those of events not shared here are
+left out.  Each event is asked for here once, as a prompt here waiting
+for it asks it, unless one does already; each asked before that no
+prompt waits for any more, here or there, is withdrawn.  Once one
+happens, the hosts of those prompts are told (see
+`drover-schedule-relay-functions').  Nothing asks: a request that
+fails is reported."
+  (let ((counts (make-hash-table :test #'equal)))
+    ;; Which prompts here wait for an event is in the queue's file.
+    (when (or wanted (> (hash-table-count drover-schedule--held) 0))
+      (drover-schedule-load))
+    (pcase-dolist (`(,trigger . ,argument) wanted)
+      (when (drover-schedule-shared-p trigger)
+        (let ((event (cons trigger (and (drover-schedule--trigger-get trigger :read) argument))))
+          (puthash event (1+ (gethash event counts 0)) counts))))
+    (maphash (lambda (key entry)
+               (unless (gethash (cons (nth 0 entry) (nth 1 entry)) counts)
+                 (remhash key drover-schedule--held)
+                 (drover-with-reporting "events of other hosts"
+                   (drover-schedule--release-key key (nth 0 entry)))))
+             (copy-hash-table drover-schedule--held))
+    (maphash (lambda (wanted count)
+               (pcase-let ((`(,trigger . ,argument) wanted))
+                 (drover-with-reporting "events of other hosts"
+                   (let ((key (or (seq-find (lambda (key)
+                                              (equal (seq-take (gethash key drover-schedule--held) 2)
+                                                     (list trigger argument)))
+                                            (hash-table-keys drover-schedule--held))
+                                  (seq-some (lambda (job)
+                                              (and (drover-schedule--waiting-p job)
+                                                   (eq (plist-get job :trigger) trigger)
+                                                   (equal (plist-get job :argument) argument)
+                                                   (plist-get job :after)))
+                                            (drover-schedule--jobs))
+                                  (let ((inhibit-interaction t))
+                                    (drover-schedule--request trigger argument)))))
+                     (puthash key (list trigger argument count) drover-schedule--held)))))
+             counts)))
+
+(defvar drover-schedule-relay-functions nil
+  "Functions called as an event shared between hosts happened here.
+With (TRIGGER ARGUMENT CANCELLED TEXT), as `drover-schedule-fire'
+releases the prompts waiting for it, ARGUMENT nil for every argument:
+the remote layer tells the hosts whose prompts wait for it (see :shared
+of `drover-schedule-define-trigger').  Not for an event another host
+told of, which goes no further.")
+
+(defvar drover-schedule--relayed nil
+  "Non-nil while releasing the prompts of an event another host told of.")
+
+(defun drover-schedule--relay (trigger argument cancelled text)
+  "Tell other hosts that the event TRIGGER on ARGUMENT happened, when shared.
+CANCELLED and TEXT are as `drover-schedule-fire' takes them.  An event
+another host told of is not told again."
+  (when (and (not drover-schedule--relayed) (drover-schedule-shared-p trigger))
+    (drover-run-hook-reporting 'drover-schedule-relay-functions trigger argument cancelled text)))
 
 (defun drover-schedule--forget-timer (job)
   "Cancel the timer of JOB, a due prompt's or a watch's lifetime, if any."
@@ -613,11 +751,20 @@ sent a copy instead, and goes on waiting (see :repeat of
 another prompt goes to its conversation, the next event's TEXT joins
 it rather than send another.  With CANCELLED, the event will not
 happen, and they are cancelled instead, CANCELLED telling why when a
-string, such as \"dismissed\".  Return how many prompts were released."
+string, such as \"dismissed\".  An event shared between hosts is told
+to the hosts whose prompts wait for it, which release theirs (see
+:shared of `drover-schedule-define-trigger').  Return how many prompts
+were released, those of other hosts waiting for it here counted."
   (drover-schedule-load)
   (let* ((waiting (seq-filter (lambda (job) (drover-schedule--waiting-p job key)) (drover-schedule--jobs)))
          (watches (seq-filter (lambda (job) (plist-get job :repeat)) waiting))
          (once (seq-remove (lambda (job) (plist-get job :repeat)) waiting))
+         (held (gethash key drover-schedule--held))
+         (shared (if held
+                     (cons (nth 0 held) (nth 1 held))
+                   (when-let* ((job (seq-find (lambda (job) (drover-schedule-shared-p (plist-get job :trigger)))
+                                              waiting)))
+                     (cons (plist-get job :trigger) (plist-get job :argument)))))
          (now (float-time)))
     (when waiting
       (dolist (job waiting)
@@ -640,7 +787,9 @@ string, such as \"dismissed\".  Return how many prompts were released."
           (drover-schedule--arm-expiry job)
           (drover-schedule--notify job text)))
       (drover-schedule--refresh))
-    (length waiting)))
+    (when shared
+      (drover-schedule--relay (car shared) (cdr shared) cancelled text))
+    (+ (length waiting) (if held (nth 2 held) 0))))
 
 ;;;; Watches
 
@@ -869,13 +1018,54 @@ See `drover-schedule-add' for TARGET and INSTRUCTION.  Return the prompt."
 
 (defun drover-schedule-enqueue (target chosen text)
   "Schedule TEXT for TARGET when CHOSEN tells, and return the prompt.
-CHOSEN is what `drover-schedule-read-when' returns."
-  (pcase-let ((`(,when ,input ,read-at ,argument) chosen))
-    (cond ((eq when 'turn-end) (drover-schedule-add-after-turn target text input))
-          ((symbolp when) (drover-schedule-add-after-trigger target when text input argument))
-          ((drover-schedule-recurrence-p when)
-           (drover-schedule-add-recurring target (plist-get when :every) text input))
-          (t (drover-schedule-add target when text input read-at)))))
+CHOSEN is what `drover-schedule-read-when' returns.  A TARGET of another
+host (:host, see `drover-schedule-session-target') has that host keep
+the prompt, waited for: the prompt returned is then as
+`drover-schedule-view' describes it (see `drover-schedule--enqueue-there')."
+  (if (plist-get target :host)
+      (drover-schedule--enqueue-there target chosen text)
+    (pcase-let ((`(,when ,input ,read-at ,argument) chosen))
+      (cond ((eq when 'turn-end) (drover-schedule-add-after-turn target text input))
+            ((symbolp when) (drover-schedule-add-after-trigger target when text input argument))
+            ((drover-schedule-recurrence-p when)
+             (drover-schedule-add-recurring target (plist-get when :every) text input))
+            (t (drover-schedule-add target when text input read-at))))))
+
+(defun drover-schedule--told-when (chosen)
+  "Return when CHOSEN tells, as another host reads it: a time, or a text.
+CHOSEN is what `drover-schedule-read-when' returns.  A time goes as it
+is, moved to that host's clock; the end of a turn, a recurrence and an
+event go as text, which that host reads with its own zone and events
+\(see `drover-schedule-when'), the event by its label."
+  (pcase-let ((`(,when ,input ,_read-at ,_argument) chosen))
+    (cond ((eq when 'turn-end) "when turn ends")
+          ((drover-schedule-recurrence-p when) input)
+          ((symbolp when)
+           (concat (if (drover-schedule--event-get when :repeat) "on each " "after the next ")
+                   (drover-schedule--event-label when)))
+          (t when))))
+
+(defun drover-schedule--enqueue-there (target chosen text &optional then)
+  "Have the host of TARGET, a session of another host, keep TEXT for CHOSEN.
+TARGET and CHOSEN are as `drover-schedule-enqueue' takes them, with
+TARGET's :options, the agent, model and effort to apply first, and
+:by, who asked.  Waited for, told, and returned as
+`drover-schedule-view' describes it, or a `user-error' telling why
+not; with THEN, a function, nothing is waited for, and THEN is called
+once with the prompt or nil, then why not."
+  (require 'drover-remote-schedule)
+  (let ((session (plist-get target :session))
+        (when (drover-schedule--told-when chosen))
+        (argument (nth 3 chosen))
+        (options (plist-get target :options))
+        (by (plist-get target :by)))
+    (if then
+        (drover-remote-schedule-ask session when text argument by options then)
+      (let ((view (drover-remote-schedule-now session when text argument by options)))
+        (drover-message "Scheduled %S: %s — %s on %s" (drover-schedule--prompt-line text)
+                        (drover-schedule-view-when view) (plist-get view :title)
+                        (drover-host-label (plist-get view :host)))
+        view))))
 
 (defun drover-schedule-default-prompt (chosen)
   "Return the prompt an empty one stands for when CHOSEN tells when, or nil.
@@ -886,8 +1076,9 @@ event, if any (see `drover-schedule-define-trigger')."
       (drover-schedule--trigger-prompt when argument))))
 
 (defun drover-schedule--trigger-prompt (trigger argument)
-  "Return the :prompt of event TRIGGER for ARGUMENT, or nil."
-  (let* ((prompt (drover-schedule--trigger-get trigger :prompt))
+  "Return the :prompt of event TRIGGER for ARGUMENT, or nil.
+Of the events a time being read names (see `drover-schedule--event-get')."
+  (let* ((prompt (drover-schedule--event-get trigger :prompt))
          (text (if (functionp prompt) (funcall prompt argument) prompt)))
     (and (stringp text) (not (string-blank-p text)) text)))
 
@@ -1041,7 +1232,7 @@ LABEL\"."
     (let ((label (match-string 1 text)))
       (car (seq-find (lambda (entry)
                        (equal (drover-schedule--normalize (plist-get (cdr entry) :label)) label))
-                     drover-schedule--triggers)))))
+                     (drover-schedule--event-list))))))
 
 (defun drover-schedule--time-re ()
   "Return the regexp of a time of day, as `drover-schedule--clock' reads it."
@@ -1114,8 +1305,8 @@ WHEN is `turn-end', an event, a recurrence or a time."
                                   time zone)))
     (pcase when
       ('turn-end "after the running turn")
-      ((pred symbolp) (format (if (drover-schedule--trigger-get when :repeat) "on each %s" "after the next %s")
-                              (drover-schedule--trigger-label when)))
+      ((pred symbolp) (format (if (drover-schedule--event-get when :repeat) "on each %s" "after the next %s")
+                              (drover-schedule--event-label when)))
       ((pred drover-schedule-recurrence-p)
        (let* ((every (plist-get when :every))
               (next (drover-schedule-next-run every (float-time now) (float-time now) zone)))
@@ -1506,7 +1697,7 @@ queue, due at its next run, and sends a copy at each, until cancelled."
           (mapcar (lambda (entry)
                     (concat (if (plist-get (cdr entry) :repeat) "on each " "after ")
                             (plist-get (cdr entry) :label)))
-                  drover-schedule--triggers)))
+                  (drover-schedule--event-list))))
 
 (defun drover-schedule-read-when (&optional turn)
   "Read when to send a prompt; return (WHEN INPUT READ-AT ARGUMENT).
@@ -1564,11 +1755,11 @@ is refused and read again."
 Nil for a time, the end of a turn, or an event taking no argument;
 signal a `user-error' when what is read is empty."
   (when-let* (((and (symbolp when) (not (eq when 'turn-end))))
-              (read (drover-schedule--trigger-get when :read))
+              (read (drover-schedule--event-get when :read))
               ((functionp read)))
     (let ((argument (funcall read)))
       (unless (and (stringp argument) (not (string-blank-p argument)))
-        (user-error "The %s needs what it concerns" (drover-schedule--trigger-label when)))
+        (user-error "The %s needs what it concerns" (drover-schedule--event-label when)))
       argument)))
 
 ;;;; Scheduling
@@ -1606,29 +1797,63 @@ identifier is not known yet."
               :directory default-directory
               :title (buffer-name))))))
 
+(defmacro drover-schedule--reading-for (target &rest body)
+  "Run BODY, which reads when a prompt goes to TARGET, and schedules it.
+For a TARGET of another host, the events offered and read are that
+host's (see `drover-schedule--events-of')."
+  (declare (indent 1) (debug t))
+  `(let ((drover-schedule--events (drover-schedule--events-of ,target)))
+     ,@body))
+
+(defun drover-schedule--events-of (target)
+  "Return the events reading when a prompt goes to TARGET offers, or nil.
+Nil for a session of this host, whose events are this host's; for one
+of another host, as `drover-schedule--events' holds them: the events
+that host tells (see `drover-remote-schedule-events'), then this host's
+taking an argument, which a host does not tell its peers, read here and
+named to that host, which refuses one it does not define."
+  (when-let* ((host (plist-get target :host)))
+    (require 'drover-remote-schedule)
+    (let ((told (drover-remote-schedule-events host)))
+      (cons host (append told (seq-filter (lambda (entry)
+                                            (and (plist-get (cdr entry) :read) (not (assq (car entry) told))))
+                                          drover-schedule--triggers))))))
+
+(defun drover-schedule--schedule-for (target turn &optional text)
+  "Schedule TEXT for TARGET, when read; return the prompt scheduled.
+TURN non-nil offers the end of the running turn first.  Without TEXT,
+the prompt is read once the time is, an empty one standing for the
+event's own (see `drover-schedule-default-prompt')."
+  (drover-schedule--reading-for target
+    (let ((chosen (drover-schedule-read-when turn)))
+      (drover-schedule-enqueue target chosen
+                               (or text (drover-schedule-read-prompt (drover-schedule-default-prompt chosen)))))))
+
 (defun drover-schedule--from-session ()
   "Schedule a prompt, read, for the session of the current buffer.
-While its turn runs, its end is offered first."
+While its turn runs, its end is offered first.  A buffer showing a
+session of another host schedules there."
   (let* ((session (drover-session-at-point t))
-         (target (drover-schedule-target))
-         (chosen (drover-schedule-read-when
-                  (and session (drover-session-turn-open-p session) t))))
-    (drover-schedule-enqueue target chosen (drover-schedule-read-prompt (drover-schedule-default-prompt chosen)))))
+         (target (if (and session (drover-session-host session))
+                     (drover-schedule-session-target session)
+                   (drover-schedule-target))))
+    (drover-schedule--schedule-for target (and session (drover-session-turn-open-p session) t))))
 
 (defun drover-schedule-session-target (session)
   "Return where a prompt scheduled for SESSION goes, as `drover-schedule-target'.
 SESSION's live buffer tells, when it has one; otherwise its record, for
 a session archived, which delivery restores, through a backend taking
-prompts.  Signal a `user-error' for a session of another host, whose
-prompts its host schedules, one no front end here takes prompts for, or
-one whose conversation's identifier is not known yet."
+prompts.  For a session of another host, whose host keeps its prompts,
+a plist of :host, :session and :title (see
+`drover-remote-schedule-target').  Signal a `user-error' for one no
+front end here takes prompts for, one whose host cannot schedule it
+now, or one whose conversation's identifier is not known yet."
   (let ((buffer (drover-session-buffer session))
         (title (drover-session-display-title session)))
     (cond
      ((drover-session-host session)
-      ;; The queue is this host's, and delivers through this host's front ends.
-      (user-error "%s runs on %s: prompts are scheduled on the host running the session"
-                  title (drover-host-label (drover-session-host session))))
+      (require 'drover-remote-schedule)
+      (drover-remote-schedule-target session))
      ((buffer-live-p buffer) (drover-schedule-target buffer))
      ((not (drover-supports-p session :submit))
       (user-error "%s has no front end here taking prompts: open it first" title))
@@ -1650,7 +1875,9 @@ or its active region, goes with the agent, model and effort chosen in
 it, and leaves the prompt as a send does, its lines /handoff replaced
 as a send replaces them (see `drover-handoff-expand-sent'); an empty
 prompt is read instead.  A prompt with attachments is refused: the
-queue keeps text."
+queue keeps text.  A session of another host has its host keep the
+prompt, the prompt left only once that host took it (see
+`drover-schedule-enqueue')."
   (let* ((prompt (current-buffer))
          (content (drover-prompt-content prompt))
          ;; The queue keeps text, which a label alone is.
@@ -1660,19 +1887,15 @@ queue keeps text."
          (_ (unless (or (drover-session-buffer session) (drover-session-host session))
               (user-error "%s has no live buffer" (drover-session-display-title session))))
          (target (drover-schedule-session-target session))
-         (chosen (drover-schedule-read-when
-                  (and (drover-session-turn-open-p session) t)))
-         (text (if content
-                   ;; Its lines /handoff, as a send replaces them.
-                   (drover-handoff-expand-sent (plist-get content :text))
-                 (drover-schedule-read-prompt (drover-schedule-default-prompt chosen))))
          (options (drover-prompt-explicit-options prompt)))
     (drover-prompt-options-for session options t)
-    (drover-schedule-enqueue
+    (drover-schedule--schedule-for
      (append target (list :options (and (seq-some (lambda (key) (plist-get options key))
                                                   '(:agent :model :provider :variant))
                                         options)))
-     chosen text)
+     (and (drover-session-turn-open-p session) t)
+     ;; Its lines /handoff, as a send replaces them.
+     (and content (drover-handoff-expand-sent (plist-get content :text))))
     ;; A blank region read instead leaves the rest of the prompt alone.
     (when (or content (string-blank-p (with-current-buffer prompt (buffer-string))))
       (drover-prompt-consume content prompt))))
@@ -1783,17 +2006,35 @@ Nil unless the event is defined, or a prompt waits for it."
 As `drover-schedule-fire' does for each key they wait for, with
 CANCELLED and TEXT; ARGUMENT, when non-nil, releases only the prompts
 waiting for the event on it.  For callers knowing the event by its name
-rather than the key its request returned.  Return how many prompts
-were released."
+rather than the key its request returned.  An event shared between
+hosts is told once to the hosts whose prompts wait for it.  Return how
+many prompts were released, those of other hosts waiting for it here
+counted."
   (drover-schedule-load)
-  (let ((keys (delete-dups
-               (seq-keep (lambda (job)
-                           (and (drover-schedule--waiting-p job)
-                                (eq (plist-get job :trigger) trigger)
-                                (or (null argument) (equal (plist-get job :argument) argument))
-                                (plist-get job :after)))
-                         (drover-schedule--jobs)))))
-    (apply #'+ (mapcar (lambda (key) (drover-schedule-fire key cancelled text)) keys))))
+  (let* ((keys (delete-dups
+                (append (seq-keep (lambda (job)
+                                    (and (drover-schedule--waiting-p job)
+                                         (eq (plist-get job :trigger) trigger)
+                                         (or (null argument) (equal (plist-get job :argument) argument))
+                                         (plist-get job :after)))
+                                  (drover-schedule--jobs))
+                        (seq-filter (lambda (key)
+                                      (pcase-let ((`(,held-trigger ,held-argument) (gethash key drover-schedule--held)))
+                                        (and (eq held-trigger trigger)
+                                             (or (null argument) (equal held-argument argument)))))
+                                    (hash-table-keys drover-schedule--held)))))
+         (count (let ((drover-schedule--relayed t))
+                  (apply #'+ (mapcar (lambda (key) (drover-schedule-fire key cancelled text)) keys)))))
+    (drover-schedule--relay trigger argument cancelled text)
+    count))
+
+(defun drover-schedule-fire-relayed (trigger &optional cancelled text argument)
+  "Release the prompts waiting for TRIGGER, an event another host told of.
+As `drover-schedule-fire-event' does with CANCELLED, TEXT and ARGUMENT,
+the event going no further: the other hosts are not told of it from
+here.  Return how many prompts were released."
+  (let ((drover-schedule--relayed t))
+    (drover-schedule-fire-event trigger cancelled text argument)))
 
 ;;;; Offering to wait for what a prompt names
 
@@ -1873,33 +2114,44 @@ whole buffer; nil without a live BUFFER."
                           (t (point-max)))))
           (buffer-substring-no-properties (point-min) end))))))
 
-(defun drover-schedule--watching-p (link trigger argument)
-  "Return non-nil when a prompt of LINK waits for TRIGGER on ARGUMENT."
-  (seq-some (lambda (job)
-              (and (equal (plist-get job :link) link) (eq (plist-get job :trigger) trigger)
-                   (equal (plist-get job :argument) argument) (drover-schedule--waiting-p job)))
-            (drover-schedule--jobs)))
+(defun drover-schedule--watching-p (session link trigger argument)
+  "Return non-nil when a prompt of SESSION waits for TRIGGER on ARGUMENT.
+LINK is SESSION's conversation's.  A session of another host waits as
+its host told (see `drover-schedule-views')."
+  (if (drover-session-host session)
+      (seq-some (lambda (view)
+                  (and (equal (plist-get view :key) (drover-session-key session))
+                       (equal (plist-get view :trigger) (symbol-name trigger))
+                       (equal (plist-get view :value) argument)
+                       (memq (drover-schedule-view-kind view) '(event watch))))
+                (drover-schedule--peer-views))
+    (seq-some (lambda (job)
+                (and (equal (plist-get job :link) link) (eq (plist-get job :trigger) trigger)
+                     (equal (plist-get job :argument) argument) (drover-schedule--waiting-p job)))
+              (drover-schedule--jobs))))
 
 (defun drover-schedule--offer-candidates (session text buffer start)
   "Return the events TEXT, sent to SESSION, names, as (TRIGGER . ARGUMENT).
 Those to offer waiting for: for a SESSION known, those it waits for
 already, was offered, is told of otherwise (:followed), or mentioned in
-BUFFER before START are left out (see `drover-schedule--earlier-text')."
+BUFFER before START are left out (see `drover-schedule--earlier-text').
+A session of another host is offered the events this host recognizes,
+which its host waits for when it defines them too, as its host told
+what it waits for already."
   (let ((found (mapcan (lambda (entry)
                          (mapcar (lambda (argument) (cons (car entry) argument))
                                  (drover-schedule--recognized (car entry) text)))
                        drover-schedule--triggers)))
     (if (or (null found) (null session))
         found
-      (when-let* (((not (drover-session-host session)))
-                  (conversation (drover-links-conversation session))
+      (when-let* ((conversation (drover-links-conversation session))
                   (link (drover-links-link conversation)))
         (drover-schedule-load)
         (let ((earlier (make-hash-table :test #'eq))
               (buffer (or buffer (drover-session-buffer session))))
           (seq-filter
            (pcase-lambda (`(,trigger . ,argument))
-             (and (not (drover-schedule--watching-p link trigger argument))
+             (and (not (drover-schedule--watching-p session link trigger argument))
                   (not (drover-schedule--offered-p link trigger argument))
                   (not (when-let* ((followed (drover-schedule--trigger-get trigger :followed))
                                    ((functionp followed)))
@@ -1919,13 +2171,19 @@ BUFFER before START are left out (see `drover-schedule--earlier-text')."
                             (when-let* ((described (drover-schedule--describe-argument trigger argument)))
                               (concat ": " described))))))
 
-(defun drover-schedule--accept (session trigger argument)
-  "Have SESSION wait for event TRIGGER on ARGUMENT, with the event's prompt."
-  (drover-schedule-add-after-trigger
-   (drover-schedule-session-target session) trigger
-   (or (drover-schedule--trigger-prompt trigger argument)
-       (format "The %s you were told of happened: %s" (drover-schedule--trigger-label trigger) argument))
-   "offered as a prompt named it" argument))
+(defun drover-schedule--accept (session trigger argument &optional then)
+  "Have SESSION wait for event TRIGGER on ARGUMENT, with the event's prompt.
+A session of another host waits there, its host keeping the prompt:
+waited for, unless THEN, called once that host answered (see
+`drover-schedule--enqueue-there')."
+  (let ((target (drover-schedule-session-target session))
+        (chosen (list trigger "offered as a prompt named it" nil argument))
+        (prompt (or (drover-schedule--trigger-prompt trigger argument)
+                    (format "The %s you were told of happened: %s"
+                            (drover-schedule--trigger-label trigger) argument))))
+    (if (and then (plist-get target :host))
+        (drover-schedule--enqueue-there target chosen prompt then)
+      (drover-schedule-enqueue target chosen prompt))))
 
 (defconst drover-schedule--accept-wait 120
   "Seconds a session a prompt started may take to tell its conversation.")
@@ -1941,7 +2199,13 @@ by default `drover-schedule--accept-wait' seconds from now."
      ((drover-links-conversation record)
       (pcase-dolist (`(,trigger . ,argument) accepted)
         (drover-with-reporting "scheduled prompt offered"
-          (drover-schedule--accept record trigger argument)
+          ;; Out of the command: another host's answer is not waited for.
+          (drover-schedule--accept record trigger argument
+                                   (lambda (_view error)
+                                     (when error
+                                       (drover-warn "%s does not wait for the %s: %s"
+                                                    (drover-session-display-title record)
+                                                    (drover-schedule--trigger-label trigger) error))))
           (drover-schedule--note-offer (drover-links-link (drover-links-conversation record))
                                        trigger argument))))
      ((< (float-time) deadline)
@@ -2236,64 +2500,205 @@ From the prompt's timer."
                     (setf (plist-get run :timer) (run-at-time 0.25 0.5 #'drover-schedule--poll job run))))
               (error (drover-schedule--finish job run 'failed (drover-error-message err)))))))))))
 
-;;;; The list of scheduled prompts
+;;;; Prompts as lists show them, this host's and other hosts'
+
+(defun drover-schedule-view (job)
+  "Return JOB, a prompt of this host's queue, as lists show prompts.
+A plist of :host, nil for this host, else the host whose queue holds
+it, and :stale, when that host was last heard from while it is not
+connected; :id; :key, its session's key, when known; :link, its
+conversation; :title; :prompt, and its full :length; :status, one of
+`drover-schedule--statuses'; :error; :by, who scheduled it; :created
+and :sent, when it went; :next, when it goes, or next runs; :every,
+how it recurs, described; :turn, non-nil when it goes after its
+session's turn; :after, the label of the event it waits for, :trigger,
+the event's name, :argument, what the event concerns, described, and
+:value, as the event takes it; :each, non-nil for a watch; :fired and
+:skipped, the copies a watch or a recurring prompt sent and the runs
+it skipped; :expires, when a watch ends; :options, the agent, model
+and effort it applies, described.  The prompts of other hosts are told
+in this shape (see `drover-remote-schedule-views'), for the list to show
+and act on both alike."
+  (let* ((trigger (plist-get job :trigger))
+         (trigger (and trigger (symbolp trigger) trigger))
+         (every (plist-get job :every))
+         (prompt (or (plist-get job :prompt) ""))
+         (options (and (plist-get job :options) (drover-schedule--describe-options (plist-get job :options)))))
+    (list :host nil :id (plist-get job :id) :key nil :link (plist-get job :link)
+          :title (or (plist-get job :title) "") :prompt prompt :length (length prompt)
+          :status (plist-get job :status) :error (plist-get job :error) :by (plist-get job :by)
+          :created (plist-get job :created) :sent (plist-get job :sent-at)
+          :next (plist-get job :due)
+          :every (and every (drover-schedule-describe-recurrence every))
+          :turn (eq (plist-get job :turn) t)
+          :after (and trigger (drover-schedule--trigger-label trigger))
+          :trigger (and trigger (symbol-name trigger))
+          :argument (and trigger (drover-schedule--describe-argument trigger (plist-get job :argument)))
+          :value (plist-get job :argument)
+          :each (eq (plist-get job :repeat) t)
+          :fired (or (plist-get job :fired) 0) :skipped (or (plist-get job :skipped) 0)
+          :expires (plist-get job :expires)
+          :options (and options (not (string-empty-p options)) options))))
+
+(defun drover-schedule--peer-views ()
+  "Return the prompts of other hosts' queues, as they told them last."
+  (and (featurep 'drover-remote-schedule) (drover-remote-schedule-views)))
+
+(defun drover-schedule--views ()
+  "Return the prompts the list shows, this host's, then other hosts'.
+As `drover-schedule-view' describes them."
+  (append (mapcar #'drover-schedule-view (drover-schedule--jobs)) (drover-schedule--peer-views)))
+
+(defun drover-schedule-view-kind (view)
+  "Return what VIEW, a prompt as `drover-schedule-view' describes it, waits for.
+For a prompt pending: `recurring', its next run; `watch', each of its
+events; `event', the next one; `turn', the end of its session's turn;
+nil for a time, or a prompt not pending."
+  (when (eq (plist-get view :status) 'pending)
+    (cond ((plist-get view :every) 'recurring)
+          ((plist-get view :next) nil)
+          ((and (plist-get view :after) (plist-get view :each)) 'watch)
+          ((plist-get view :after) 'event)
+          ((plist-get view :turn) 'turn))))
+
+(defun drover-schedule--time-text (time &optional format)
+  "Return TIME, a float time, as the list tells it, or with FORMAT."
+  (format-time-string (or format "%F %R %Z") (seconds-to-time time)))
+
+(defun drover-schedule--event-line (view)
+  "Return when VIEW, waiting for an event, goes, as lists and messages tell it."
+  (concat (if (plist-get view :each) "on each " "after the next ")
+          (plist-get view :after)
+          (when-let* ((argument (plist-get view :argument)))
+            (concat ": " argument))))
+
+(defun drover-schedule-view-when (view)
+  "Return when VIEW, a prompt as `drover-schedule-view' describes it, goes."
+  (let ((next (plist-get view :next))
+        (every (plist-get view :every)))
+    (cond ((and every next (eq (plist-get view :status) 'pending))
+           (format "%s, next %s" every (drover-schedule--time-text next)))
+          (every)
+          (next (drover-schedule--time-text next))
+          ((plist-get view :turn) (format "after the turn of %s" (plist-get view :title)))
+          ((plist-get view :after) (drover-schedule--event-line view))
+          (t ""))))
+
+(defun drover-schedule-view-status (view)
+  "Return the status of VIEW, as the list shows it.
+A watch waiting is watching, a recurring prompt pending recurring."
+  (let ((fired (or (plist-get view :fired) 0))
+        (skipped (or (plist-get view :skipped) 0)))
+    (pcase (drover-schedule-view-kind view)
+      ('watch (if (> fired 0) (format "watching, %d sent" fired) "watching"))
+      ('recurring (concat "recurring"
+                          (and (> fired 0) (format ", %d sent" fired))
+                          (and (> skipped 0) (format ", %d skipped" skipped))))
+      (_ (symbol-name (plist-get view :status))))))
 
 (defun drover-schedule--when (job)
-  "Return when JOB goes, as the list shows it."
-  (cond ((and (plist-get job :every) (eq (plist-get job :status) 'pending))
-         (format "%s, next %s" (drover-schedule-describe-recurrence (plist-get job :every))
-                 (format-time-string "%F %R %Z" (seconds-to-time (plist-get job :due)))))
-        ((plist-get job :every) (drover-schedule-describe-recurrence (plist-get job :every)))
-        ((plist-get job :due)
-         (format-time-string "%F %R %Z" (seconds-to-time (plist-get job :due))))
-        ((plist-get job :turn) (format "after the turn of %s" (plist-get job :title)))
-        (t (drover-schedule--event-text job))))
+  "Return when JOB, a prompt of this host's queue, goes, as the list shows it."
+  (drover-schedule-view-when (drover-schedule-view job)))
 
 (defun drover-schedule--status-text (job)
-  "Return the status of JOB as the list shows it.
-A watch waiting is watching, a recurring prompt pending recurring."
-  (cond
-   ((and (plist-get job :repeat) (drover-schedule--waiting-p job))
-    (let ((fired (or (plist-get job :fired) 0)))
-      (if (> fired 0) (format "watching, %d sent" fired) "watching")))
-   ((and (plist-get job :every) (eq (plist-get job :status) 'pending))
-    (let ((fired (or (plist-get job :fired) 0))
-          (skipped (or (plist-get job :skipped) 0)))
-      (concat "recurring"
-              (and (> fired 0) (format ", %d sent" fired))
-              (and (> skipped 0) (format ", %d skipped" skipped)))))
-   (t (symbol-name (plist-get job :status)))))
+  "Return the status of JOB, a prompt of this host's queue, as the list shows it."
+  (drover-schedule-view-status (drover-schedule-view job)))
+
+;;;; The list of scheduled prompts
+
+(defun drover-schedule--host-text (view)
+  "Return the host of VIEW as the list shows it.
+This host's label in `drover-host-local', another's dimmed, then, while
+it is not connected, how long ago it was last heard from, the tooltip
+telling how it stands."
+  (let* ((host (plist-get view :host))
+         (stale (plist-get view :stale))
+         (text (drover-face (concat (drover-host-label host)
+                                    (and stale (concat " " (opencode-format-age stale))))
+                            (if host 'drover-dim 'drover-host-local))))
+    (if-let* ((state (and stale (drover-host-state host))))
+        (propertize text 'help-echo (concat "Not connected: " state))
+      text)))
+
+(defun drover-schedule--row-id (view)
+  "Return the identifier of VIEW's row.
+Its own, with its host's name, (HOST . ID), for another host's."
+  (if (plist-get view :host)
+      (cons (plist-get view :host) (plist-get view :id))
+    (plist-get view :id)))
+
+(defun drover-schedule-redraw ()
+  "Draw the list of scheduled prompts again, if it exists, without displaying it.
+This host's prompts and those other hosts told, a Host column telling
+whose while other hosts are known; `drover-schedule-changed-hook' does
+not run, as for what another host told of its queue."
+  (when-let* ((buffer (get-buffer drover-schedule--list-buffer)))
+    (with-current-buffer buffer
+      (let* ((views (sort (drover-schedule--views) :key (lambda (view) (or (plist-get view :next) 1.0e+INF))))
+             (hosts (or (drover-hosts) (seq-some (lambda (view) (plist-get view :host)) views))))
+        (setq tabulated-list-format
+              (vconcat (and hosts [("Host" 12 t)])
+                       [("Time" 40 t) ("Status" 12 t) ("Session" 48 t) ("Prompt" 0 t)])
+              tabulated-list-entries
+              (mapcar (lambda (view)
+                        (list (drover-schedule--row-id view)
+                              (vconcat (and hosts (vector (drover-schedule--host-text view)))
+                                       (vector (drover-schedule-view-when view)
+                                               (drover-schedule-view-status view)
+                                               (drover-bound-line (plist-get view :title))
+                                               (drover-schedule--prompt-line (plist-get view :prompt))))))
+                      views))
+        (tabulated-list-init-header)
+        (tabulated-list-print t)))))
 
 (defun drover-schedule--refresh ()
   "Draw the list of scheduled prompts again, if it exists, without displaying it.
-`drover-schedule-changed-hook' runs too."
+`drover-schedule-changed-hook' runs too: this host's queue changed."
   (drover-run-hook-reporting 'drover-schedule-changed-hook)
-  (when-let* ((buffer (get-buffer drover-schedule--list-buffer)))
-    (with-current-buffer buffer
-      (setq tabulated-list-entries
-            (mapcar (lambda (job)
-                      (list (plist-get job :id)
-                            (vector (drover-schedule--when job)
-                                    (drover-schedule--status-text job)
-                                    (drover-bound-line (plist-get job :title))
-                                    (drover-schedule--prompt-line (plist-get job :prompt)))))
-                    (sort (copy-sequence (drover-schedule--jobs))
-                          (lambda (a b) (< (or (plist-get a :due) 1.0e+INF)
-                                           (or (plist-get b :due) 1.0e+INF))))))
-      (tabulated-list-print t))))
+  (drover-schedule-redraw))
+
+(defun drover-schedule--revert ()
+  "Ask the queues of other hosts again, then draw the list anew.
+For `tabulated-list-revert-hook': what the hosts tell draws it again."
+  (when (featurep 'drover-remote)
+    (require 'drover-remote-schedule)
+    (drover-remote-schedule-follow-all t))
+  (drover-schedule-redraw))
 
 (defun drover-schedule--at-point ()
-  "Return the scheduled prompt of the row at point, or signal a `user-error'."
-  (or (drover-schedule--job (tabulated-list-get-id))
-      (user-error "No scheduled prompt on this row")))
+  "Return the prompt of the row at point, as `drover-schedule-view' describes it.
+Signal a `user-error' when the row shows none."
+  (let ((id (tabulated-list-get-id)))
+    (or (if (consp id)
+            (seq-find (lambda (view) (and (equal (plist-get view :host) (car id))
+                                          (equal (plist-get view :id) (cdr id))))
+                      (drover-schedule--peer-views))
+          (when-let* ((job (and id (drover-schedule--job id))))
+            (drover-schedule-view job)))
+        (user-error "No scheduled prompt on this row"))))
 
-(defun drover-schedule-cancel (&optional job)
-  "Cancel the scheduled prompt JOB, by default the one at point, before it goes.
+(defun drover-schedule--act (view action &optional now)
+  "Cancel or retry VIEW, ACTION `cancel' or `retry', where its queue is.
+VIEW is a prompt as `drover-schedule-view' describes it; NOW sends one
+waiting for an event, a turn or its next run now.  Another host's
+prompt is acted on there, waited for (see `drover-remote-schedule-act')."
+  (if-let* ((host (plist-get view :host)))
+      (progn
+        (require 'drover-remote-schedule)
+        (drover-remote-schedule-act view action now)
+        (drover-message "%s on %s — %s" (if (eq action 'cancel) "Cancelled" "Retried")
+                        (drover-host-label host) (plist-get view :title)))
+    (let ((job (or (drover-schedule--job (plist-get view :id))
+                   (user-error "No such scheduled prompt here"))))
+      (if (eq action 'cancel)
+          (drover-schedule--cancel-job job)
+        (drover-schedule-retry-job job now)))))
+
+(defun drover-schedule--cancel-job (job)
+  "Cancel JOB, a prompt of this host's queue, before it goes.
 The request of an event it waited for is withdrawn with the last prompt
 waiting for it."
-  (interactive)
-  (let* ((job (or job (drover-schedule--at-point)))
-         (id (plist-get job :id))
+  (let* ((id (plist-get job :id))
          (run (gethash id (drover-schedule--active)))
          (waiting (drover-schedule--waiting-p job)))
     (unless (memq (plist-get job :status) '(pending opening waiting))
@@ -2306,6 +2711,19 @@ waiting for it."
       (drover-schedule--status job 'cancelled))
     (when waiting
       (drover-schedule--release job))))
+
+(defun drover-schedule-cancel (&optional job)
+  "Cancel the scheduled prompt JOB, by default the one at point, before it goes.
+The request of an event it waited for is withdrawn with the last prompt
+waiting for it.  A row of another host's prompt has that host cancel
+it."
+  (interactive)
+  (if job
+      (drover-schedule--cancel-job job)
+    (let ((view (drover-schedule--at-point)))
+      (unless (memq (plist-get view :status) '(pending opening waiting))
+        (user-error "This prompt is already %s" (plist-get view :status)))
+      (drover-schedule--act view 'cancel))))
 
 (defun drover-schedule-retry-job (job &optional now)
   "Retry JOB, a failed, interrupted or cancelled scheduled prompt, at once.
@@ -2353,35 +2771,33 @@ Signal an error when JOB can be neither."
     (drover-schedule--status job 'pending)
     (drover-schedule--arm job 0))))
 
+(defun drover-schedule--retry-question (view)
+  "Return how retrying VIEW goes, (QUESTION . NOW).
+VIEW is a prompt as `drover-schedule-view' describes it.  QUESTION is
+what to ask first, nil for nothing; NOW non-nil sends one still waiting
+now.  Signal a `user-error' when VIEW cannot be retried."
+  (pcase (drover-schedule-view-kind view)
+    ('recurring (cons (format "Send a copy now, still recurring %s? " (plist-get view :every)) t))
+    ('watch (cons (format "Send a copy now, still waiting for each %s? " (plist-get view :after)) t))
+    ('event (cons (format "Send now instead of after the %s? " (plist-get view :after)) t))
+    ('turn (cons (format "Send now instead of after the turn of %s? " (plist-get view :title)) t))
+    (_ (pcase (plist-get view :status)
+         ('interrupted (cons "Delivery was uncertain.  Send the prompt again? " nil))
+         ((or 'failed 'cancelled) (cons nil nil))
+         (_ (user-error "This prompt cannot be retried"))))))
+
 (defun drover-schedule-retry ()
   "Retry the failed, interrupted or cancelled prompt at point now.
 A prompt still waiting for an event, or for the end of a turn, is sent
 now instead.  A watch waiting is sent a copy, and goes on waiting; one
 cancelled or ended waits for its event again.  A recurring prompt is
-sent a copy, and goes on recurring; one cancelled recurs again."
+sent a copy, and goes on recurring; one cancelled recurs again.  A row
+of another host's prompt has that host retry it."
   (interactive)
-  (let ((job (drover-schedule--at-point)))
-    (cond
-     ((and (plist-get job :every) (eq (plist-get job :status) 'pending))
-      (when (y-or-n-p (format "Send a copy now, still recurring %s? "
-                              (drover-schedule-describe-recurrence (plist-get job :every))))
-        (drover-schedule-retry-job job t)))
-     ((and (plist-get job :repeat) (drover-schedule--waiting-p job))
-      (when (y-or-n-p (format "Send a copy now, still waiting for each %s? "
-                              (drover-schedule--trigger-label (plist-get job :trigger))))
-        (drover-schedule-retry-job job t)))
-     ((drover-schedule--waiting-p job)
-      (when (y-or-n-p (format "Send now instead of after the %s? "
-                              (drover-schedule--trigger-label (plist-get job :trigger))))
-        (drover-schedule-retry-job job t)))
-     ((drover-schedule--turn-waiting-p job)
-      (when (y-or-n-p (format "Send now instead of after the turn of %s? " (plist-get job :title)))
-        (drover-schedule-retry-job job t)))
-     ((not (memq (plist-get job :status) '(failed interrupted cancelled)))
-      (user-error "This prompt cannot be retried"))
-     ((or (not (eq (plist-get job :status) 'interrupted))
-          (y-or-n-p "Delivery was uncertain.  Send the prompt again? "))
-      (drover-schedule-retry-job job)))))
+  (let* ((view (drover-schedule--at-point))
+         (plan (drover-schedule--retry-question view)))
+    (when (or (null (car plan)) (y-or-n-p (car plan)))
+      (drover-schedule--act view 'retry (cdr plan)))))
 
 (defun drover-schedule--describe-options (options)
   "Describe OPTIONS, the agent, model and effort of a scheduled prompt."
@@ -2396,68 +2812,77 @@ sent a copy, and goes on recurring; one cancelled recurs again."
 (defun drover-schedule-inspect ()
   "Show the whole prompt at point, and how its delivery went."
   (interactive)
-  (let ((job (drover-schedule--at-point)))
+  (let* ((view (drover-schedule--at-point))
+         (host (plist-get view :host))
+         (prompt (plist-get view :prompt))
+         (next (plist-get view :next)))
     (with-current-buffer (get-buffer-create "*drover scheduled prompt*")
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert (format "%s\n%s\n\nScheduled: %s\nStatus: %s\n%s%s\nPrompt:\n%s\n"
-                        (plist-get job :title) (plist-get job :link)
-                        (string-join
-                         (delq nil (list (when-let* ((every (plist-get job :every)))
-                                           (drover-schedule-describe-recurrence every))
-                                         (when-let* ((due (plist-get job :due)))
-                                           (format-time-string (if (plist-get job :every) "next %F %T %Z" "%F %T %Z")
-                                                               (seconds-to-time due)))
-                                         (when (plist-get job :trigger)
-                                           (drover-schedule--event-text job))
-                                         (when (plist-get job :turn)
-                                           (format "after the turn of %s" (plist-get job :title)))))
-                         ", ")
-                        (concat (drover-schedule--status-text job)
-                                (drover-schedule--watch-facts job))
-                        (if-let* ((options (plist-get job :options)))
-                            (format "Options: %s\n" (drover-schedule--describe-options options))
+        (insert (format "%s\n%s\n%s\nScheduled: %s\nStatus: %s\n%s%s\nPrompt:\n%s\n%s"
+                        (plist-get view :title) (or (plist-get view :link) "")
+                        (if host
+                            (format "Host: %s%s\n" (drover-host-label host)
+                                    (if-let* ((state (and (plist-get view :stale) (drover-host-state host))))
+                                        (concat ", not connected: " state)
+                                      ""))
                           "")
-                        (or (plist-get job :error) "") (plist-get job :prompt))))
+                        (string-join
+                         (delq nil (list (plist-get view :every)
+                                         (and next (drover-schedule--time-text
+                                                    next (if (plist-get view :every) "next %F %T %Z" "%F %T %Z")))
+                                         (and (plist-get view :after) (drover-schedule--event-line view))
+                                         (and (plist-get view :turn)
+                                              (format "after the turn of %s" (plist-get view :title)))))
+                         ", ")
+                        (concat (drover-schedule-view-status view)
+                                (drover-schedule--watch-facts view))
+                        (if-let* ((options (plist-get view :options)))
+                            (format "Options: %s\n" options)
+                          "")
+                        (or (plist-get view :error) "") prompt
+                        (if (and (numberp (plist-get view :length)) (length< prompt (plist-get view :length)))
+                            (format "[the first %d of its %d characters]\n" (length prompt) (plist-get view :length))
+                          ""))))
       (special-mode)
       (pop-to-buffer (current-buffer)))))
 
-(defun drover-schedule--watch-facts (job)
-  "Return what the list's details tell of JOB, a watch, after its status, or \"\".
-For a recurring prompt, when it last sent a copy."
+(defun drover-schedule--watch-facts (view)
+  "Return what the list's details tell of VIEW, a watch, after its status, or \"\".
+For a recurring prompt, when it last sent a copy.  VIEW is as
+`drover-schedule-view' describes it."
   (cond
-   ((plist-get job :every)
-    (or (when-let* ((sent (plist-get job :sent-at)))
-          (format "; last sent %s" (format-time-string "%F %R %Z" (seconds-to-time sent))))
+   ((plist-get view :every)
+    (or (when-let* ((sent (plist-get view :sent)))
+          (format "; last sent %s" (drover-schedule--time-text sent)))
         ""))
-   ((not (plist-get job :repeat))
+   ((not (plist-get view :each))
     "")
    (t
     (concat
-     (when-let* ((sent (plist-get job :sent-at)))
-       (format "; last sent %s" (format-time-string "%F %R %Z" (seconds-to-time sent))))
-     (when-let* (((drover-schedule--waiting-p job))
-                 (expires (plist-get job :expires)))
-       (format "; ends %s unless sent before" (format-time-string "%F %R %Z" (seconds-to-time expires))))
-     (when-let* ((argument (plist-get job :argument)))
+     (when-let* ((sent (plist-get view :sent)))
+       (format "; last sent %s" (drover-schedule--time-text sent)))
+     (when-let* (((eq (drover-schedule-view-kind view) 'watch))
+                 (expires (plist-get view :expires)))
+       (format "; ends %s unless sent before" (drover-schedule--time-text expires)))
+     (when-let* ((argument (plist-get view :value)))
        (format "\nEvent: %s" argument))))))
 
 (defun drover-schedule-new ()
   "Schedule a prompt for a session chosen, then when, then the prompt.
 The sessions with a live buffer are offered, and the archived ones, which
-delivery restores (see `drover-prompt-read-target').  When it goes is
-read as for any prompt (see `drover-schedule-read-when'), an event's
-argument then, such as the thread a watch waits for replies in; an empty
-prompt stands for the event's own (see `drover-schedule-define-trigger')."
+delivery restores (see `drover-prompt-read-target'), and those of other
+hosts, whose hosts keep the prompt.  When it goes is read as for any
+prompt (see `drover-schedule-read-when'), an event's argument then, such
+as the thread a watch waits for replies in; an empty prompt stands for
+the event's own (see `drover-schedule-define-trigger')."
   (interactive)
   (drover-schedule--start)
   (let* ((session (drover-prompt-read-target "Schedule for session: " :existing-only t :archived t))
          (_ (unless (drover-session-p session)
-              (user-error "Choose a session")))
-         (target (drover-schedule-session-target session))
-         (chosen (drover-schedule-read-when
-                  (and (drover-session-turn-open-p session) t))))
-    (drover-schedule-enqueue target chosen (drover-schedule-read-prompt (drover-schedule-default-prompt chosen)))))
+              (user-error "Choose a session"))))
+    (drover-schedule--schedule-for (drover-schedule-session-target session)
+                                   (and (drover-session-turn-open-p session) t))))
 
 (defvar-keymap drover-schedule-list-mode-map
   :doc "Keymap of `drover-schedule-list-mode'."
@@ -2471,17 +2896,23 @@ prompt stands for the event's own (see `drover-schedule-define-trigger')."
   "The scheduled prompts.
 + schedules one, k cancels, r retries, RET shows one, g refreshes."
   (setq tabulated-list-format [("Time" 40 t) ("Status" 12 t) ("Session" 48 t) ("Prompt" 0 t)])
-  (add-hook 'tabulated-list-revert-hook #'drover-schedule--refresh nil t)
+  (add-hook 'tabulated-list-revert-hook #'drover-schedule--revert nil t)
   (tabulated-list-init-header))
 
 ;;;###autoload
 (defun drover-schedule-list ()
-  "List the scheduled prompts and how their delivery went."
+  "List the scheduled prompts and how their delivery went.
+This host's, and those of the queues of other hosts, as each told them
+last: k and r act on a prompt where its queue is."
   (interactive)
   (drover-schedule--start)
   (with-current-buffer (get-buffer-create drover-schedule--list-buffer)
     (drover-schedule-list-mode))
-  (drover-schedule--refresh)
+  ;; The hosts' queues, followed from now on, each drawn as it is told.
+  (when (featurep 'drover-remote)
+    (require 'drover-remote-schedule)
+    (drover-remote-schedule-follow-all))
+  (drover-schedule-redraw)
   (pop-to-buffer drover-schedule--list-buffer))
 
 (defun drover-schedule-unload-function ()

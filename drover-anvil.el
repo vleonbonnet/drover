@@ -73,7 +73,8 @@
 (declare-function drover-remote-session-key "drover-remote" (name key))
 (declare-function drover-remote-start-later "drover-remote"
                   (name directory local harness engine choose text callback))
-(declare-function drover-remote-schedule-later "drover-remote" (session when text argument by callback))
+(declare-function drover-remote-schedule-later "drover-remote-schedule"
+                  (session when text argument by callback &optional options))
 (defvar anvil-server-request-meta)
 (defvar anvil-server-transport-pid)
 
@@ -1871,6 +1872,7 @@ ARGUMENT is what an event taking one concerns.  See
   (unless (featurep 'drover-remote)
     (drover-anvil--refuse "%s runs on %s, and drover-remote-mode is off"
                           (drover-anvil-key-string session) (drover-session-host session)))
+  (require 'drover-remote-schedule)
   (let* ((caller (drover-anvil--caller))
          (key (drover-session-key session))
          (prompt (drover-anvil--prompt prompt))
@@ -1969,7 +1971,7 @@ MCP Parameters:
       (drover-schedule-session-named (plist-get job :link))
     (user-error nil)))
 
-(declare-function drover-remote-jobs-later "drover-remote" (callback &optional seconds))
+(declare-function drover-remote-schedule-jobs-later "drover-remote-schedule" (callback &optional seconds))
 (declare-function drover-links-conversation "drover-links" (session))
 (declare-function drover-links-parse "drover-links" (path &optional engine))
 (defvar drover-links-type)
@@ -2028,7 +2030,7 @@ and :data, what the list answers of it."
 
 (defun drover-anvil--remote-scheduled (job)
   "Return JOB, a prompt scheduled on another host, as the list tells it.
-JOB is as `drover-remote-jobs-later' gives it; the plist returned is
+JOB is as `drover-remote-schedule-jobs-later' gives it; the plist returned is
 as `drover-anvil--local-scheduled' returns."
   (let ((status (and (plist-get job :status) (symbol-name (plist-get job :status)))))
     (list :key (plist-get job :key)
@@ -2111,11 +2113,12 @@ MCP Parameters:
         (let ((answer (drover-anvil--scheduled-answer local nil only statuses limit)))
           (drover-anvil--log "drover-scheduled" caller nil "done" (format "%d listed" (alist-get 'count answer)))
           (drover-anvil--json answer))
+      (require 'drover-remote-schedule)
       (let* ((stop nil)
              (id (drover-anvil--job "drover-scheduled" caller nil :seconds 60
                                     :finally (lambda (_id) (when stop (funcall stop))))))
         (setq stop
-              (drover-remote-jobs-later
+              (drover-remote-schedule-jobs-later
                (lambda (hosts)
                  (drover-with-reporting "Anvil scheduled"
                    (let* ((hosts (seq-filter (lambda (entry) (drover-anvil--host-match-p (plist-get entry :host) host))

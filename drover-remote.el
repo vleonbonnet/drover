@@ -99,14 +99,7 @@
 (declare-function drover-conversation-readable-p "drover-conversation" (session))
 (declare-function drover-conversation-stop-all "drover-conversation" ())
 (declare-function drover-conversation-file "drover-conversation" (session))
-(declare-function drover-schedule-load "drover-schedule" ())
-(declare-function drover-schedule-add "drover-schedule" (target time prompt &optional instruction reference-time))
-(declare-function drover-schedule-add-after-turn "drover-schedule" (target prompt &optional instruction))
-(declare-function drover-schedule-describe-recurrence "drover-schedule" (every))
 (declare-function drover-schedule-deliver "drover-schedule" (target prompt &rest properties))
-(declare-function drover-schedule-target "drover-schedule" (&optional buffer))
-(declare-function drover-schedule-add-after-trigger "drover-schedule" (target trigger prompt &optional instruction argument))
-(declare-function drover-schedule-cancel "drover-schedule" (&optional job))
 (declare-function drover-remote-goal-answer "drover-remote-goal" (state peer connection message reply))
 (declare-function drover-remote-goal-on-message "drover-remote-goal" (peer message))
 (declare-function drover-remote-goal-follow "drover-remote-goal" (peer))
@@ -115,19 +108,14 @@
 (declare-function drover-remote-items-follow "drover-remote-items" (peer))
 (declare-function drover-remote-handoff-answer "drover-remote-handoff" (state peer message reply))
 (declare-function drover-remote-handoff-expand "drover-remote-handoff" (text))
+(declare-function drover-remote-schedule-answer "drover-remote-schedule"
+                  (state peer connection key message reply))
+(declare-function drover-remote-schedule-on-message "drover-remote-schedule" (peer message))
+(declare-function drover-remote-schedule-follow "drover-remote-schedule" (peer &optional how))
+(declare-function drover-remote-schedule-stop "drover-remote-schedule" ())
 (defvar drover-goal-mode)
-(declare-function drover-schedule-enqueue "drover-schedule" (target chosen text))
-(declare-function drover-schedule-when "drover-schedule" (text &optional now))
-(declare-function drover-schedule-retry-job "drover-schedule" (job &optional now))
-(declare-function drover-schedule-triggers "drover-schedule" (&optional all))
-(declare-function drover-schedule--describe-argument "drover-schedule" (trigger argument))
-(declare-function drover-schedule--jobs "drover-schedule" ())
-(declare-function drover-schedule--job "drover-schedule" (id))
-(declare-function drover-schedule--trigger-label "drover-schedule" (trigger))
-(declare-function drover-schedule-conversation "drover-schedule" (job))
 (declare-function drover-links-conversation "drover-links" (session))
 (declare-function drover-links-link "drover-links" (conversation))
-(defvar drover-schedule-changed-hook)
 (declare-function drover-remote-push-start "drover-remote-push" (&optional restart))
 (declare-function drover-remote-push-stop "drover-remote-push" ())
 (declare-function drover-remote-push-available-p "drover-remote-push" ())
@@ -350,7 +338,8 @@ that a peer running an older drover keeps working without it.")
 (defconst drover-remote-capabilities
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
-    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff")
+    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
+    "jobs-fire")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -436,7 +425,13 @@ was handed over (request `handoff', see `drover-remote-handoff'),
 replaces the lines /handoff of a prompt a peer asks it to (:handoff of
 an action `send'), keeps the session an item is given with (:session of
 `items-set'), and tells the status of a session's turn when its status
-shows another (:turn of a record).")
+shows another (:turn of a record); \"jobs-fire\": it takes a request
+`fire', an event it shares with its peers that happened on the peer
+\(:shared of `drover-schedule-define-trigger'), releasing the prompts
+waiting for it here, and its records of scheduled prompts tell what an
+event concerns as the event takes it (:av), the copies a watch or a
+recurring prompt sent (:fi) and the runs skipped (:sk) (see
+`drover-remote-schedule').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -603,12 +598,6 @@ records by key, those its last answer to a fetch held (see
 
 (defvar drover-remote--state nil
   "The state of the remote layer while `drover-remote-mode' is on.")
-
-(defvar drover-remote--jobs-followers (make-hash-table :test #'eq :weakness 'key)
-  "Connections whose peers follow this host's queue of scheduled prompts.")
-
-(defvar drover-remote--jobs-timer nil
-  "Timer telling the followers the queue changed, coalescing its changes.")
 
 (defun drover-remote--current ()
   "Return the state of the remote layer, or nil when it does not run.
@@ -1565,8 +1554,10 @@ STATE is the remote layer's."
 
 (defun drover-remote--follow (peer)
   "Follow what PEER tells as it changes, on the connection kept with it.
-Its goals, while this host shows goals, and its lists of items: the
-reviews waiting, which rows show, and the lists views show.  As PEER
+Its goals, while this host shows goals, its lists of items: the
+reviews waiting, which rows show, and the lists views show, and its
+queue of scheduled prompts while this host's scheduling has a use for
+it (see `drover-remote-schedule-follow').  As PEER
 grants this host access on that connection, and as a connection it
 granted access on before comes to be the one kept: PEER tells changes
 on the connection it was asked on, and what was asked on another is
@@ -1579,7 +1570,13 @@ lost with it."
     (when (and (drover-remote--capable-p peer "items")
                (not (eq (drover-remote--peer-granted peer) 'none)))
       (require 'drover-remote-items)
-      (drover-remote-items-follow peer))))
+      (drover-remote-items-follow peer))
+    ;; Its queue, while this host's scheduling has a use for it.
+    (when (and (featurep 'drover-schedule)
+               (drover-remote--capable-p peer "jobs")
+               (not (eq (drover-remote--peer-granted peer) 'none)))
+      (require 'drover-remote-schedule)
+      (drover-remote-schedule-follow peer))))
 
 (defun drover-remote--resume (peer)
   "Ask PEER again, connected anew, what a stream ending lost.
@@ -1598,11 +1595,17 @@ messages, as when shown."
     (when (drover-fetch-wanted-p 'history) (drover-history-fetch backend))
     (when (drover-fetch-wanted-p 'archived) (drover-archived-fetch backend))))
 
+(defvar drover-remote-state-functions nil
+  "Functions called with a peer and its state, a symbol, as it changes.
+They redraw what tells how the peer stands, such as the host of the
+scheduled prompts it told (see `drover-remote-schedule').")
+
 (defun drover-remote--set-state (peer state)
   "Set PEER's STATE, redrawing what tells it when it changes."
   (unless (eq (drover-remote--peer-state peer) state)
     (setf (drover-remote--peer-state peer) state)
-    (force-mode-line-update t)))
+    (force-mode-line-update t)
+    (drover-run-hook-reporting 'drover-remote-state-functions peer state)))
 
 (defun drover-remote--fail (peer message)
   "Note MESSAGE, an error, as the last of PEER, if any, and in its history.
@@ -1695,7 +1698,6 @@ one line, once in `drover-error-interval' seconds."
     (drover-remote--search-drop connection)
     (drover-remote--clone-drop connection)
     (drover-remote--cv-drop connection)
-    (remhash connection drover-remote--jobs-followers)
     (when-let* ((state (drover-remote--current)))
       (drover-remote--next-stream state connection)
       (drover-remote--unsubscribe state connection)
@@ -3396,177 +3398,6 @@ as when the file is replaced."
 A view of the peer's queue of scheduled prompts it follows (request
 `jobs' with :follow) takes them there as they change.")
 
-(defconst drover-remote-jobs-limit 200
-  "Scheduled prompts at most a host tells its peers, the newest.")
-
-(defun drover-remote--wire-job (job)
-  "Return the scheduled prompt JOB as it travels to peers."
-  (let* ((conversation (ignore-errors (drover-schedule-conversation job)))
-         (record (and conversation
-                      (seq-find (lambda (session)
-                                  (and (eq (drover-session-backend session) (plist-get job :backend))
-                                       (equal (drover-session-engine-key session)
-                                              (cons (plist-get conversation :engine) (plist-get conversation :id)))))
-                                (drover-index-sessions))))
-         (options (plist-get job :options))
-         (model (plist-get options :model))
-         (prompt (or (plist-get job :prompt) "")))
-    (list :id (plist-get job :id)
-          :k (if-let* ((record) (id (drover-remote--wire-id (drover-session-id record))))
-                 (vector (symbol-name (drover-session-backend record)) id)
-               :false)
-          :ln (or (drover-remote--plain (plist-get job :link)) :false)
-          :ti (or (drover-bound-line (plist-get job :title)) "")
-          :p (if (> (length prompt) 2000) (substring prompt 0 2000) prompt)
-          :pn (length prompt)
-          :o (list :a (or (plist-get options :agent) :false)
-                   :m (if (drover-model-p model)
-                          (vector (or (drover-model-provider-id model) :false) (or (drover-model-id model) ""))
-                        :false)
-                   :v (if (and (plist-get options :variant) (symbolp (plist-get options :variant)))
-                          (symbol-name (plist-get options :variant))
-                        :false))
-          :w (cond ((plist-get job :due)
-                    (append (list :at (plist-get job :due))
-                            (when-let* ((every (plist-get job :every)))
-                              (list :ev (drover-schedule-describe-recurrence every)))))
-                   ((plist-get job :turn) (list :turn t))
-                   (t (append (list :after (drover-schedule--trigger-label (plist-get job :trigger))
-                                    :tr (if (symbolp (plist-get job :trigger)) (symbol-name (plist-get job :trigger)) ""))
-                              (and (plist-get job :repeat) (list :ea t))
-                              (when-let* ((argument (drover-schedule--describe-argument
-                                                     (plist-get job :trigger) (plist-get job :argument))))
-                                (list :ar argument)))))
-          :st (symbol-name (plist-get job :status))
-          :er (or (drover-remote--plain (plist-get job :error)) :false)
-          :c (or (drover-remote--number (plist-get job :created)) :false)
-          :sa (or (drover-remote--number (plist-get job :sent-at)) :false)
-          :by (or (plist-get job :by) :false))))
-
-(defun drover-remote--wire-jobs ()
-  "Return this host's scheduled prompts as they travel, the newest first."
-  (vconcat (mapcar #'drover-remote--wire-job
-                   (seq-take (sort (copy-sequence (drover-schedule--jobs))
-                                   (lambda (a b) (> (or (plist-get a :created) 0) (or (plist-get b :created) 0))))
-                             drover-remote-jobs-limit))))
-
-(defun drover-remote--on-jobs (connection message reply)
-  "Tell CONNECTION's peer, through REPLY, this host's scheduled prompts.
-With MESSAGE's :follow, the peer is told them again as they change, in
-`jobs' messages."
-  (require 'drover-schedule)
-  (condition-case err
-      (progn
-        (drover-schedule-load)
-        (when (eq (plist-get message :follow) t)
-          (puthash connection t drover-remote--jobs-followers)
-          (add-hook 'drover-schedule-changed-hook #'drover-remote--jobs-changed))
-        (funcall reply (list :jobs (drover-remote--wire-jobs))))
-    (error (funcall reply nil (drover-error-message err)))))
-
-(defun drover-remote--jobs-changed ()
-  "Tell the peers following the queue it changed, half a second later.
-For `drover-schedule-changed-hook'."
-  (drover-with-reporting "remote jobs"
-    (unless drover-remote--jobs-timer
-      (setq drover-remote--jobs-timer
-            (run-at-time 0.5 nil
-                         (lambda ()
-                           (drover-with-reporting "remote jobs"
-                             (setq drover-remote--jobs-timer nil)
-                             (when (> (hash-table-count drover-remote--jobs-followers) 0)
-                               (let ((jobs (drover-remote--wire-jobs)))
-                                 (dolist (connection (hash-table-keys drover-remote--jobs-followers))
-                                   (if (spyglass-connection-live-p connection)
-                                       (drover-remote--send connection (list :t "jobs" :jobs jobs))
-                                     (remhash connection drover-remote--jobs-followers))))))))))))
-
-(defun drover-remote--on-triggers (reply)
-  "Tell a peer, through REPLY, the events a prompt may wait for here."
-  (require 'drover-schedule)
-  (funcall reply (list :tr (vconcat (mapcar (lambda (trigger)
-                                              (list :n (symbol-name (car trigger))
-                                                    :l (or (drover-bound-line (format "%s" (cdr trigger)) 80) "")))
-                                            (seq-take (drover-schedule-triggers) 32))))))
-
-(defun drover-remote--on-schedule (state peer key message reply)
-  "Schedule for PEER the prompt MESSAGE describes for session KEY, in STATE.
-MESSAGE's :text, then :at, an absolute time of this host's clock in
-the future, :turn, the end of the session's turn, :trigger, an event's
-name, or :w, when as text, read as `drover-schedule-when' reads it
-here, with :ar, what an event concerns; :o, the options to apply
-first, and :by, who asked on PEER.  Its :id has it scheduled once,
-asked again after a stream ended.  It is delivered by this host's queue
-as its own prompts are, out of every window; REPLY gets the prompt
-scheduled, or why it was not."
-  (require 'drover-schedule)
-  (require 'drover-links)
-  (let* ((id (plist-get message :id))
-         (known (and (stringp id) (gethash id (drover-remote--state-outcomes state)))))
-    (cond
-     ((not (drover-remote--allows-p (drover-remote--access peer) "send"))
-      (funcall reply nil (drover-remote--refuse-action peer "schedule a prompt"
-                                                       (format "%s has %s access" (drover-remote--label peer)
-                                                               (drover-remote--access peer)))))
-     ((not (and (stringp id) (string-match-p drover-remote--id-regexp id)))
-      (funcall reply nil "no identifier"))
-     ((and known (car known)) (drover-remote--new-reply reply (cdr known)))
-     (known (setcdr known (cons reply (cdr known))))
-     (t
-      (let* ((record (car (and key (drover-remote--served key))))
-             (text (plist-get message :text))
-             (at (drover-remote--number (plist-get message :at)))
-             (turn (eq (plist-get message :turn) t))
-             (trigger (and (stringp (plist-get message :trigger))
-                           (drover-remote--symbol (plist-get message :trigger))))
-             (text-when (let ((w (plist-get message :w)))
-                          (and (stringp w) (not (string-blank-p w)) (length< w 200) w)))
-             (chosen (and text-when
-                          (condition-case err
-                              (append (seq-take (drover-schedule-when text-when) 3)
-                                      (list (drover-remote--line (plist-get message :ar) 2000)))
-                            (user-error (drover-error-message err)))))
-             (by (drover-remote--line (plist-get message :by) 200))
-             (options (let ((o (plist-get message :o)))
-                        (if (and (consp o) (keywordp (car o)))
-                            (drover-remote--check-options (list :agent (plist-get o :a) :model (plist-get o :m)
-                                                                :variant (plist-get o :v))
-                                                          nil)
-                          (list :agent nil :model nil :variant nil))))
-             (conversation (and record (drover-links-conversation record)))
-             (why (cond
-                   ((not record) "no such session here")
-                   ((not (drover-supports-p record :submit)) "it takes no prompt from another host")
-                   ((not (and (stringp text) (not (string-blank-p text))
-                              (<= (length text) drover-remote-prompt-limit)))
-                    "no prompt, or one too long")
-                   ((stringp options) options)
-                   ((not conversation) "its conversation is not known yet")
-                   ((stringp chosen) chosen)
-                   ((not (or at turn trigger chosen)) "no time, turn nor event")
-                   ((and at (<= at (float-time))) "a time already past")
-                   ((and trigger (not (assq trigger (drover-schedule-triggers))))
-                    (format "no event %s here" trigger)))))
-        (if why
-            (funcall reply nil (drover-remote--refuse-action peer "schedule a prompt" why))
-          (drover-remote--begin-outcome state id reply)
-          (let* ((target (drover-remote--schedule-target record conversation options peer by))
-                 (instruction (format "scheduled from %s" (drover-remote--label peer)))
-                 (answer (condition-case err
-                             (let* ((job (drover-quietly
-                                          (cond (chosen (drover-schedule-enqueue target chosen text))
-                                                (at (drover-schedule-add target (seconds-to-time at) text instruction))
-                                                (turn (drover-schedule-add-after-turn target text instruction))
-                                                (t (drover-schedule-add-after-trigger target trigger text instruction))))))
-                               (drover-remote--event peer 'schedule "scheduled a prompt for %s" (plist-get job :title))
-                               (list :job (drover-remote--wire-job job)))
-                           (error (list :failure (or (drover-bound-line (drover-error-message err)) "failed"))))))
-            (let ((entry (gethash id (drover-remote--state-outcomes state))))
-              (puthash id (cons t answer) (drover-remote--state-outcomes state))
-              (dolist (pending (cdr entry))
-                (drover-with-reporting "remote schedule"
-                  (drover-remote--new-reply pending answer)))))))))))
-
 (defun drover-remote--schedule-target (record conversation options peer &optional by)
   "Return where a prompt PEER schedules for RECORD goes, for `drover-schedule'.
 CONVERSATION is RECORD's (see `drover-links-conversation'); OPTIONS hold
@@ -3587,46 +3418,6 @@ the session in no window when it has none."
                   (format "%s on %s" by (drover-remote--peer-name peer))
                 (drover-remote--peer-name peer))
           :hidden t)))
-
-(defun drover-remote--peer-job (peer message reply action)
-  "Return the scheduled prompt MESSAGE's :job names, for PEER's ACTION, or nil.
-Nil when PEER may not, or there is no such prompt, REPLY told why."
-  (require 'drover-schedule)
-  (let ((id (plist-get message :job)))
-    (cond
-     ((not (drover-remote--allows-p (drover-remote--access peer) "send"))
-      (funcall reply nil (drover-remote--refuse-action peer action
-                                                       (format "%s has %s access" (drover-remote--label peer)
-                                                               (drover-remote--access peer))))
-      nil)
-     ((not (and (stringp id) (< (length id) 100)))
-      (funcall reply nil "no scheduled prompt named")
-      nil)
-     ((progn (ignore-errors (drover-schedule-load)) (drover-schedule--job id)))
-     (t (funcall reply nil "no such scheduled prompt here") nil))))
-
-(defun drover-remote--on-unschedule (peer message reply)
-  "Cancel for PEER the scheduled prompt MESSAGE names, answering through REPLY.
-One cancelled already is answered done."
-  (when-let* ((job (drover-remote--peer-job peer message reply "cancel a scheduled prompt")))
-    (condition-case err
-        (progn
-          (unless (eq (plist-get job :status) 'cancelled)
-            (drover-quietly
-              (drover-schedule-cancel job)))
-          (funcall reply (list :ok t)))
-      (error (funcall reply nil (drover-error-message err))))))
-
-(defun drover-remote--on-retry (peer message reply)
-  "Retry for PEER the scheduled prompt MESSAGE names, answering through REPLY.
-With MESSAGE's :now, one waiting for an event or a turn is sent now."
-  (when-let* ((job (drover-remote--peer-job peer message reply "retry a scheduled prompt")))
-    (condition-case err
-        (progn
-          (drover-quietly
-            (drover-schedule-retry-job job (eq (plist-get message :now) t)))
-          (funcall reply (list :ok t)))
-      (error (funcall reply nil (drover-error-message err))))))
 
 (defconst drover-remote-dirs-limit 300
   "Directories at most a host tells a peer its sessions ran in.")
@@ -6480,158 +6271,6 @@ waited for: CALLBACK gets, once, what NAME answered, as
                (funcall callback (list :failure (or error (format "%s told no directory to start in"
                                                                   (drover-remote--label peer)))))))))))))
 
-(defun drover-remote--agent-scheduled (peer reply error offset)
-  "Return what PEER answered a `schedule', REPLY or ERROR, for an agent.
-OFFSET is how far PEER's clock is ahead.  See
-`drover-remote-schedule-later'."
-  (let* ((job (plist-get reply :job))
-         (w (and (consp job) (plist-get job :w)))
-         (at (and (consp w) (keywordp (car w)) (drover-remote--time (plist-get w :at) offset)))
-         (after (and (consp w) (keywordp (car w)) (drover-remote--line (plist-get w :after) 200))))
-    (cond
-     (error (list :failure error))
-     ((not (and (consp job) (keywordp (car job))))
-      (list :failure (format "%s told no scheduled prompt" (drover-remote--label peer))))
-     (t (list :id (drover-remote--line (plist-get job :id) 100)
-              :title (drover-remote--line (plist-get job :ti))
-              :next at
-              :when (cond ((drover-remote--line (plist-get w :ev) 200))
-                          ((eq (plist-get w :turn) t) "when its turn ends")
-                          (after (concat "after the next " after))
-                          (at "once")))))))
-
-(defun drover-remote-schedule-later (session when text argument by callback)
-  "Have the host of SESSION, a peer's, schedule TEXT for it; call CALLBACK then.
-WHEN is a Lisp time, or what the host reads as its own scheduling reads
-it: \"in 90m\", \"every weekday 9am\", \"when turn ends\", \"after
-LABEL\" of one of its events, ARGUMENT telling what such an event
-concerns.  BY names who asks, such as an agent.  Nothing is waited for:
-CALLBACK gets, once, (:id ID :title TITLE :next TIME :when LINE), TIME
-on this host's clock or nil, or (:failure WHY)."
-  (let* ((name (drover-session-host session))
-         (peer (drover-remote--peer name))
-         (text-when (and (stringp when) (string-trim when)))
-         (turn (and text-when (string-equal-ignore-case text-when "when turn ends")))
-         (full (and peer (drover-remote--capable-p peer "jobs-when")))
-         (connection (and peer (drover-remote--peer-connection peer)))
-         (offset (or (and connection (spyglass-connection-clock-offset connection)) 0)))
-    (cond
-     ((not peer) (funcall callback (list :failure (format "%s is not a peer" name))))
-     ((drover-remote--refusal peer session "send")
-      (funcall callback (list :failure (drover-remote--refusal peer session "send"))))
-     ((not (drover-remote--capable-p peer "jobs"))
-      (funcall callback
-               (list :failure (format "%s runs an older drover, which schedules no prompt for other hosts: update it"
-                                      (drover-remote--label peer)))))
-     ((and (or (and text-when (not turn)) argument) (not full))
-      (funcall callback
-               (list :failure (format "%s runs an older drover, which takes only a time or the end of a turn: update it"
-                                      (drover-remote--label peer)))))
-     (t
-      (drover-remote--request
-       peer (append (list :op "schedule" :id (drover-remote--action-id peer)
-                          :key (drover-remote--wire-key session)
-                          :text (substring-no-properties text))
-                    (cond ((consp when) (list :at (+ (float-time when) offset)))
-                          ((and turn (not full)) (list :turn t))
-                          (t (list :w text-when)))
-                    (and full argument (list :ar argument))
-                    (and full by (list :by by)))
-       (lambda (reply error)
-         (drover-with-reporting "remote schedule for an agent"
-           (funcall callback (drover-remote--agent-scheduled peer reply error offset))))
-       (+ (float-time) drover-remote-request-timeout))))))
-
-(defun drover-remote--decode-job (name data offset)
-  "Return DATA, a scheduled prompt the peer NAME told, as a plist, or nil.
-Its times are moved OFFSET seconds, NAME's clock being that far ahead.
-The plist holds :host, :id, :key, the session's key here or nil,
-:link, :title, :prompt, its :length, :status, :error, :by, :created and
-:sent, times of this host's clock, and :next, :every, :turn, :after,
-the event's label, and :argument, what it concerns, as it waits."
-  (when (and (consp data) (keywordp (car data)))
-    (let* ((key (drover-remote--key (plist-get data :k)))
-           (w (and (consp (plist-get data :w)) (keywordp (car (plist-get data :w))) (plist-get data :w)))
-           (status (drover-remote--symbol (plist-get data :st))))
-      (list :host name
-            :id (drover-remote--line (plist-get data :id) 100)
-            :key (and key (drover-remote-session-key name key))
-            :link (drover-remote--line (plist-get data :ln) 300)
-            :title (drover-remote--line (plist-get data :ti))
-            :prompt (drover-remote--text (plist-get data :p))
-            :length (drover-remote--number (plist-get data :pn))
-            :status status
-            :error (drover-remote--line (plist-get data :er))
-            :by (drover-remote--line (plist-get data :by) 200)
-            :created (drover-remote--time (plist-get data :c) offset)
-            :sent (drover-remote--time (plist-get data :sa) offset)
-            :next (drover-remote--time (plist-get w :at) offset)
-            :every (drover-remote--line (plist-get w :ev) 200)
-            :turn (eq (plist-get w :turn) t)
-            :after (drover-remote--line (plist-get w :after) 200)
-            :argument (drover-remote--line (plist-get w :ar) 200)))))
-
-(defun drover-remote-jobs-later (callback &optional seconds)
-  "Ask every peer its queue of scheduled prompts, and call CALLBACK once told.
-Nothing is waited for: CALLBACK gets, once, a list of plists, one by
-peer, of :host, its name, :label, and :jobs, the prompts as
-`drover-remote--decode-job' gives them, the newest first, or
-:failure, why it told none.  A peer has SECONDS, by default
-`drover-remote-request-timeout', to answer.  Return a function
-stopping the asking, after which CALLBACK is not called."
-  (let* ((peers (seq-remove #'drover-remote--viewer-p (drover-remote--peers)))
-         (seconds (or seconds drover-remote-request-timeout))
-         (entries (mapcar (lambda (peer)
-                            (list (drover-remote--peer-name peer) :label (drover-remote--label peer)))
-                          peers))
-         (pending (length peers))
-         (finished nil)
-         (timer nil))
-    (cl-labels
-        ((finish ()
-           (unless finished
-             (setq finished t)
-             (when timer (cancel-timer timer))
-             (funcall callback
-                      (mapcar (lambda (entry)
-                                (append (list :host (car entry)) (cdr entry)
-                                        (unless (or (plist-member (cdr entry) :jobs)
-                                                    (plist-member (cdr entry) :failure))
-                                          (list :failure (format "did not answer within %d seconds" seconds)))))
-                              entries))))
-         (settle (name &rest properties)
-           (let ((entry (assoc name entries)))
-             (unless (or finished (plist-member (cdr entry) :jobs) (plist-member (cdr entry) :failure))
-               (setcdr entry (append (cdr entry) properties))
-               (when (zerop (cl-decf pending))
-                 (finish))))))
-      (if (null peers)
-          (progn (setq finished t) (funcall callback nil))
-        (setq timer (run-at-time seconds nil (lambda () (drover-with-reporting "remote jobs" (finish)))))
-        (dolist (peer peers)
-          (let ((name (drover-remote--peer-name peer)))
-            (cond
-             ((not (eq (drover-remote--peer-state peer) 'open))
-              (settle name :failure "not connected"))
-             ((not (drover-remote--capable-p peer "jobs"))
-              (settle name :failure "it runs an older drover, which tells no scheduled prompt"))
-             (t
-              (let* ((connection (drover-remote--peer-connection peer))
-                     (offset (or (and connection (spyglass-connection-clock-offset connection)) 0)))
-                (drover-remote--request
-                 peer (list :op "jobs")
-                 (lambda (reply error)
-                   (drover-with-reporting "remote jobs"
-                     (let ((jobs (plist-get reply :jobs)))
-                       (cond
-                        (error (settle name :failure error))
-                        ((not (vectorp jobs)) (settle name :failure "it told no scheduled prompts"))
-                        (t (settle name :jobs
-                                   (seq-keep (lambda (data) (drover-remote--decode-job name data offset))
-                                             (seq-take jobs drover-remote-jobs-limit))))))))
-                 (+ (float-time) seconds))))))))
-      (lambda () (setq finished t) (when timer (cancel-timer timer))))))
-
 (defun drover-remote--report-later (title)
   "Return the function reporting a session of TITLE started in the background."
   (lambda (result)
@@ -6750,6 +6389,8 @@ when of that peer, opened here once started.  For
    ((member type '("cvd" "cve"))
     (drover-run-hook-reporting 'drover-remote-conversation-functions peer message))
    ((equal type "jobs")
+    (when (featurep 'drover-remote-schedule)
+      (drover-remote-schedule-on-message peer message))
     (drover-run-hook-reporting 'drover-remote-jobs-functions peer message))
    ((equal type "goals")
     (when (featurep 'drover-remote-goal)
@@ -6841,7 +6482,9 @@ message `chg'."
         ("permissions" (drover-remote--on-permissions message reply))
         ("task" (drover-remote--on-task peer message reply))
         ("opts" (drover-remote--on-opts peer key reply))
-        ("jobs" (drover-remote--on-jobs connection message reply))
+        ((or "jobs" "triggers" "schedule" "unschedule" "retry" "fire")
+         (require 'drover-remote-schedule)
+         (drover-remote-schedule-answer state peer connection key message reply))
         ((or "goals" "goal-checks" "goal-set" "goal-act")
          (require 'drover-remote-goal)
          (drover-remote-goal-answer state peer connection message reply))
@@ -6851,10 +6494,6 @@ message `chg'."
         ("handoff"
          (require 'drover-remote-handoff)
          (drover-remote-handoff-answer state peer message reply))
-        ("triggers" (drover-remote--on-triggers reply))
-        ("schedule" (drover-remote--on-schedule state peer key message reply))
-        ("unschedule" (drover-remote--on-unschedule peer message reply))
-        ("retry" (drover-remote--on-retry peer message reply))
         ("cv" (drover-remote--on-cv key message reply))
         ("cvs" (drover-remote--on-cvs peer connection key message reply))
         ("dirs" (drover-remote--on-dirs peer message reply))
@@ -8928,11 +8567,8 @@ starts again at once: its peers keep this host's sessions meanwhile."
   (mapc #'drover-remote--export-drop (hash-table-keys drover-remote--exports))
   (dolist (connection (hash-table-keys drover-remote--cv-streams))
     (drover-remote--cv-drop connection))
-  (clrhash drover-remote--jobs-followers)
-  (when drover-remote--jobs-timer
-    (cancel-timer drover-remote--jobs-timer)
-    (setq drover-remote--jobs-timer nil))
-  (remove-hook 'drover-schedule-changed-hook #'drover-remote--jobs-changed)
+  (when (featurep 'drover-remote-schedule)
+    (drover-remote-schedule-stop))
   (remove-hook 'opencode-state-updated-functions #'drover-remote--oc-updated)
   (when (fboundp 'spyglass-unregister-channel)
     (spyglass-unregister-channel drover-remote-channel))
