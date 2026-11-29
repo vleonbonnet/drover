@@ -2596,7 +2596,11 @@ submitted too."
                        (drover-opencode--attachment-file
                         (list :file `((uri . ,(opencode--file-uri file)) (name . "x.txt"))))))
             (should (equal name "x.txt"))
-            (should (file-equal-p found file)))
+            ;; The same file, by its inode: `file-equal-p' compares its
+            ;; times too, and on macOS something reads a new file, its
+            ;; access time changing between the two reads.
+            (should (equal (file-attribute-file-identifier (file-attributes found))
+                           (file-attribute-file-identifier (file-attributes file)))))
           (should (equal (drover-opencode--attachment-file
                           (list :file '((uri . "data:text/plain;base64,aGk=") (name . "y.txt"))))
                          (list :name "y.txt" :data "hi")))
