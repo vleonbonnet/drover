@@ -2020,7 +2020,18 @@ PROPERTIES is a plist of:
              run elsewhere, as another host's: drover finds those of
              the others itself, from their engines and Git.  See
              `drover-review-fetch' for SCOPE and the changes.
- :supports   Function of a session and an OPERATION, a keyword the
+ :read-file  Function of a session, a SCOPE and a FILE named as its
+             review in SCOPE names it, returning the text of FILE as
+             it is now where the session runs, (:text TEXT), or
+             (:failure MESSAGE), for a backend whose sessions run
+             elsewhere: `drover-review-visit' shows it, read only.  It
+             is called in a command, which waits for it, briefly.
+ :file-name  Function of a session and a FILE name where it runs,
+             returning the name of that file here, as TRAMP names a
+             remote file, or nil when nothing reaches it, for a
+             backend whose sessions run elsewhere: Magit opens its
+             working tree there (see `drover-review-magit').
+ :supports  Function of a session and an OPERATION, a keyword the
              backend implements, returning nil when OPERATION does not
              apply to that session, such as :fork for a session whose
              agent cannot fork.  Without it, every operation the

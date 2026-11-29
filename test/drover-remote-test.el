@@ -1284,16 +1284,44 @@ work is read once its turn ends."
         (should-not (plist-get review :directory))
         ;; Its working tree, from Git there, which finds none.
         (should (plist-get (fetch 'tree) :failure))
-        ;; Its review, drawn here, visits no file of that host.
-        (save-window-excursion
-          (with-current-buffer (drover-review session 'turn)
-            (should (drover-remote-test-wait (lambda () (and drover-review--data (not drover-review--fetching)
-                                                             (not drover-review--drawing)))))
-            (should (string-match-p "s1 turn" (buffer-string)))
-            (goto-char (point-min))
-            (search-forward "+new 2")
-            (should-error (drover-review-visit) :type 'user-error)
-            (kill-buffer)))
+        ;; Its review, drawn here, visits the files of that host as they are there, read only.
+        (let ((work (file-name-as-directory (expand-file-name "work" dir))))
+          (make-directory (expand-file-name "src" work) t)
+          (write-region "(new 1)\n(new 2)\n(new 3)\n" nil (expand-file-name "src/a.el" work) nil 'silent)
+          (write-region "secret" nil (expand-file-name "secret.txt" dir) nil 'silent)
+          (drover-remote-test-command "change" :ids ["s1"] :directory work)
+          (should (drover-remote-test-wait
+                   (lambda () (equal (drover-session-directory (drover-index-session '(remote:agent fake . "s1")))
+                                     work))))
+          (setq session (drover-index-session '(remote:agent fake . "s1")))
+          (save-window-excursion
+            (with-current-buffer (drover-review session 'turn)
+              (should (drover-remote-test-wait (lambda () (and drover-review--data (not drover-review--fetching)
+                                                               (not drover-review--drawing)))))
+              (should (string-match-p "s1 turn" (buffer-string)))
+              (goto-char (point-min))
+              (search-forward "+new 2")
+              (save-current-buffer (drover-review-visit))
+              (with-current-buffer "src/a.el (agent)"
+                (should buffer-read-only)
+                (should (derived-mode-p 'emacs-lisp-mode))
+                (should (looking-at-p "(new 2)"))
+                (kill-buffer))
+              (kill-buffer)))
+          ;; Only files of the session's directory, regular, are read.
+          (let ((peer (drover-remote--peer "agent")))
+            (dolist (path '("../secret.txt" "/etc/hosts" "src/../../secret.txt" "src"))
+              (pcase-let ((`(,reply ,error) (drover-remote--wait peer (list :op "file" :key ["fake" "s1"]
+                                                                            :scope "turn" :path path)
+                                                                 10)))
+                (should-not reply)
+                (should (member error '("not a file of its directory" "no such file there now")))))
+            ;; A host whose drover sends no file: said so.
+            (setf (drover-remote--peer-caps peer) (remove "file" (drover-remote--peer-caps peer)))
+            (should (string-match-p "older drover"
+                                    (plist-get (drover-backend-call session :read-file 'turn "src/a.el")
+                                               :failure)))
+            (setf (drover-remote--peer-caps peer) (cons "file" (drover-remote--peer-caps peer)))))
         ;; Past the limit, the owner sends the counts alone, and says so.
         (drover-remote-test-command "review-set" :lines 250000)
         (fetch 'turn)

@@ -442,6 +442,64 @@ SIDECHAIN marks a subagent's."
       (should-not (drover-reviewable-p (drover-test-session "s2")))
       (should-error (drover-review (drover-test-session "s2")) :type 'user-error))))
 
+(ert-deftest drover-review-test-another-host ()
+  "A file of another host's session is read there and shown read only, at its line, in its mode.
+Magit opens its working tree through TRAMP once the host's entry tells
+how, and says how to tell it otherwise."
+  (drover-review-test-with-store
+    (let ((session (drover-session-create :backend 'there :id "r1" :title "Remote" :host "core"
+                                          :directory "/home/val/work/"))
+          (asked nil)
+          (tramp nil)
+          (diffed nil))
+      (drover-test-with-backend nil
+        (drover-test-register-simple
+         'there (list session)
+         :review (lambda (_session scope callback)
+                   (funcall callback
+                            (list :files (list (list :file "src/a.el" :status 'modified :additions 2 :deletions 0
+                                                     :patch "@@ -1,1 +1,3 @@\n (one)\n+(two)\n+(three)\n")
+                                               (list :file "gone.el" :status 'deleted :additions 0 :deletions 1
+                                                     :patch "@@ -1,1 +0,0 @@\n-(gone)\n"))
+                                  :base (and (eq scope 'tree) "abc123"))))
+         :read-file (lambda (_session scope file)
+                      (push (list scope file) asked)
+                      (if (equal file "src/a.el")
+                          (list :text "(one)\n(two)\n(three)\n")
+                        (list :failure "no such file there now")))
+         :file-name (lambda (_session file) (and tramp (concat tramp file))))
+        (save-window-excursion
+          (let ((review (drover-review session)))
+            (unwind-protect
+                (with-current-buffer review
+                  (drover-review-test-drawn)
+                  (drover-review-test-goto "+(three)")
+                  (save-current-buffer (drover-review-visit))
+                  (should (equal asked '((turn "src/a.el"))))
+                  (with-current-buffer "src/a.el (core)"
+                    (should buffer-read-only)
+                    (should (derived-mode-p 'emacs-lisp-mode))
+                    (should-not buffer-file-name)
+                    (should (looking-at-p "(three)"))
+                    (kill-buffer))
+                  ;; What the host could not read is told on one line.
+                  (drover-review-test-goto "-(gone)")
+                  (should (string-match-p "gone.el: no such file there now"
+                                          (cadr (should-error (drover-review-visit) :type 'user-error))))
+                  ;; Magit shows the working tree only.
+                  (should-error (drover-review-magit) :type 'user-error)
+                  (drover-review-working-tree)
+                  (drover-review-test-drawn)
+                  (should (string-match-p ":tramp, such as \"/ssh:core:\""
+                                          (cadr (should-error (drover-review-magit) :type 'user-error))))
+                  (setq tramp "/ssh:core:")
+                  (cl-letf (((symbol-function 'magit-diff-working-tree)
+                             (lambda (&optional rev &rest _) (setq diffed (list default-directory rev)))))
+                    (dlet ((features (cons 'magit-diff features)))
+                      (drover-review-magit)))
+                  (should (equal diffed '("/ssh:core:/home/val/work/" "abc123"))))
+              (kill-buffer review))))))))
+
 ;;;; Comments
 
 (ert-deftest drover-review-test-comments ()

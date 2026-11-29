@@ -234,6 +234,10 @@ NAME is the host's name, its `drover-host' there.  PROPERTIES is a plist:
                 what is new to it wait, instead of
                 `drover-remote-push-hold'; a hold its phone asks for
                 when it registers takes precedence.
+ :tramp         How TRAMP reaches its files, a prefix put before their
+                names there, such as \"/ssh:core:\": Magit opens the
+                working tree of its sessions through it, from a review
+                (see `drover-review-magit').
 
 A host connecting under a name not here is refused, unless
 `drover-remote-accept-unknown' says otherwise.  Change it, then call
@@ -350,7 +354,8 @@ that a peer running an older drover keeps working without it.")
 (defconst drover-remote-capabilities
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
-    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff")
+    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
+    "file")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -436,7 +441,9 @@ was handed over (request `handoff', see `drover-remote-handoff'),
 replaces the lines /handoff of a prompt a peer asks it to (:handoff of
 an action `send'), keeps the session an item is given with (:session of
 `items-set'), and tells the status of a session's turn when its status
-shows another (:turn of a record).")
+shows another (:turn of a record); \"file\": it sends the text of a
+file a review of one of its sessions names (request `file'), read
+there, for its peers to visit (see `drover-review-visit').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -2302,7 +2309,7 @@ commits in number."
 
 (defun drover-remote--on-review (served message reply)
   "Tell the changes the session SERVED made, as MESSAGE asks, through REPLY."
-  (let ((scope (cdr (assoc (plist-get message :scope) '(("turn" . turn) ("session" . session) ("tree" . tree))))))
+  (let ((scope (drover-remote--review-scope (plist-get message :scope))))
     (cond ((not served) (funcall reply nil "no such session here"))
           ((not scope) (funcall reply nil "unknown scope"))
           (t
@@ -2310,6 +2317,87 @@ commits in number."
            (drover-review-fetch (car served) scope
                                 (lambda (review)
                                   (funcall reply (list :review (drover-remote--encode-review review)))))))))
+
+(defconst drover-remote-file-limit (* 2 1024 1024)
+  "Bytes at most of a file a peer reads of one of this host's sessions.
+For a review there (request `file', see `drover-review-visit').")
+
+(defconst drover-remote--file-timeout 15
+  "Seconds a command waits for a peer to read a file of one of its sessions.")
+
+(defun drover-remote--review-scope (value)
+  "Return the scope of a review VALUE, a string received, names, or nil."
+  (alist-get value '(("turn" . turn) ("session" . session) ("tree" . tree)) nil nil #'equal))
+
+(defun drover-remote--on-file (key message reply)
+  "Answer through REPLY the text of the file MESSAGE names, of session KEY.
+MESSAGE's :path names it as a review of the session in :scope names it,
+relative to the directory that review names files from (see
+`drover-review-root'): a relative name that stays in it, symbolic links
+resolved, of a regular file of `drover-remote-file-limit' bytes at most
+holding no null byte, decoded as Emacs decodes files."
+  (let ((record (and key (drover-remote--owner-record key "file")))
+        (scope (drover-remote--review-scope (plist-get message :scope)))
+        (path (plist-get message :path)))
+    (cond
+     ((not record) (funcall reply nil "no such session here"))
+     ((not scope) (funcall reply nil "unknown scope"))
+     ((not (drover-remote--relative-name-p path 1024)) (funcall reply nil "not a file of its directory"))
+     (t
+      (require 'drover-review)
+      (drover-review-root
+       record scope
+       (lambda (root &optional why)
+         (drover-with-reporting "remote file"
+           (let* ((file (and root (expand-file-name path root)))
+                  (size (and file (file-attribute-size (file-attributes file)))))
+             (cond
+              ((not root) (funcall reply nil (or (drover-bound-line why) "no directory")))
+              ((not (file-in-directory-p file root)) (funcall reply nil "not a file of its directory"))
+              ((not (file-regular-p file)) (funcall reply nil "no such file there now"))
+              ((> size drover-remote-file-limit)
+               (funcall reply nil (format "larger than %d MB" (/ drover-remote-file-limit 1024 1024))))
+              (t
+               (with-temp-buffer
+                 (insert-file-contents file)
+                 (if (search-forward "\0" nil t)
+                     (funcall reply nil "a binary file")
+                   (funcall reply (list :text (buffer-substring-no-properties (point-min) (point-max))
+                                        :size size))))))))))))))
+
+(defun drover-remote--read-file (name session scope file)
+  "Return FILE, as a review of SESSION in SCOPE names it, as the peer NAME has it.
+For the proxy's :read-file: (:text TEXT), or (:failure MESSAGE).  The
+command asking waits for it, `drover-remote--file-timeout' seconds at
+most; a peer of an older drover is told to update."
+  (let* ((peer (drover-remote--peer name))
+         (label (if peer (drover-remote--label peer) name)))
+    (cond
+     ((not peer) (list :failure (format "%s is not a peer" name)))
+     ((not (eq (drover-remote--peer-state peer) 'open)) (list :failure (format "%s is not connected" label)))
+     ((not (drover-remote--capable-p peer "file"))
+      (list :failure (format "%s runs an older drover, which sends no file: update it there" label)))
+     (t
+      (pcase-let ((`(,reply ,error)
+                   (drover-remote--wait peer (list :op "file" :key (drover-remote--wire-key session)
+                                                   :scope (symbol-name scope) :path file)
+                                        drover-remote--file-timeout)))
+        (let ((text (plist-get reply :text)))
+          (cond (error (list :failure error))
+                ((and (stringp text) (<= (string-bytes text) (* 2 drover-remote-file-limit)))
+                 (list :text (substring-no-properties text)))
+                (t (list :failure (format "%s sent no text" label))))))))))
+
+(defun drover-remote--file-name (name file)
+  "Return FILE, a file name of the peer NAME, as this host reaches it, or nil.
+Through TRAMP, the peer's :tramp in `drover-remote-peers', such as
+\"/ssh:core:\", put before FILE; nil without it."
+  (when-let* ((peer (drover-remote--peer name))
+              (tramp (plist-get (drover-remote--peer-properties peer) :tramp))
+              ((stringp tramp))
+              ((stringp file))
+              ((file-name-absolute-p file)))
+    (concat tramp file)))
 
 (defun drover-remote--preview (peer session callback)
   "Fetch where SESSION stands through PEER, and call CALLBACK with it or nil."
@@ -4794,11 +4882,13 @@ layer relays (see `drover-remote--oc-export')."
         ((fboundp 'drover-engine-label) (drover-engine-label engine))
         (t (symbol-name engine))))
 
-(defun drover-remote--clone-part-name-p (name)
-  "Return non-nil when NAME may be the name of a part of a clone.
-A relative file name of slashes, none of its components empty, \".\"
-or \"..\"."
-  (and (stringp name) (< 0 (length name) 512)
+(defun drover-remote--relative-name-p (name &optional limit)
+  "Return non-nil when NAME, from a peer, is a relative file name, and only that.
+Of slashes, shorter than LIMIT characters, 512 by default, none of its
+components empty, \".\" or \"..\", without backslash, colon, or slash
+or tilde first: a name that cannot leave the directory it is taken in,
+a part of a clone, a file a review names or a file attached."
+  (and (stringp name) (< 0 (length name) (or limit 512))
        (not (string-match-p "[\\\\:\0]\\|\\`[/~]" name))
        (not (seq-some (lambda (part) (member part '("" "." "..")))
                       (split-string name "/")))))
@@ -4837,11 +4927,11 @@ they stay where they are, read as the peer asks for them."
         (why nil))
     (dolist (part (plist-get result :parts))
       (pcase part
-        ((and `(,name :bytes ,bytes) (guard (and (drover-remote--clone-part-name-p name) (stringp bytes))))
+        ((and `(,name :bytes ,bytes) (guard (and (drover-remote--relative-name-p name) (stringp bytes))))
          (let ((bytes (if (multibyte-string-p bytes) (encode-coding-string bytes 'utf-8) bytes)))
            (push (list name 'bytes bytes (length bytes)) parts)))
         ((and `(,name ,file ,size)
-              (guard (and (drover-remote--clone-part-name-p name) (stringp file) (natnump size))))
+              (guard (and (drover-remote--relative-name-p name) (stringp file) (natnump size))))
          (if (file-readable-p file)
              (push (list name 'file file size) parts)
            (setq why (format "a file it cannot read: %s" (drover-bound-line name 80)))))
@@ -4988,7 +5078,7 @@ the host it comes from, :cwd, :origin, :size and :parts, a list of
          (checked (and (vectorp parts) (<= (length parts) drover-remote-clone-parts)
                        (mapcar (lambda (part)
                                  (and (vectorp part) (= (length part) 2)
-                                      (drover-remote--clone-part-name-p (aref part 0))
+                                      (drover-remote--relative-name-p (aref part 0))
                                       (natnump (aref part 1))
                                       (list (aref part 0) (aref part 1))))
                                parts)))
@@ -6879,6 +6969,7 @@ message `chg'."
              (funcall reply (list :ok t))
              (drover-remote--serve-fetch connection kind (plist-get message :gen)))))
         ("review" (drover-remote--on-review served message reply))
+        ("file" (drover-remote--on-file key message reply))
         ("preview"
          (if (not served)
              (funcall reply nil "no such session here")
@@ -7074,6 +7165,9 @@ See `drover-remote-ask'."
                (if-let* ((peer (drover-remote--peer name)))
                    (drover-remote--review peer session scope callback)
                  (funcall callback (list :failure (format "%s is not a peer" name)))))
+     ;; A file a review names, read there; its tree reached through TRAMP, when told how.
+     :read-file (lambda (session scope file) (drover-remote--read-file name session scope file))
+     :file-name (lambda (_session file) (drover-remote--file-name name file))
      :history (lambda (callback)
                 (when-let* ((peer (drover-remote--peer name)))
                   (drover-remote--fetch peer "history" callback)))
