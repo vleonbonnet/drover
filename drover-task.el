@@ -3111,12 +3111,12 @@ shape."
           ((and (stringp agent) (string-match-p drover-task--agent-regexp agent)) agent)
           (t 'refused))))
 
-(defun drover-task--remote-start (peer message reply)
-  "Start for PEER the task MESSAGE asks, answering through REPLY.
-Its repository is one of `drover-task-repositories' with a checkout
-here; its place is made as here, in no window, and a session started
-there, in none either, under the goal MESSAGE's :goal asks, if any.
-The answer tells where it works."
+(defun drover-task--remote-new-place (message)
+  "Return the new place of a task MESSAGE, a peer's request, asks, checked.
+A plist of :id, :title, :entry, the repository's of
+`drover-task-repositories', :checkout, its checkout here, :mode,
+`worktree' or `in-place', :slug and :base; or a line telling why it
+cannot be made here."
   (let* ((id (drover-task--remote-string (plist-get message :task) 200))
          (title (drover-task--remote-string (plist-get message :title) 300))
          (entry (drover-task-repository (drover-task--remote-string (plist-get message :repo) 200)))
@@ -3127,58 +3127,82 @@ The answer tells where it works."
                  ("fresh" 'fresh) ("head" 'head)
                  ((and (pred stringp) base) (and (string-match-p "\\`[A-Za-z0-9._/-]\\{1,200\\}\\'" base) base)))))
     (cond
-     ((not (and id title)) (funcall reply nil "no task named"))
-     ((not entry) (funcall reply nil (format "no repository %s here" (plist-get message :repo))))
-     ((not (and checkout (file-directory-p checkout))) (funcall reply nil (format "no checkout of %s here" (car entry))))
-     ((not mode) (funcall reply nil "a task works in a worktree or in place here"))
-     ((not (and slug (string-match-p drover-task--slug-regexp slug))) (funcall reply nil "no name of a known shape"))
-     ((not base) (funcall reply nil "no base of a known shape"))
+     ((not (and id title)) "no task named")
+     ((not entry) (format "no repository %s here" (plist-get message :repo)))
+     ((not (and checkout (file-directory-p checkout))) (format "no checkout of %s here" (car entry)))
+     ((not mode) "a task works in a worktree or in place here")
+     ((not (and slug (string-match-p drover-task--slug-regexp slug))) "no name of a known shape")
+     ((not base) "no base of a known shape")
+     (t (list :id id :title title :entry entry :checkout checkout :mode mode :slug slug :base base)))))
+
+(defun drover-task--remote-start (peer message reply)
+  "Start for PEER the task MESSAGE asks, answering through REPLY.
+Its repository is one of `drover-task-repositories' with a checkout
+here; its place is made as here, in no window, and a session started
+there, in none either, under the goal MESSAGE's :goal asks, if any.
+The answer tells where it works."
+  (let ((place (drover-task--remote-new-place message)))
+    (cond
+     ((stringp place) (funcall reply nil place))
      ((eq (drover-task--remote-agent message) 'refused) (funcall reply nil "no agent of a known shape"))
      (t
-      ;; Before its place is made: an agent refused makes nothing.
-      (drover-task--agent-refusal
-       (list :agent (drover-task--remote-agent message) :checkout checkout)
-       (lambda (why)
-         (drover-with-reporting "remote task start"
-           (if why
-               (funcall reply nil why)
-             (drover-repo-facts
-              checkout
-              (lambda (facts)
-                (drover-with-reporting "remote task start"
-                  (drover-task--remote-prepare peer message reply entry checkout mode slug base id title
-                                               (drover-task--how facts (drover-task--message-overrides message))))))))))))))
+      (let ((checkout (plist-get place :checkout)))
+        ;; Before its place is made: an agent refused makes nothing.
+        (drover-task--agent-refusal
+         (list :agent (drover-task--remote-agent message) :checkout checkout)
+         (lambda (why)
+           (drover-with-reporting "remote task start"
+             (if why
+                 (funcall reply nil why)
+               (drover-repo-facts
+                checkout
+                (lambda (facts)
+                  (drover-with-reporting "remote task start"
+                    (drover-task--remote-prepare
+                     peer message reply
+                     (drover-task--remote-plan message place
+                                               (drover-task--how facts (drover-task--message-overrides
+                                                                        message))))))))))))))))
 
-(defun drover-task--remote-prepare (peer message reply entry checkout mode slug base id title how)
-  "Make the place MESSAGE asks, for PEER, then a session there, telling REPLY.
-Of the repository of ENTRY at CHECKOUT, in MODE, named SLUG from BASE,
-for the task ID of TITLE; HOW is how the repository works (see
-`drover-task--how'), read here, as the peer's heading overrides it."
-  (let* ((properties (cdr entry))
-         (target (or (plist-get how :target) (drover-git-default-branch checkout) "main"))
-         (plan (list :id id :title (drover-bound-line title) :jira (drover-task--remote-string (plist-get message :jira) 40)
-                     :body (and (stringp (plist-get message :body))
-                                (drover-bound-text (plist-get message :body) 400 drover-task-org-body-limit))
-                     :slug slug :kind mode :repo (car entry) :entry entry :checkout checkout :target target
-                     :branch-prefix (or (plist-get properties :branch-prefix) "")
-                     :base-choice base :carry (eq (plist-get message :carry) t)
-                     :directory (and (eq mode 'in-place) checkout) :hidden t
-                     :agent (drover-task--remote-agent message)
-                     :placement (plist-get how :placement) :setup (plist-get how :setup))))
-    (drover-task-prepare
-     plan
-     (lambda (outcome)
-       (drover-with-reporting "remote task start"
-			      (pcase-let* ((`(,plan . ,why) outcome)
-					   (made (list :worktree (or (plist-get plan :worktree) :false)
-						       :directory (or (plist-get plan :directory) :false)
-						       :branch (or (plist-get plan :branch) :false)
-						       :base (or (plist-get plan :base) :false)
-						       :base-ref (or (plist-get plan :base-ref) :false))))
-				(cond
-				 ((and why (not (plist-get plan :made)) (eq mode 'worktree)) (funcall reply nil why))
-				 (why (funcall reply (append (list :failure why) made)))
-				 (t (drover-task--remote-begin peer message plan made reply)))))))))
+(defun drover-task--remote-plan (message place how)
+  "Return the plan making PLACE, the new place MESSAGE, a peer's request, asks.
+PLACE is as `drover-task--remote-new-place' returns it; HOW is how its
+repository works (see `drover-task--how'), read here, as the peer's
+heading overrides it.  Its session starts in no window."
+  (let* ((entry (plist-get place :entry))
+         (checkout (plist-get place :checkout))
+         (mode (plist-get place :mode)))
+    (list :id (plist-get place :id) :title (drover-bound-line (plist-get place :title))
+          :jira (drover-task--remote-string (plist-get message :jira) 40)
+          :body (and (stringp (plist-get message :body))
+                     (drover-bound-text (plist-get message :body) 400 drover-task-org-body-limit))
+          :slug (plist-get place :slug) :kind mode :repo (car entry) :entry entry :checkout checkout
+          :target (or (plist-get how :target) (drover-git-default-branch checkout) "main")
+          :branch-prefix (or (plist-get (cdr entry) :branch-prefix) "")
+          :base-choice (plist-get place :base) :carry (eq (plist-get message :carry) t)
+          :directory (and (eq mode 'in-place) checkout) :hidden t
+          :agent (drover-task--remote-agent message)
+          :placement (plist-get how :placement) :setup (plist-get how :setup)
+          :teardown (plist-get how :teardown) :checks (plist-get how :checks))))
+
+(defun drover-task--remote-prepare (peer message reply plan)
+  "Make the place of PLAN, as MESSAGE asks for PEER, then a session there.
+REPLY tells where it works.  PLAN is as `drover-task--remote-plan'
+makes it."
+  (drover-task-prepare
+   plan
+   (lambda (outcome)
+     (drover-with-reporting "remote task start"
+       (pcase-let* ((`(,plan . ,why) outcome)
+                    (made (list :worktree (or (plist-get plan :worktree) :false)
+                                :directory (or (plist-get plan :directory) :false)
+                                :branch (or (plist-get plan :branch) :false)
+                                :base (or (plist-get plan :base) :false)
+                                :base-ref (or (plist-get plan :base-ref) :false))))
+         (cond
+          ((and why (not (plist-get plan :made)) (eq (plist-get plan :kind) 'worktree)) (funcall reply nil why))
+          (why (funcall reply (append (list :failure why) made)))
+          (t (drover-task--remote-begin peer message plan made reply))))))))
 
 (defun drover-task--remote-begin (peer message plan made reply)
   "Start the session of PLAN for PEER, under MESSAGE's :goal if any, telling REPLY.
@@ -3387,7 +3411,8 @@ MESSAGE holds the task's ID (:task), properties (:props, [NAME VALUE]
 each, VALUE false removing it) and a LOGBOOK note (:note).  Only the
 properties of attempts' places, DROVER_HOST naming PEER, on the
 heading of a task PEER was asked to fan out, or one of whose attempts
-works there already; anything else is refused whole, and told."
+works there already; anything else is refused whole, and told.  Return
+nil once written, else why not, a line."
   (let* ((id (drover-task--remote-string (plist-get message :task) 200))
          (marker (and id (drover-task-org-marker id)))
          (raw (plist-get message :props))
@@ -3402,21 +3427,23 @@ works there already; anything else is refused whole, and told."
                                          (cons (aref pair 0) (and (stringp (aref pair 1)) (aref pair 1)))))
                                   raw)))
          (note (and (stringp (plist-get message :note)) (drover-bound-text (plist-get message :note) 20 4000))))
-    (cond
-     ((not marker) (drover-warn "%s wrote on the heading of task %s, which is not found here" peer id))
-     ((not (or (gethash (cons id peer) drover-task--remote-writers)
-               (seq-some (lambda (attempt) (equal (plist-get attempt :host) peer))
-                         (plist-get (drover-task-read marker id) :attempts))))
-      (drover-warn "%s may not write on the heading of task %s: it runs none of its attempts" peer id))
-     ((or (memq nil properties) (not (listp properties))
-          (seq-some (lambda (property)
-                      (and (string-prefix-p "DROVER_HOST" (car property)) (cdr property)
-                           (not (equal (cdr property) peer))))
-                    properties))
-      (drover-warn "%s wrote on the heading of task %s what is no attempt of its: refused" peer id))
-     (t
+    (if-let* ((why (cond
+                    ((not marker) (format "the heading of task %s is not found here" id))
+                    ((not (or (gethash (cons id peer) drover-task--remote-writers)
+                              (seq-some (lambda (attempt) (equal (plist-get attempt :host) peer))
+                                        (plist-get (drover-task-read marker id) :attempts))))
+                     (format "it may not write on the heading of task %s: it runs none of its attempts" id))
+                    ((or (memq nil properties) (not (listp properties))
+                         (seq-some (lambda (property)
+                                     (and (string-prefix-p "DROVER_HOST" (car property)) (cdr property)
+                                          (not (equal (cdr property) peer))))
+                                   properties))
+                     (format "what it wrote on the heading of task %s is no attempt of its" id)))))
+        (progn (drover-warn "%s: %s, refused" peer why)
+               why)
       (drover-task-org-write marker properties note)
-      (drover-task-read marker)))))
+      (drover-task-read marker)
+      nil)))
 
 ;;;; The mode
 
