@@ -690,9 +690,13 @@ session s0 has a terminal, which takes its prompts."
                  (lambda () (length= (plist-get (drover-remote-items-test-list) :items) 5))))
         (drover-items)
         (should (equal (last (drover-items-test-lines)) '("o   5 Hidden")))
-        ;; Its link dropped and back, what changed meanwhile is read.
-        (drover-remote-test-command "drop")
-        (drover-remote-test-settle 0.2)
+        ;; Its link dropped and back, what changed meanwhile is read.  The
+        ;; agent drops it from a timer, which a busy machine delays: a
+        ;; command sent before goes on the link dropped.
+        (let ((peer (drover-remote--peer drover-remote-test-agent-name)))
+          (drover-remote-test-command "drop")
+          (should (drover-remote-test-wait (lambda () (not (eq (drover-remote--peer-state peer) 'open))) 5))
+          (should (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open)))))
         (drover-remote-test-command "items-set" :id "s0" :items [["After the drop" "open"]])
         (should (drover-remote-test-wait
                  (lambda () (equal (last (drover-items-test-lines)) '("o   6 After the drop")))))))))
