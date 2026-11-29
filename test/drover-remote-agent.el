@@ -148,6 +148,9 @@
 (defvar drover-remote-agent--handed nil
   "What \"hands-on-ret\" saw, latest first: lists (\"typed\" PEER ID) and (\"here\" ID HOW).")
 
+(defvar drover-remote-agent--commands nil
+  "The slash commands the fake backend's sessions offer, names: \"commands\" sets them.")
+
 (defvar drover-remote-agent--blockers (make-hash-table :test #'equal)
   "Why a session's buffer cannot take a prompt now, by identifier: \"blocker\" sets it.")
 
@@ -402,6 +405,15 @@ directory named \"fail\"; in one named \"slow\", a second later."
              (drover-remote-agent--confirm then))
    ;; A draft in its input, as a front end tells one.
    :blocker (lambda (session) (gethash (drover-session-id session) drover-remote-agent--blockers))
+   ;; Its commands run through a request of their own, as a service's:
+   ;; a prompt is text to it.  A moment later, as a service answers.
+   :commands (lambda (_session callback)
+               (run-at-time 0.01 nil callback drover-remote-agent--commands))
+   :command (lambda (session name arguments options)
+              (push (vector "command" (drover-session-id session) (concat name " " arguments))
+                    drover-remote-agent--calls)
+              (when-let* ((then (plist-get options :then)))
+                (drover-remote-agent--confirm then)))
    ;; Options applied as a front end would, the agent changing at once.
    :apply-options (lambda (session options then &optional _else)
                     (push (vector "options" (drover-session-id session)
@@ -611,6 +623,10 @@ noted, and their cancellations."
                (cl-incf count))))
          (when (plist-get args :now) (drover-changed-now))
          (funcall reply (list :changed count))))
+      ("commands"
+       ;; Its sessions offer the slash commands NAMES, and no other.
+       (setq drover-remote-agent--commands (append (plist-get args :names) nil))
+       (funcall reply (list :ok t)))
       ("blocker"
        ;; The buffer of session ID cannot take a prompt now, WHY saying
        ;; why, as a draft in its input has it; without WHY, it can again.

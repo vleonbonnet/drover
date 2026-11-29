@@ -4491,6 +4491,165 @@ The fake backend takes prompts through :send and :submit, each noted in
     (setq drover--notices nil)
     (should-not (drover-test-notice-texts a))))
 
+;;;; Prompts that begin with a command
+
+(defvar drover-test-commands-later nil
+  "Non-nil when the fake backend tells its commands later: (t . CALLBACKS).")
+
+(defmacro drover-test-with-commands (&rest body)
+  "Run BODY over the fixture of notices, the fake backend running commands itself.
+It offers the commands review and goal, told when asked, later while
+`drover-test-commands-later' holds a function to call them with; each
+run is noted in `drover-test-calls' as (:command ID NAME ARGUMENTS
+OPTION-KEYS), and one submitted calls its :then."
+  (declare (indent 0) (debug t))
+  `(drover-test-with-notices
+     (let ((drover-test-commands-later nil))
+       (apply #'drover-register-backend 'fake
+              :commands (lambda (_session callback)
+                          (if drover-test-commands-later
+                              (push callback (cdr drover-test-commands-later))
+                            (funcall callback '("review" "goal"))))
+              :command (lambda (session name arguments options)
+                         (push (list :command (drover-session-id session) name arguments
+                                     (seq-filter #'keywordp options))
+                               drover-test-calls)
+                         (when-let* ((then (plist-get options :then)))
+                           (funcall then)))
+              (alist-get 'fake drover--backends))
+       ,@body)))
+
+(ert-deftest drover-test-prompt-command-parsed ()
+  "A prompt begins with a command when a slash, a name and a blank or the end start it."
+  (should (equal (drover-prompt-command "/review") '("review" . "")))
+  (should (equal (drover-prompt-command "/review HEAD~1") '("review" . "HEAD~1")))
+  (should (equal (drover-prompt-command "  \n/review   HEAD  \n") '("review" . "HEAD")))
+  ;; Its arguments are all that follows, of several lines.
+  (should (equal (drover-prompt-command "/review\n\n#+begin_quote\nA piece\n#+end_quote")
+                 '("review" . "#+begin_quote\nA piece\n#+end_quote")))
+  (should (equal (drover-prompt-command "/mcp:fix-it.now_2 a b") '("mcp:fix-it.now_2" . "a b")))
+  ;; A path, a slash alone, a sentence: none.
+  (should-not (drover-prompt-command "/usr/bin/env is missing"))
+  (should-not (drover-prompt-command "/"))
+  (should-not (drover-prompt-command "/ review"))
+  (should-not (drover-prompt-command "Run /review HEAD"))
+  (should-not (drover-prompt-command "//comment"))
+  (should-not (drover-prompt-command nil))
+  ;; A line /handoff is drover's own, replaced or left as text: never a command.
+  (should-not (drover-prompt-command "/handoff"))
+  (should-not (drover-prompt-command "/handoff to fork"))
+  (should (equal (drover-prompt-command "/handoffs now") '("handoffs" . "now"))))
+
+(ert-deftest drover-test-prompt-command-run ()
+  "A prompt that begins with a command its session offers runs it, through :send and :submit."
+  (drover-test-with-commands
+    ;; Sent: the command, its arguments, the token and attachments as :send gets them.
+    (funcall (drover-backend-property 'fake :send) a "/review HEAD~1" 'token '(file))
+    (should (equal (car drover-test-calls) '(:command "a" "review" "HEAD~1" (:token :attachments))))
+    ;; Submitted: THEN is the command's to call.
+    (let ((taken nil))
+      (drover-backend-call a :submit "/goal\nShip it" (lambda () (setq taken t)) #'ignore)
+      (should (equal (car drover-test-calls) '(:command "a" "goal" "Ship it" (:then :else))))
+      (should taken))
+    ;; A name that is no command of the session, a path, a line /handoff: the text, as it is.
+    (dolist (text '("/nosuch thing" "/usr/bin/env is missing" "/handoff" "Plain words"))
+      (funcall (drover-backend-property 'fake :send) a text nil)
+      (should (equal (car drover-test-calls) (list :send "a" text nil)))
+      (drover-backend-call a :submit text #'ignore #'ignore)
+      (should (equal (car drover-test-calls) (list :submit "a" text))))
+    ;; The operations registered are told still.
+    (should-not (eq (drover-notice-carried (drover-backend-property 'fake :send))
+                    (drover-backend-property 'fake :send)))))
+
+(ert-deftest drover-test-prompt-command-told-later ()
+  "A backend telling its commands later has the command, or the text, go then; a failure is told."
+  (drover-test-with-commands
+    (let ((warnings nil)
+          (refused nil))
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) warnings))))
+        (setq drover-test-commands-later (list t))
+        (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil)
+        (funcall (drover-backend-property 'fake :send) a "/nosuch thing" nil)
+        (should-not drover-test-calls)
+        (pcase-let ((`(,second ,first) (cdr drover-test-commands-later)))
+          (funcall first '("review"))
+          (should (equal (car drover-test-calls) '(:command "a" "review" "HEAD" (:token :attachments))))
+          ;; Told twice, it runs once.
+          (funcall first '("review"))
+          (should (length= drover-test-calls 1))
+          ;; No command told at all: the text.
+          (funcall second nil)
+          (should (equal (car drover-test-calls) '(:send "a" "/nosuch thing" nil))))
+        ;; What fails then is told, as a prompt's failure: nobody else would hear of it.
+        (setq drover-test-commands-later (list t))
+        (apply #'drover-register-backend 'fake
+               :command (lambda (&rest _) (error "No service"))
+               (alist-get 'fake drover--backends))
+        (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil)
+        (drover-backend-call a :submit "/review HEAD" #'ignore (lambda (why &rest _) (setq refused why)))
+        (pcase-let ((`(,second ,first) (cdr drover-test-commands-later)))
+          (funcall first '("review"))
+          (should (equal (car warnings) "Session a did not take the prompt: No service; it is in the kill ring"))
+          (funcall second '("review"))
+          (should (equal refused "No service")))
+        ;; A backend that never tells: the prompt fails, said so, and a late answer counts no more.
+        (setq drover-test-commands-later (list t)
+              drover-test-calls nil
+              warnings nil)
+        (let ((drover-prompt-commands-timeout 0.05))
+          (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil)
+          (sleep-for 0.2)
+          (should (equal warnings
+                         '("Session a did not take the prompt: its commands were not told within 0 s; it is in the kill ring")))
+          (funcall (cadr drover-test-commands-later) '("review"))
+          (should-not drover-test-calls))
+        ;; Told at once, the failure is the caller's, as a prompt's.
+        (setq drover-test-commands-later nil)
+        (should-error (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil))
+        ;; A backend that cannot tell its commands sends the text.
+        (apply #'drover-register-backend 'fake
+               :commands (lambda (&rest _) (error "No catalog"))
+               (alist-get 'fake drover--backends))
+        (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil)
+        (should (equal (car drover-test-calls) '(:send "a" "/review HEAD" nil)))))))
+
+(ert-deftest drover-test-prompt-command-carries-no-notice ()
+  "A notice never rides with a command: it waits for the next prompt that is none."
+  (drover-test-with-commands
+    (drover-notice a "The user handed item 3 off.")
+    (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil)
+    (should (equal (car drover-test-calls) '(:command "a" "review" "HEAD" (:token :attachments))))
+    (should (equal (drover-test-notice-texts a) '("The user handed item 3 off.")))
+    (drover-backend-call a :submit "/goal Ship it" #'ignore #'ignore)
+    (should (equal (drover-test-notice-texts a) '("The user handed item 3 off.")))
+    ;; Nor with a text that begins with a slash and names no command.
+    (funcall (drover-backend-property 'fake :send) a "/nosuch thing" nil)
+    (should (equal (car drover-test-calls) '(:send "a" "/nosuch thing" nil)))
+    (should (equal (drover-test-notice-texts a) '("The user handed item 3 off.")))
+    ;; The next prompt carries it.
+    (funcall (drover-backend-property 'fake :send) a "Go on" nil)
+    (should (equal (car drover-test-calls) '(:send "a" "Go on\n\nThe user handed item 3 off." nil)))
+    (should-not (drover-test-notice-texts a))))
+
+(ert-deftest drover-test-prompt-command-typed-where-text-runs-it ()
+  "A backend where the text typed runs the command, or of another host, gets the text."
+  (drover-test-with-notices
+    ;; No :commands: a terminal, a shell.
+    (funcall (drover-backend-property 'fake :send) a "/review HEAD" nil)
+    (should (equal (car drover-test-calls) '(:send "a" "/review HEAD" nil)))
+    (drover-backend-call a :submit "/review HEAD" #'ignore #'ignore)
+    (should (equal (car drover-test-calls) '(:submit "a" "/review HEAD")))
+    ;; A proxy of another host's sessions: the command is its owner's to run.
+    (let ((there (drover-session-create :backend 'remote:core :id '(fake . "a") :host "core" :title "There"))
+          (sent nil))
+      (drover-test-register-simple 'remote:core (list there) :remote "core"
+                                   :commands (lambda (_session callback) (funcall callback '("review")))
+                                   :command (lambda (&rest _) (ert-fail "Its owner runs it"))
+                                   :send (lambda (_session text &rest _) (push text sent)))
+      (drover-backend-call there :send "/review HEAD" nil)
+      (should (equal sent '("/review HEAD"))))))
+
 (ert-deftest drover-test-notice-bounds ()
   "A notice is a few lines, a conversation keeps the newest, and a file that does not read stays."
   (drover-test-with-notices

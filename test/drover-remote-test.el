@@ -2786,6 +2786,49 @@ See `drover-remote-test-opened'."
       (should (equal (drover-remote-test-mirrors-of "s1") (list mirror)))
       (kill-buffer mirror))))
 
+(ert-deftest drover-remote-test-send-a-command ()
+  "A prompt sent to another host's session that begins with a command of it runs the command there.
+Its host knows its commands and runs them: the text goes as it is, and
+what is no command there is a prompt there."
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir)
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-command "change" :ids ["s0" "s1"] :status "idle" :now t)
+    (drover-remote-test-command "commands" :names ["review" "threads"])
+    (drover-remote-test-synced 2 (lambda (session) (eq (drover-session-status session) 'idle)))
+    (let ((session (drover-remote-test-session "s1")))
+      ;; As drover's prompt sends: the proxy's :send.
+      (funcall (drover-backend-property 'remote:agent :send) session "/review HEAD~1" nil)
+      (drover-remote-test-wait (lambda () (drover-remote-test-calls "command")))
+      (should (equal (drover-remote-test-calls "command") '(("command" "s1" "review HEAD~1"))))
+      (should-not (drover-remote-test-calls "send"))
+      ;; As an agent, a schedule or a phone submits: answered once its host took it.
+      (let ((submitted nil))
+        (drover-backend-call session :submit "/threads" (lambda (&rest _) (setq submitted t))
+                             (lambda (message &rest _) (setq submitted message)))
+        (drover-remote-test-wait (lambda () submitted))
+        (should (eq submitted t))
+        (should (equal (car (last (drover-remote-test-calls "command"))) '("command" "s1" "threads "))))
+      ;; No command of that host's session: a prompt there, as written.
+      (funcall (drover-backend-property 'remote:agent :send) session "/nosuch thing" nil)
+      (drover-remote-test-wait (lambda () (drover-remote-test-calls "send")))
+      (should (equal (drover-remote-test-calls "send") '(("send" "s1" "/nosuch thing"))))
+      (should (length= (drover-remote-test-calls "command") 2)))))
+
+(ert-deftest drover-remote-test-new-with-a-command ()
+  "A session started on another host with a prompt that begins with a command runs it there first."
+  (skip-unless (drover-remote-test--ptys-p))
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir)
+    (drover-remote-test-command "commands" :names ["review"])
+    (let* ((work (drover-remote-test-mkdir "work"))
+           (target (drover-remote-test-target 'fake))
+           (result (drover-remote-start "agent" target work "/review main" nil #'ignore)))
+      (should (equal (plist-get result :key) '(fake . "new1")))
+      (drover-remote-test-wait (lambda () (drover-remote-test-calls "command")))
+      (should (equal (drover-remote-test-calls "command") '(("command" "new1" "review main"))))
+      (should-not (drover-remote-test-calls "prompt")))))
+
 (ert-deftest drover-remote-test-send-to-a-turn-running ()
   "A prompt sent to another host's session whose turn runs goes at once, as one sent there does."
   (skip-unless (drover-remote-test--ptys-p))

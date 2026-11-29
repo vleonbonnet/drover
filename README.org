@@ -696,6 +696,23 @@ Provider spellings do not make separate models: Copilot's =claude-opus-5.5= and 
 
 A prompt goes as you wrote it, with two things more, both for handing a piece of a session off (see [[*Handing a piece off][Handing a piece off]]).  A line that holds only =/handoff=, or =/handoff to fork=, under a quote, is replaced as the prompt is sent with an instruction for the session's agent.  And when the prompt quotes sessions other than the one it goes to, =C-' RET= asks, for each, whether to tell that session that its piece was handed over.
 
+A prompt that begins with =/NAME= runs the command =NAME= of the session it goes to, with the rest of the prompt as the command's arguments, as when you type it in that session's own buffer.  This holds whatever sends the prompt:
+
+| What sends the prompt                         | What happens to =/review HEAD=                                                                 |
+|-----------------------------------------------+------------------------------------------------------------------------------------------------|
+| =C-' RET=, to a running session or a new one  | the session runs its command =review= with =HEAD=                                              |
+| the queue of scheduled prompts                | the same, when the prompt is due                                                               |
+| an agent, with =drover-session-send= or =drover-session-create= | the same                                                                     |
+| another host, or the phone                    | the same, on the host that runs the session: that host knows the session's commands            |
+
+| The session's front end       | How the command runs                                                                                                                                             |
+|-------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| OpenCode                      | drover asks the service for the session's commands, and runs the one named through opencode.el; the buffer shows the command once, its expanded prompt folded    |
+| a Claude Code terminal        | the text is pasted and submitted, and Claude Code runs the command it begins with, as typed                                                                      |
+| agent-shell                   | the text is submitted to the shell, and the agent runs the command it begins with, as typed                                                                      |
+
+A =/NAME= that is no command of the session goes as text, and so does a path such as =/usr/bin/env=.  A line =/handoff= is drover's own: it is replaced, or goes as text, and never runs a command.  A command to OpenCode takes no attachment: those of the prompt are left out, which drover tells.  A notice never goes with a command (see [[*Notices][Notices]]).
+
 =RET= anywhere in the transcript of an OpenCode session buffer, on an earlier prompt, the agent's text or a block's summary, but on a link, sends nothing: it quotes the line at point, or the region, in =*drover*=, as =C-' "= does there, but as the transcript shows it, without the blocks a collapsed group hides. Drover sets opencode.el's =opencode-old-input-function= to =drover-opencode-quote-old-input= unless you set it yourself; set it to =opencode-put-old-input= to put the line or region in the session's own input, as opencode.el does alone (=C-c RET= there puts the whole prompt in the input whatever the option).
 
 A prompt withdrawn from an OpenCode session (=E=, see [[*Session keys][Session keys]]) goes into =*drover*= to be edited, whole, and its session becomes where the prompt goes, which the header names (=to [Fix the login redirect]=), so that =C-' RET=, or =C-' S-RET=, takes it there without the picker; the header then shows the model and effort that session runs, not a new session's. A prompt being written stays, the withdrawn one following it after a blank line, which the echo area says. The session is forgotten once the prompt is sent, its region included, or cleared, by a click on its name in the header, or by =M-x drover-prompt-forget-target=, and the picker asks again; a session whose buffer closed meanwhile is forgotten as the prompt is sent, and the picker asks. Its attachments go along, files, subagents and skills, each on its label, in the face =drover-prompt-attachment=: sent to an OpenCode session, the prompt carries them again; to a session of another front end, their labels go as text, which a warning tells. Deleting a label whole drops its attachment. A prompt holding attachments cannot be scheduled, as a scheduled prompt is text. Other front ends can do the same through =drover-prompt-edit-for=.
@@ -1045,7 +1062,7 @@ A notice is no prompt.  It never starts a turn, and nothing that waits for the s
 | Claude Code, with the hooks installed       | through two hooks of Claude Code: with the next prompt you type in the terminal, or between two steps of a running turn                    |
 | any other front end                         | with the next prompt drover itself sends the session, whoever sends it: you, a scheduled prompt, an agent, another host                    |
 
-Several pending notices go together, after the prompt, a blank line before each.  A prompt that begins with a slash carries none, and they wait for the next.  A prompt that fails keeps them pending.  At most 12 notices wait for one conversation, the newest, each 600 characters at most.  The cost on OpenCode: a notice moves the session's activity time.
+Several pending notices go together, after the prompt, a blank line before each.  A prompt that begins with a slash carries none, a command or not: a command would read a notice as its argument.  They wait for the next prompt, unless the front end delivers them itself, as OpenCode's and Claude Code's do.  A prompt that fails keeps them pending.  At most 12 notices wait for one conversation, the newest, each 600 characters at most.  The cost on OpenCode: a notice moves the session's activity time.
 
 A front end that delivers notices itself tells drover so with =:notice= of =drover-register-backend=, as OpenCode's and Claude Code's backends do.
 

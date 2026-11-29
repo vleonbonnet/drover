@@ -124,6 +124,9 @@
 (defvar opencode--buffer-service)
 (defvar opencode-tool-result-functions)
 (declare-function opencode-refresh-block "opencode-blocks" (overlay))
+(declare-function opencode-catalog-fetch "opencode-session" (kind callback &optional directory else))
+(declare-function opencode-catalog "opencode-session" (kind &optional directory))
+(declare-function opencode-session-command "opencode-session" (name arguments &rest keys))
 (declare-function drover-items--key "drover-items" (session))
 (declare-function opencode-tool-blocks "opencode-blocks" ())
 (declare-function opencode-block-data "opencode-blocks" (overlay))
@@ -1620,6 +1623,9 @@ waited for, as its pins decide the model."
 
 (defun drover-opencode--check (session text options)
   "Run the send checks of SESSION on TEXT, as for input typed in its buffer.
+A TEXT that begins with a command its service is known to offer is
+checked as that command, which it is sent as (see
+`drover-opencode--command').
 OPTIONS are the explicit options about to be applied, so the checks
 consider the turn they lead to (see `drover-opencode--switch-target').
 Return `cancel' or `discard' as `opencode-check-send' returns them, or
@@ -1633,8 +1639,14 @@ nothing.  The backend's :check."
   (when-let* ((buffer (drover-opencode--buffer session)))
     (with-current-buffer buffer
       (let* ((opencode-send-waits nil)
+             (command (drover-prompt-command text))
              (decision (opencode-check-send
-                        (append (list :kind 'prompt :text text)
+                        (append (if (and command
+                                         ;; As far as its commands are known now: nothing is waited for.
+                                         (seq-find (lambda (known) (equal (alist-get 'name known) (car command)))
+                                                   (opencode-catalog 'command)))
+                                    (list :kind 'command :text text :name (car command) :arguments (cdr command))
+                                  (list :kind 'prompt :text text))
                                 (drover-opencode--switch-target buffer (plist-get options :agent)
                                                                 (plist-get options :model)
                                                                 (plist-get options :variant))))))
@@ -1717,6 +1729,83 @@ such.  The backend's :send."
      (drover-warn "%s did not take the prompt: %s; it is in the kill ring"
                   (drover-session-display-title session) message))))
 
+(defun drover-opencode--commands (session callback)
+  "Call CALLBACK with the names of the slash commands SESSION offers.
+Those of its service for its directory, as its buffer completes them:
+asked of the service when not known yet, without waiting.  With nil
+when its buffer cannot be opened or the service does not tell them:
+the prompt then goes as text.  The backend's :commands."
+  (let ((answered nil))
+    (cl-flet ((answer (names)
+                (unless answered
+                  (setq answered t)
+                  (funcall callback names))))
+      (drover-opencode--in-buffer
+       session
+       (lambda ()
+         (opencode-catalog-fetch
+          'command
+          (lambda (commands)
+            (answer (seq-keep (lambda (command)
+                                (let ((name (alist-get 'name command)))
+                                  (and (stringp name) name)))
+                              commands)))
+          nil
+          (lambda (_error) (answer nil))))
+       (lambda (_message) (answer nil))))))
+
+(defun drover-opencode--command (session name arguments options)
+  "Run the slash command NAME of SESSION with ARGUMENTS, as its buffer runs one.
+Through opencode.el's `opencode-session-command': the service expands
+the command, and the transcript shows it once, as the command, what it
+expanded to folded under it.  It goes straight to the service, past any
+draft, and is queued or steered while a turn runs, as a prompt is.
+OPTIONS is as the backend's :command gets it.  Sent, with a :token, it
+carries the token's metadata, and a failure is told as a prompt's; the
+service takes no attachment with a command, so those of :attachments
+are left out, which is told.  Submitted, with :then and :else, it
+carries `drover-opencode-submitted-metadata', and one of them is called
+once.  The backend's :command."
+  (let* ((then (plist-get options :then))
+         (else (plist-get options :else))
+         (submitted (or then else))
+         (attachments (plist-get options :attachments))
+         (title (drover-session-display-title session))
+         (settled nil))
+    (cl-flet ((settle (function &rest arguments)
+                (unless settled
+                  (setq settled t)
+                  (drover-with-reporting "OpenCode command"
+                    (apply function arguments)))))
+      (when attachments
+        (drover-warn "%d attachment%s did not go to %s: /%s is a command, which takes none"
+                     (length attachments) (if (cdr attachments) "s" "") title name))
+      (drover-opencode--in-buffer
+       session
+       (lambda ()
+         (let ((buffer (current-buffer)))
+           (opencode-session-command
+            name arguments
+            :metadata (if submitted
+                          (copy-tree drover-opencode-submitted-metadata)
+                        (plist-get (plist-get options :token) :metadata))
+            :accept-thinking-loss (and submitted drover-opencode-accept-thinking-loss)
+            :then (lambda (_)
+                    (when then (settle then)))
+            :else (lambda (error)
+                    (cond
+                     ((not submitted)
+                      (settle #'drover-warn "%s; it is in the kill ring"
+                              (drover-opencode--send-failure session (buffer-name buffer) error)))
+                     ((not else))
+                     ((drover-opencode--restore-refused-p error)
+                      (settle else (drover-opencode--restore-failure session error) t))
+                     (t (settle else (opencode-error-describe error))))))))
+       (lambda (message)
+         (if (and submitted else)
+             (settle else message t)
+           (settle #'drover-warn "%s did not take the prompt: %s; it is in the kill ring" title message)))))))
+
 (defun drover-opencode--blocker (session)
   "Say why the buffer of SESSION cannot take a prompt now, or nil once it can.
 The service queues or steers a prompt past a draft and a running turn,
@@ -1737,8 +1826,10 @@ from the stored message: {\"drover\": {\"submitted\": true}}.")
 
 (defun drover-opencode--submit (session text then else)
   "Send TEXT as a prompt of SESSION now, then call THEN, or ELSE with a message.
-TEXT goes literally, a leading slash included, past any draft, and shows
-once delivered, with `drover-opencode-submitted-metadata'.
+TEXT goes as text, past any draft, and shows once delivered, with
+`drover-opencode-submitted-metadata'; one that begins with a command of
+SESSION is run as the command before it comes here (see
+`drover-opencode--command').
 Stale-thinking consent follows `drover-opencode-accept-thinking-loss'.
 A session without a buffer, as one archiving closed, is opened first,
 not shown, as `drover-opencode--send' opens it; an archived session is
@@ -2139,6 +2230,8 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :waits #'drover-opencode--waits
      :apply-options #'drover-opencode--apply-options
      :send #'drover-opencode--send
+     :commands #'drover-opencode--commands
+     :command #'drover-opencode--command
      :options #'drover-opencode--options
      :blocker #'drover-opencode--blocker
      :submit #'drover-opencode--submit

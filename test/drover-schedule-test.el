@@ -1076,6 +1076,39 @@ The questions asked go to `questions', newest first."
       (drover-schedule-test-reload)
       (should (numberp (plist-get (car (drover-schedule--jobs)) :sent-at))))))
 
+(ert-deftest drover-schedule-test-delivery-of-a-command ()
+  "A due prompt that begins with a command of its session runs it; any other slash is submitted as text."
+  (drover-schedule-test-state
+    (drover-schedule-test-session)
+    (let ((ran nil))
+      ;; A front end taking prompts as text, and running its commands itself.
+      (apply #'drover-register-backend 'fake
+             :commands (lambda (_session callback) (funcall callback '("review")))
+             :command (lambda (session name arguments options)
+                        (push (list (drover-session-id session) name arguments) ran)
+                        (funcall (plist-get options :then)))
+             (alist-get 'fake drover--backends))
+      (drover-schedule-test-buffer)
+      (cl-flet ((deliver (text)
+                  (let* ((job (drover-schedule-add (drover-schedule-test-target) (time-add (current-time) 3600) text))
+                         (drover-schedule-display-function #'ignore))
+                    (drover-schedule--run (plist-get job :id))
+                    (when-let* ((run (gethash (plist-get job :id) (drover-schedule--active))))
+                      (drover-schedule--poll job run))
+                    job)))
+        ;; The command: run once, and the prompt is sent as its front end took it.
+        (let ((job (deliver "/review HEAD~1")))
+          (should (equal ran '(("fixture" "review" "HEAD~1"))))
+          (should-not drover-schedule-test-submitted)
+          (should (eq (plist-get job :status) 'sent)))
+        ;; No command of the session: the text, submitted.
+        (let ((job (deliver "/nosuch thing")))
+          (should (length= ran 1))
+          (pcase-let ((`(,id ,text ,then ,_else) (car drover-schedule-test-submitted)))
+            (should (equal (list id text) '("fixture" "/nosuch thing")))
+            (funcall then))
+          (should (eq (plist-get job :status) 'sent)))))))
+
 (ert-deftest drover-schedule-test-hidden-delivery ()
   "A prompt another host scheduled is delivered out of every window, no frame made."
   (drover-schedule-test-state

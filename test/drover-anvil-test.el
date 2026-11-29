@@ -819,6 +819,36 @@ Reading the session tells the work meanwhile."
                          "archived"))
           (should (assq :archive drover-test-calls)))))))
 
+(ert-deftest drover-anvil-test-prompts-run-commands ()
+  "A prompt an agent sends, or starts a session with, runs the command it begins with."
+  (drover-anvil-test-with nil "me"
+    (let ((project (drover-anvil-test-project)))
+      (setq drover-test-sessions (list (drover-test-session "me" :directory project)
+                                       (drover-test-session "other" :directory project)))
+      (drover-backend-changed 'fake)
+      ;; A front end taking prompts as text, and running its commands itself.
+      (apply #'drover-register-backend 'fake
+             :commands (lambda (_session callback) (funcall callback '("review")))
+             :command (lambda (session name arguments options)
+                        (push (list :command (drover-session-id session) name arguments) drover-test-calls)
+                        (when-let* ((then (plist-get options :then)))
+                          (funcall then)))
+             (alist-get 'fake drover--backends))
+      ;; Sent to a session: the command, and the tool answers as for a prompt.
+      (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/other" "/review HEAD~1")))
+                     "sent"))
+      (should (equal (car drover-test-calls) '(:command "other" "review" "HEAD~1")))
+      ;; No command of the session: the text.
+      (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/other" "/nosuch thing")))
+                     "sent"))
+      (should (equal (car drover-test-calls) '(:submit "other" "/nosuch thing")))
+      ;; The first prompt of a session started: the command too.
+      (let* ((answer (drover-anvil-test-json (drover-anvil--tool-create nil nil "/review main")))
+             (id (cdr (drover-anvil--parse-key (alist-get 'key answer)))))
+        (should (equal (alist-get 'outcome answer) "started"))
+        (should (equal (car drover-test-calls) (list :command id "review" "main")))
+        (should-not (assq :send drover-test-calls))))))
+
 (ert-deftest drover-anvil-test-create-anywhere ()
   "A session starts in any directory, of any harness starting sessions here, but not in a missing directory."
   (drover-anvil-test-with nil "me"

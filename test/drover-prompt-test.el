@@ -2571,6 +2571,68 @@ user told why on one line."
                                                  :title "Ship it" :defaults (:x 1)))
                        (:send "new-0" "Do it" nil)))))))
 
+(defun drover-prompt-test--run-commands (&rest names)
+  "Have the fake backend run the commands NAMES itself, noting each run.
+As (:command ID NAME ARGUMENTS) in `drover-test-calls', as a front end
+that takes a prompt as text and runs commands through a request of
+their own."
+  (apply #'drover-register-backend 'fake
+         :commands (lambda (_session callback) (funcall callback names))
+         :command (lambda (session name arguments _options)
+                    (push (list :command (drover-session-id session) name arguments) drover-test-calls))
+         (alist-get 'fake drover--backends)))
+
+(ert-deftest drover-prompt-test-send-command ()
+  "A prompt that begins with a command of its target runs it; any other slash goes as text."
+  (drover-prompt-test-with
+    (drover-prompt-test--run-commands "review" "handoff")
+    (drover-prompt-test--session "a")
+    (cl-flet ((send (text)
+                (setq drover-test-calls nil)
+                (let ((prompt (drover-prompt-test--prompt text)))
+                  (drover-prompt-test-with-warnings
+                    (drover-prompt-test-choosing (lambda (_) "session a")
+                      (with-current-buffer prompt
+                        (drover-prompt-submit)))
+                    (should-not warnings))
+                  (should-not (buffer-live-p prompt)))
+                (car drover-test-calls)))
+      ;; The command, the rest of the prompt its arguments; checked first, as any prompt.
+      (should (equal (send "/review HEAD~1\n") '(:command "a" "review" "HEAD~1")))
+      (should (equal (seq-take (car (last drover-test-calls)) 3) '(:check "a" "/review HEAD~1")))
+      (should (equal (car kill-ring) "/review HEAD~1"))
+      ;; A name that is no command of the session, and a path: the text.
+      (should (equal (send "/nosuch thing") '(:send "a" "/nosuch thing" fake-token)))
+      (should (equal (send "/usr/bin/env is missing") '(:send "a" "/usr/bin/env is missing" fake-token)))
+      ;; A line /handoff under no quote stays as written, and is text even
+      ;; where a command of that name exists: the line is drover's.
+      (drover-prompt-test-with-messages
+        (should (equal (send "/handoff") '(:send "a" "/handoff" fake-token)))
+        (should (seq-some (lambda (text) (string-match-p "under no quote went as written" text)) messages)))
+      ;; Under a quote it is replaced before anything is sent: the instruction goes, as text.
+      (let ((sent (send "#+begin_quote\nA piece\n#+end_quote\n/handoff")))
+        (should (eq (car sent) :send))
+        (should-not (string-search "/handoff" (nth 2 sent)))
+        (should (string-search "A piece" (nth 2 sent)))))))
+
+(ert-deftest drover-prompt-test-send-command-to-new ()
+  "The first prompt of a new session runs the command it begins with, as a later one does."
+  (drover-prompt-test-with
+    (drover-prompt-test--run-commands "review")
+    (let ((drover-prompt-new-targets '((:backend fake :engine fake :feature drover :label "Fake session"))))
+      (dolist (case '(("/review HEAD" (:command "new-0" "review" "HEAD"))
+                      ("/nosuch thing" (:send "new-0" "/nosuch thing" nil))))
+        (setq drover-test-calls nil
+              drover-test-sessions nil)
+        (let ((prompt (drover-prompt-test--prompt (car case))))
+          (with-current-buffer prompt
+            (setq default-directory "/")
+            (drover-prompt-test-choosing (lambda (_) "[New Fake session…]")
+              (drover-prompt-submit)))
+          (should-not (buffer-live-p prompt))
+          (should (eq (car (car (last drover-test-calls))) :create))
+          (should (equal (car drover-test-calls) (cadr case))))))))
+
 (ert-deftest drover-prompt-test-send-new-refused ()
   "A new session refused synchronously or asynchronously keeps the prompt."
   (drover-prompt-test-with

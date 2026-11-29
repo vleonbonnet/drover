@@ -4000,6 +4000,130 @@ warnings of drover, newest first, `results' what THEN and ELSE got, as
                                          (lambda (message) (ert-fail message)))
           (should sent))))))
 
+;;;; Prompts that begin with a command
+
+(defmacro drover-opencode-test-with-commands (&rest body)
+  "Run BODY over a running session whose service offers the commands review and threads.
+`commands' collects the commands run, each (NAME ARGUMENTS . KEYS) as
+`opencode-session-command' gets them, and `sent' the prompts sent as
+text, each (TEXT . KEYS), newest first; `catalog' is what the service
+answers of its commands, an `opencode-error' when it fails."
+  (declare (indent 0) (debug t))
+  `(drover-opencode-test-with-session
+     (let ((commands nil)
+           (sent nil)
+           (catalog '(((name . "review") (description . "Review the changes"))
+                      ((name . "threads") (description . "List the items")))))
+       (cl-letf (((symbol-function 'opencode-catalog-fetch)
+                  (lambda (kind callback &optional _directory else)
+                    (should (eq kind 'command))
+                    (should (eq (current-buffer) buffer))
+                    (if (opencode-error-p catalog)
+                        (funcall else catalog)
+                      (funcall callback catalog))))
+                 ((symbol-function 'opencode-catalog)
+                  (lambda (kind &optional _directory) (and (eq kind 'command) (listp catalog) catalog)))
+                 ((symbol-function 'opencode-session-command)
+                  (lambda (name arguments &rest keys) (push (cons name (cons arguments keys)) commands)))
+                 ((symbol-function 'opencode-session-send)
+                  (lambda (text &rest keys) (push (cons text keys) sent))))
+         ,@body))))
+
+(ert-deftest drover-opencode-test-command-sent ()
+  "A prompt that begins with a command of the session's service runs it, as its buffer does."
+  (drover-opencode-test-with-commands
+    ;; Sent, as from drover's prompt: the command, with the metadata of the checks.
+    (drover-backend-call session :send "/review HEAD~1" '(:metadata ((cache . "warm"))))
+    (should-not sent)
+    (pcase-let ((`((,name ,arguments . ,keys)) commands))
+      (should (equal (list name arguments) '("review" "HEAD~1")))
+      (should (equal (plist-get keys :metadata) '((cache . "warm"))))
+      (should-not (plist-get keys :accept-thinking-loss))
+      ;; Shown once delivered, as a command of another client: no region of a buffer.
+      (should-not (plist-get keys :region))
+      ;; Refused by the service: told as a prompt's failure.
+      (funcall (plist-get keys :else) (opencode-error--make :method 'post :message "no such command"))
+      (should (string-match-p "did not take the prompt: .*no such command; it is in the kill ring"
+                              (car warnings))))
+    ;; Its arguments are all that follows its name.
+    (drover-backend-call session :send "/threads\n\nOnly the open ones" nil)
+    (should (equal (seq-take (car commands) 2) '("threads" "Only the open ones")))
+    ;; A command takes no attachment: said, and the command goes.
+    (setq warnings nil)
+    (drover-backend-call session :send "/review" nil '((:file ((uri . "file:///tmp/a")))))
+    (should (equal (seq-take (car commands) 2) '("review" "")))
+    (should (equal warnings '("1 attachment did not go to Title ses_1: /review is a command, which takes none")))
+    ;; A name the service does not offer, a path, a line /handoff: the text, as before.
+    (setq commands nil)
+    (dolist (text '("/nosuch thing" "/usr/bin/env is missing" "/handoff" "Plain words"))
+      (drover-backend-call session :send text nil)
+      (should (equal (car (car sent)) text))
+      (should (plist-get (cdr (car sent)) :show)))
+    (should-not commands)
+    ;; A service that does not tell its commands gets the text.
+    (setq catalog (opencode-error--make :method 'get :message "down"))
+    (drover-backend-call session :send "/review HEAD" nil)
+    (should (equal (car (car sent)) "/review HEAD"))
+    (should-not commands)))
+
+(ert-deftest drover-opencode-test-command-submitted ()
+  "A prompt submitted that begins with a command runs it: scheduled, an agent's, another host's."
+  (drover-opencode-test-with-commands
+    (dolist (accept '(nil t))
+      (let ((drover-opencode-accept-thinking-loss accept)
+            (outcome nil))
+        (setq commands nil)
+        (drover-backend-call session :submit "/review HEAD"
+                             (lambda () (push 'taken outcome))
+                             (lambda (why &rest more) (push (cons why more) outcome)))
+        (pcase-let ((`((,name ,arguments . ,keys)) commands))
+          (should (equal (list name arguments) '("review" "HEAD")))
+          ;; Code deciding for the user tells a command submitted from one typed.
+          (should (equal (plist-get keys :metadata) '((drover . ((submitted . t))))))
+          (should (eq (plist-get keys :accept-thinking-loss) accept))
+          (should-not outcome)
+          (funcall (plist-get keys :then) nil)
+          (should (equal outcome '(taken)))
+          ;; Settled once.
+          (funcall (plist-get keys :else) (opencode-error--make :method 'post :message "late"))
+          (should (equal outcome '(taken))))))
+    ;; Refused: ELSE, with why; a refused restore tells nothing was sent.
+    (let ((outcome nil))
+      (drover-backend-call session :submit "/review HEAD" #'ignore
+                           (lambda (why &rest more) (setq outcome (cons why more))))
+      (funcall (plist-get (cddr (car commands)) :else) (opencode-error--make :method 'post :message "no such command"))
+      (should (string-match-p "no such command" (car outcome)))
+      (should-not (cadr outcome))
+      (drover-backend-call session :submit "/review HEAD" #'ignore
+                           (lambda (why &rest more) (setq outcome (cons why more))))
+      (funcall (plist-get (cddr (car commands)) :else) (opencode-error--make :method 'patch :message "gone"))
+      (should (string-match-p "Could not restore" (car outcome)))
+      (should (cadr outcome)))
+    ;; No command of the service: submitted as text.
+    (drover-backend-call session :submit "/nosuch thing" #'ignore #'ignore)
+    (should (equal (car (car sent)) "/nosuch thing"))))
+
+(ert-deftest drover-opencode-test-command-checked ()
+  "A prompt that begins with a command the service is known to offer is checked as a command."
+  (drover-opencode-test-with-commands
+    (let ((checked nil))
+      (cl-letf (((symbol-function 'opencode-check-send)
+                 (lambda (request) (push request checked) '((cache . "warm")))))
+        (should (equal (drover-opencode--check session "/review HEAD" nil)
+                       '(:metadata ((cache . "warm")) :waits nil)))
+        (should (eq (plist-get (car checked) :kind) 'command))
+        (should (equal (plist-get (car checked) :name) "review"))
+        (should (equal (plist-get (car checked) :arguments) "HEAD"))
+        (should (equal (plist-get (car checked) :text) "/review HEAD"))
+        (dolist (text '("/nosuch thing" "/handoff" "Plain words"))
+          (drover-opencode--check session text nil)
+          (should (eq (plist-get (car checked) :kind) 'prompt))
+          (should (equal (plist-get (car checked) :text) text)))
+        ;; Commands not known yet: checked as a prompt, nothing waited for.
+        (setq catalog (opencode-error--make :method 'get :message "down"))
+        (drover-opencode--check session "/review HEAD" nil)
+        (should (eq (plist-get (car checked) :kind) 'prompt))))))
+
 ;;;; The list of items, shown where it was given
 
 (defconst drover-opencode-test-items-tool "anvil-tools_drover-session-items-set"

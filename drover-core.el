@@ -2226,6 +2226,25 @@ as `drover-model' describes them: explicit choices (:agent :model
              opens it when archiving closed its buffer: the prompt's
              picker offers such a session without a buffer (see
              `drover-archived-takes-prompt-p').
+ :commands   Function of a SESSION and a CALLBACK, calling CALLBACK
+             once, now or later, with the names of the slash commands
+             SESSION offers, strings without their slash; with nil when
+             it offers none or cannot tell.  For a front end that does
+             not run a command when given, as a prompt, a text that
+             begins with its name, such as a service running commands
+             through a request of their own: with :command, a prompt
+             that begins with /NAME, NAME one of those, runs the command
+             instead of going as text, whatever sends it (see
+             `drover-prompt-command').  A front end where the text typed
+             runs the command, a terminal or a shell, needs neither.
+ :command    Function of a SESSION, a NAME among those :commands told,
+             the ARGUMENTS following it, a string, perhaps empty, and
+             OPTIONS, a plist, running the command NAME of SESSION as
+             its front end runs it for its user.  OPTIONS holds :token
+             and :attachments, as :send gets them, for a prompt sent,
+             whose failure it reports as :send does; or :then and
+             :else, as :submit gets them, for a prompt submitted, one
+             of which it calls once.
  :options    Function of a SESSION returning what it runs now, as a
              plist (:model MODEL :variant VARIANT), or nil.  It is
              called for every session a picker offers, so it must be
@@ -2313,7 +2332,7 @@ with the properties of that file.  A backend registered after
 `drover-start' ran is started at once."
   (unless (functionp (plist-get properties :sessions))
     (error "Backend %s has no :sessions function" name))
-  (setf (alist-get name drover--backends) (drover--carrying-notices properties))
+  (setf (alist-get name drover--backends) (drover--sending-prompts properties))
   (when drover--running
     (drover--start-backend name))
   (drover-backend-changed name))
@@ -7873,7 +7892,7 @@ session at point."
 ;; is kept pending for the session's conversation, in a file of
 ;; `drover-state-directory', until it reaches the agent: with the next
 ;; prompt drover sends the session, whoever sends it (see
-;; `drover--carrying-notices'), or through the session's front end, when
+;; `drover--sending-prompts'), or through the session's front end, when
 ;; it delivers notices itself (:notice of `drover-register-backend'), as
 ;; OpenCode's joins a running turn.  A notice is never sent alone.
 
@@ -7911,7 +7930,7 @@ Each a plist of :id, :text, :at and :held (see `drover-notice').")
   "The notices pending, a `drover--notices', or nil before they are read.")
 
 (defvar drover--notice-carriers (make-hash-table :test #'eq :weakness 'key)
-  "The operations `drover--carrying-notices' made, to the operation each wraps.
+  "The operations `drover--sending-prompts' made, to the operation each wraps.
 They are not wrapped again.")
 
 (defun drover-notice-carried (operation)
@@ -8073,7 +8092,8 @@ no front end holds follow TEXT, a blank line before each, and are
 pending no longer; RESTORE, a function of no argument, makes them
 pending again, for a prompt that did not go, nil when none rides.  The
 front end is given the notices first (see `drover--notices-offer').  A
-slash command carries none, which would read as its argument."
+prompt that begins with a slash carries none: a command of its front
+end would read them as its argument.  They wait for the next prompt."
   (if (or (not (stringp text))
           (string-prefix-p "/" (string-trim-left text))
           (not (drover-session-p session)))
@@ -8094,40 +8114,159 @@ slash command carries none, which would read as its argument."
                      key (last (append riding (gethash key (drover--notices-table)))
                                drover-notices-conversation-limit))))))))))
 
-(defun drover--carrying-notices (properties)
-  "Return PROPERTIES, a backend's, its :send and :submit carrying notices.
-Each adds the notices pending for its session to the prompt it is given
-\(see `drover--notices-claim'), for every caller, and makes them pending
-again when the prompt did not go: :send signaling, :submit calling its
-ELSE.  A proxy of another host's sessions (:remote) is left as it is:
-the notices of its sessions are their owner's."
+;;;;; Commands
+
+;; A prompt that begins with /NAME names a slash command of its session's
+;; front end.  A terminal or a shell runs it from the text typed.  A
+;; front end running commands through a request of their own, as
+;; OpenCode's service, takes a prompt as text, whatever it begins with:
+;; the command would reach the model as its name.  So drover asks such a
+;; front end which commands the session offers (:commands) and has it
+;; run the one named (:command), in the operations every prompt goes
+;; through, :send and :submit, as it adds notices there: the prompt, the
+;; queue of scheduled prompts, the tools of agents and other hosts all
+;; send through them.
+
+(defconst drover-prompt-own-commands '("handoff")
+  "Names following a slash that are drover's own, never a front end's command.
+A line /handoff of a prompt is replaced before the prompt goes (see
+`drover-handoff-expand'); one left as written, under no quote, is text.")
+
+(defvar drover-prompt-commands-timeout 30
+  "Seconds a front end may take to tell the commands of a session.
+Past them, a prompt that begins with a slash, waiting to know whether
+it names a command, fails, and is told as a prompt that did not go:
+sent as text, a command would reach the model as its name.")
+
+(defun drover-prompt-command (text)
+  "Return the slash command TEXT, a prompt, begins with, or nil.
+As (NAME . ARGUMENTS): NAME follows the slash TEXT begins with, blanks
+aside, up to a blank or the end, and ARGUMENTS is what follows, trimmed,
+perhaps empty and of several lines.  Nil for a text that begins
+otherwise, for a path, as /usr/bin, whose name holds a slash, and for
+drover's own lines (see `drover-prompt-own-commands').  Whether NAME is
+a command is its session's front end's to tell."
+  (when (and (stringp text)
+             (string-match "\\`[ \t\n]*/\\([[:alnum:]][[:alnum:]_.:-]*\\)\\(?:[ \t\n]+\\([^z-a]*\\)\\)?\\'"
+                           text))
+    (let ((name (match-string 1 text))
+          (arguments (string-trim (or (match-string 2 text) ""))))
+      (unless (member name drover-prompt-own-commands)
+        (cons name arguments)))))
+
+(defun drover--command-or-text (session text command prompt fail)
+  "Run the command TEXT begins with in SESSION, else send TEXT as a prompt.
+COMMAND is called with a name and its arguments when TEXT begins with
+/NAME (see `drover-prompt-command') and the backend of SESSION, which
+runs commands itself (its :commands and :command), tells NAME among the
+commands SESSION offers; PROMPT is called with no argument otherwise,
+at once for a backend running no command and for a text naming none.
+The backend may answer later: what COMMAND or PROMPT signals then goes
+to FAIL, a function of the error, rather than to nobody; what they
+signal before this returns is signaled.  One that has not answered
+after `drover-prompt-commands-timeout' seconds fails so too, and its
+answer counts no more."
+  (let* ((named (drover-prompt-command text))
+         (commands (and named (drover-backend-property session :commands)))
+         (run (and named (drover-backend-property session :command))))
+    (if (not (and (functionp commands) (functionp run)))
+        (funcall prompt)
+      (let* ((inside t)
+             (answered nil)
+             (timer nil)
+             (answer (lambda (names)
+                       (unless answered
+                         (setq answered t)
+                         (when (timerp timer)
+                           (cancel-timer timer))
+                         (let ((go (lambda ()
+                                     (if (and (proper-list-p names) (member (car named) names))
+                                         (funcall command (car named) (cdr named))
+                                       (funcall prompt)))))
+                           (if inside
+                               (funcall go)
+                             (condition-case err
+                                 (funcall go)
+                               (error (funcall fail err)))))))))
+        (condition-case err
+            (funcall commands session answer)
+          (error
+           ;; A backend that cannot tell its commands sends the text.
+           (if answered
+               (signal (car err) (cdr err))
+             (funcall answer nil))))
+        (setq inside nil)
+        (unless answered
+          (setq timer
+                (run-at-time drover-prompt-commands-timeout nil
+                             (lambda ()
+                               (drover-with-reporting "prompt command"
+                                 (unless answered
+                                   (setq answered t)
+                                   (funcall fail (list 'error
+                                                       (format "its commands were not told within %d s"
+                                                               drover-prompt-commands-timeout)))))))))))))
+
+(defun drover--sending-prompts (properties)
+  "Return PROPERTIES, a backend's, its :send and :submit as every prompt goes.
+Each runs the command its prompt begins with, when the backend runs
+commands itself and its session offers that one (see
+`drover--command-or-text'), for every caller.  Otherwise it adds the
+notices pending for its session to the prompt (see
+`drover--notices-claim'), and makes them pending again when the prompt
+did not go: :send signaling, :submit calling its ELSE.  A command
+carries no notice.  A proxy of another host's sessions (:remote) is
+left as it is: the commands and the notices of its sessions are their
+owner's."
   (if (plist-get properties :remote)
       properties
     (let ((properties (copy-sequence properties))
           (send (plist-get properties :send))
           (submit (plist-get properties :submit)))
       (when (and (functionp send) (not (gethash send drover--notice-carriers)))
-        (let ((carrier (lambda (session text &rest more)
-                         (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
-                           (condition-case err
-                               (apply send session text more)
-                             (error (when restore (funcall restore))
-                                    (signal (car err) (cdr err))))))))
+        (let ((carrier
+               (lambda (session text &rest more)
+                 (drover--command-or-text
+                  session text
+                  (lambda (name arguments)
+                    (funcall (drover-backend-property session :command) session name arguments
+                             (list :token (car more) :attachments (cadr more))))
+                  (lambda ()
+                    (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
+                      (condition-case err
+                          (apply send session text more)
+                        (error (when restore (funcall restore))
+                               (signal (car err) (cdr err))))))
+                  (lambda (err)
+                    (drover-warn "%s did not take the prompt: %s; it is in the kill ring"
+                                 (drover-session-display-title session) (drover-error-message err)))))))
           (puthash carrier send drover--notice-carriers)
           (setq properties (plist-put properties :send carrier))))
       (when (and (functionp submit) (not (gethash submit drover--notice-carriers)))
-        (let ((carrier (lambda (session text then else)
-                         (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
-                           (condition-case err
-                               (funcall submit session text then
-                                        (if (and restore else)
-                                            (lambda (&rest why)
-                                              (drover-with-reporting "notices"
-                                                (funcall restore))
-                                              (apply else why))
-                                          else))
-                             (error (when restore (funcall restore))
-                                    (signal (car err) (cdr err))))))))
+        (let ((carrier
+               (lambda (session text then else)
+                 (drover--command-or-text
+                  session text
+                  (lambda (name arguments)
+                    (funcall (drover-backend-property session :command) session name arguments
+                             (list :then then :else else)))
+                  (lambda ()
+                    (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
+                      (condition-case err
+                          (funcall submit session text then
+                                   (if (and restore else)
+                                       (lambda (&rest why)
+                                         (drover-with-reporting "notices"
+                                           (funcall restore))
+                                         (apply else why))
+                                     else))
+                        (error (when restore (funcall restore))
+                               (signal (car err) (cdr err))))))
+                  (lambda (err)
+                    (if (functionp else)
+                        (funcall else (drover-error-message err))
+                      (drover-warn "%s did not take the prompt: %s"
+                                   (drover-session-display-title session) (drover-error-message err))))))))
           (puthash carrier submit drover--notice-carriers)
           (setq properties (plist-put properties :submit carrier))))
       properties)))
