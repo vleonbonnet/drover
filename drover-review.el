@@ -430,6 +430,28 @@ nil and a message, once it failed or could not run."
                                       (format "git %s failed" (car arguments))))))))
    directory))
 
+(defun drover-review--toplevel (directory callback)
+  "Call CALLBACK with the top of the Git working tree DIRECTORY is in.
+A directory name; or nil and a line telling why, as when DIRECTORY is
+in no repository."
+  (drover-review--git-run
+   directory '("rev-parse" "--show-toplevel")
+   (lambda (output &optional message &rest _)
+     (if output
+         (funcall callback (file-name-as-directory (drover--native-file-name (string-trim output))))
+       (funcall callback nil (format "Not in a Git repository: %s" (or message directory)))))))
+
+(defun drover-review-root (session scope callback)
+  "Call CALLBACK with the directory a review of SESSION in SCOPE names files from.
+As `drover-review-fetch' names them: the top of its working tree for
+`tree', its directory for the scopes its engine tells.  CALLBACK gets
+the directory, or nil and a line telling why there is none, as for a
+session of another host, whose host is asked instead."
+  (let ((directory (drover-session-local-directory session)))
+    (cond ((not directory) (funcall callback nil "The session has no directory here"))
+          ((eq scope 'tree) (drover-review--toplevel directory callback))
+          (t (funcall callback (file-name-as-directory directory))))))
+
 (defun drover-review--git (directory created callback)
   "Find how the working tree of DIRECTORY changed, and call CALLBACK with it.
 The tree is compared with the commit HEAD was at CREATED, a float time,
@@ -445,12 +467,12 @@ here, `drover-review-untracked-limit' of them at most, of
     (cl-labels
         ((fail (message) (funcall callback (list :failure message)))
          (toplevel ()
-           (drover-review--git-run
-            directory '("rev-parse" "--show-toplevel")
-            (lambda (output &optional message &rest _)
-              (if (not output)
-                  (fail (format "Not in a Git repository: %s" (or message directory)))
-                (setq top (file-name-as-directory (drover--native-file-name (string-trim output))))
+           (drover-review--toplevel
+            directory
+            (lambda (found &optional message)
+              (if (not found)
+                  (fail message)
+                (setq top found)
                 (if created
                     (started)
                   (forked))))))
@@ -1695,40 +1717,83 @@ then marked sent: they stay, dimmed, for `drover-review-sent-days'."
 
 (defun drover-review-visit ()
   "Visit the file of the line at point, at that line as the file is now.
-A line removed is visited where it was.  Only files of this host."
+A line removed is visited where it was.  A file of another host's
+session is read there, through its backend's :read-file, and shown
+read only, in the mode its name calls for."
   (interactive)
   (drover-review--check)
   (let* ((info (or (drover-review--line-info)
                    (user-error "No line of a diff here")))
-         (directory (plist-get drover-review--data :directory)))
-    (unless directory
-      (user-error "The file is on %s" (or (drover-session-host drover-review--session) "another host")))
-    (let ((line (or (plist-get info :new)
-                    (save-excursion
-                      (let (found)
-                        (while (and (not found) (zerop (forward-line -1)))
-                          (when-let* ((before (drover-review--line-info)))
-                            (when (plist-get before :new)
-                              (setq found (1+ (plist-get before :new))))))
-                        found))
-                    1)))
+         (directory (plist-get drover-review--data :directory))
+         (session drover-review--session)
+         (line (or (plist-get info :new)
+                   (save-excursion
+                     (let (found)
+                       (while (and (not found) (zerop (forward-line -1)))
+                         (when-let* ((before (drover-review--line-info)))
+                           (when (plist-get before :new)
+                             (setq found (1+ (plist-get before :new))))))
+                       found))
+                   1)))
+    (cond
+     (directory
       (find-file-other-window (expand-file-name (plist-get info :file) directory))
       (goto-char (point-min))
-      (forward-line (1- line)))))
+      (forward-line (1- line)))
+     ((not (and (drover-session-host session) (functionp (drover-backend-property session :read-file))))
+      (user-error "The file is on %s" (or (drover-session-host session) "another host")))
+     (t
+      (let ((read (drover-backend-call session :read-file drover-review--scope (plist-get info :file))))
+        (if-let* ((failure (plist-get read :failure)))
+            (user-error "%s: %s" (plist-get info :file) failure)
+          (let ((buffer (drover-review--file-buffer session (plist-get info :file) (plist-get read :text))))
+            (pop-to-buffer buffer '(nil (inhibit-same-window . t)))
+            (goto-char (point-min))
+            (forward-line (1- line)))))))))
+
+(defun drover-review--file-buffer (session file text)
+  "Return a buffer showing TEXT, FILE as SESSION's host has it, read only.
+FILE is named as the review names it; the buffer's mode is the one its
+name calls for, set without its hooks, which would take it for a file
+of this host, but for its fontification.  Its name tells the host."
+  (let ((buffer (get-buffer-create (format "%s (%s)" file (drover-host-label (drover-session-host session))))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert text)
+        (set-buffer-modified-p nil))
+      (let ((buffer-file-name (expand-file-name file "/drover-review-remote/")))
+        (delay-mode-hooks (set-auto-mode t)))
+      (setq buffer-read-only t
+            default-directory (expand-file-name "~/"))
+      ;; Fontified as shown, a file of 2 MB taking no wait.
+      (font-lock-mode 1))
+    buffer))
 
 (defun drover-review-magit ()
   "Show the working tree against the commit the session started from, in Magit.
-Magit stages and discards there."
+Magit stages and discards there.  A session of another host is reached
+through TRAMP, as its backend's :file-name names its directory (see
+`drover-remote-peers', :tramp)."
   (interactive)
   (drover-review--check)
-  (let ((base (plist-get drover-review--data :base))
-        (directory (plist-get drover-review--data :directory)))
-    (unless (and (eq drover-review--scope 'tree) base directory)
+  (let ((session drover-review--session)
+        (base (plist-get drover-review--data :base)))
+    (unless (and (eq drover-review--scope 'tree) base)
       (user-error "Magit shows the working tree: W first"))
-    (unless (require 'magit-diff nil t)
-      (user-error "Magit is not installed"))
-    (let ((default-directory directory))
-      (magit-diff-working-tree (unless (equal base "HEAD") base)))))
+    (let ((directory
+           (or (plist-get drover-review--data :directory)
+               (and (drover-session-host session) (drover-session-directory session)
+                    (functionp (drover-backend-property session :file-name))
+                    (or (drover-backend-call session :file-name (drover-session-directory session))
+                        (user-error "Magit reaches the files of %s through TRAMP: give its entry of `drover-remote-peers' a :tramp, such as \"/ssh:%s:\""
+                                    (drover-host-label (drover-session-host session))
+                                    (drover-session-host session))))
+               (user-error "Magit shows the working tree: W first"))))
+      (unless (require 'magit-diff nil t)
+        (user-error "Magit is not installed"))
+      (let ((default-directory (file-name-as-directory directory)))
+        (magit-diff-working-tree (unless (equal base "HEAD") base))))))
 
 (defun drover-review--patch-text (data)
   "Return the files of DATA, a review, as one patch."

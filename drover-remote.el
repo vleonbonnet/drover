@@ -117,6 +117,9 @@
 (declare-function drover-remote-schedule-on-message "drover-remote-schedule" (peer message))
 (declare-function drover-remote-schedule-follow "drover-remote-schedule" (peer &optional how))
 (declare-function drover-remote-schedule-stop "drover-remote-schedule" ())
+(declare-function drover-review-root "drover-review" (session scope callback))
+(declare-function drover-remote-conversation-insert "drover-remote-conversation" (peer session fallback))
+(declare-function drover-remote-conversation-stop "drover-remote-conversation" ())
 (defvar drover-goal-mode)
 (declare-function drover-links-conversation "drover-links" (session))
 (declare-function drover-links-link "drover-links" (conversation))
@@ -226,6 +229,10 @@ NAME is the host's name, its `drover-host' there.  PROPERTIES is a plist:
                 what is new to it wait, instead of
                 `drover-remote-push-hold'; a hold its phone asks for
                 when it registers takes precedence.
+ :tramp         How TRAMP reaches its files, a prefix put before their
+                names there, such as \"/ssh:core:\": Magit opens the
+                working tree of its sessions through it, from a review
+                (see `drover-review-magit').
 
 A host connecting under a name not here is refused, unless
 `drover-remote-accept-unknown' says otherwise.  Change it, then call
@@ -343,7 +350,7 @@ that a peer running an older drover keeps working without it.")
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
-    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep")
+    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -446,14 +453,24 @@ record's :ops when it may; \"jobs-fire\": it takes a request
 waiting for it here, and its records of scheduled prompts tell what an
 event concerns as the event takes it (:av), the copies a watch or a
 recurring prompt sent (:fi) and the runs skipped (:sk) (see
-`drover-remote-schedule'); 
-\"task-of\": a record tells the Org
+`drover-remote-schedule'); \"task-of\": a record tells the Org
 ID of the task its session serves, as this host finds it from its
 worktree and first prompt (:task, see `drover-task-id-of'), sent again
 when it changes; \"sweep\": it lists the worktrees of its repositories
 that may go for its peers of full access (a request `task' of :kind
 `sweep'), and removes one they name (:kind `sweep-remove'), as
-finishing a task cleans its place up (see `drover-task-sweep').")
+finishing a task cleans its place up (see `drover-task-sweep'); 
+\"file\": it sends the text of a
+file a review of one of its sessions names (request `file'), read
+there, for its peers to visit (see `drover-review-visit'); \"attach\":
+an action `send', and a request `new', may carry the files of the
+prompt's attachments (:files, [NAME BASE64] each), which it keeps for
+`drover-remote-attachment-days' and gives the session's backend as its
+own attachments, or names in the prompt's text; \"fanout\": a request
+`task' of kind \"fanout\" has it fan out a task of the peer working
+in a worktree here, of the attempts the peer chose, as `drover-fanout'
+does (see `drover-fanout-remote-answer'), telling where each works in
+messages `task-write', which the peer writes on the task's heading.")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -473,6 +490,21 @@ rather than run twice.")
 
 (defconst drover-remote-prompt-limit 262144
   "Characters at most of a prompt sent to a session of a peer.")
+
+(defconst drover-remote-attachment-count 16
+  "Files at most a prompt carries to a session of a peer.")
+
+(defconst drover-remote-attachment-limit (* 8 1024 1024)
+  "Bytes at most of the files a prompt carries to a session of a peer, in all.
+In base64 in its request, which spyglass sends in chunks, a third more,
+well within `spyglass-channel-max-size'.")
+
+(defcustom drover-remote-attachment-days 7
+  "Days the files the prompts of peers carried stay on this host.
+They are kept in `drover-state-directory', under remote-attachments/,
+for the agents given them to read, later in their conversations too."
+  :type 'number
+  :group 'drover-remote)
 
 (defconst drover-remote-channel "drover"
   "The spyglass channel drover talks on.")
@@ -1446,6 +1478,25 @@ session up (see `drover-wrap-up')."
     (drover-remote--event peer 'note "told: %s" text)
     (drover-remote--send connection (list :t "note" :text text))))
 
+(defun drover-remote-tell-task (name task properties note)
+  "Have the peer NAME write PROPERTIES and NOTE on the heading of its TASK.
+PROPERTIES, (NAME . VALUE) each, VALUE nil removing it, and NOTE, a
+LOGBOOK note or nil, as `drover-task-org-write' takes them: where the
+attempts of a fan-out this host runs for it work (message
+`task-write', see `drover-task-remote-write').  Return non-nil once
+sent; nothing is sent while NAME is not connected."
+  (when-let* ((peer (drover-remote--peer name))
+              (connection (drover-remote--peer-connection peer))
+              ((spyglass-connection-live-p connection)))
+    (drover-remote--event peer 'note "wrote on the heading of task %s" task)
+    (drover-remote--send connection
+                         (list :t "task-write" :task task
+                               :props (vconcat (mapcar (lambda (property)
+                                                         (vector (car property) (or (cdr property) :false)))
+                                                       properties))
+                               :note (or note :false)))
+    t))
+
 (defun drover-remote--hello (connection &optional ask)
   "Greet CONNECTION's peer; with ASK, asking it to greet back."
   (when (and ask drover-remote--state)
@@ -2416,7 +2467,7 @@ commits in number."
 
 (defun drover-remote--on-review (served message reply)
   "Tell the changes the session SERVED made, as MESSAGE asks, through REPLY."
-  (let ((scope (cdr (assoc (plist-get message :scope) '(("turn" . turn) ("session" . session) ("tree" . tree))))))
+  (let ((scope (drover-remote--review-scope (plist-get message :scope))))
     (cond ((not served) (funcall reply nil "no such session here"))
           ((not scope) (funcall reply nil "unknown scope"))
           (t
@@ -2424,6 +2475,87 @@ commits in number."
            (drover-review-fetch (car served) scope
                                 (lambda (review)
                                   (funcall reply (list :review (drover-remote--encode-review review)))))))))
+
+(defconst drover-remote-file-limit (* 2 1024 1024)
+  "Bytes at most of a file a peer reads of one of this host's sessions.
+For a review there (request `file', see `drover-review-visit').")
+
+(defconst drover-remote--file-timeout 15
+  "Seconds a command waits for a peer to read a file of one of its sessions.")
+
+(defun drover-remote--review-scope (value)
+  "Return the scope of a review VALUE, a string received, names, or nil."
+  (alist-get value '(("turn" . turn) ("session" . session) ("tree" . tree)) nil nil #'equal))
+
+(defun drover-remote--on-file (key message reply)
+  "Answer through REPLY the text of the file MESSAGE names, of session KEY.
+MESSAGE's :path names it as a review of the session in :scope names it,
+relative to the directory that review names files from (see
+`drover-review-root'): a relative name that stays in it, symbolic links
+resolved, of a regular file of `drover-remote-file-limit' bytes at most
+holding no null byte, decoded as Emacs decodes files."
+  (let ((record (and key (drover-remote--owner-record key "file")))
+        (scope (drover-remote--review-scope (plist-get message :scope)))
+        (path (plist-get message :path)))
+    (cond
+     ((not record) (funcall reply nil "no such session here"))
+     ((not scope) (funcall reply nil "unknown scope"))
+     ((not (drover-remote--relative-name-p path 1024)) (funcall reply nil "not a file of its directory"))
+     (t
+      (require 'drover-review)
+      (drover-review-root
+       record scope
+       (lambda (root &optional why)
+         (drover-with-reporting "remote file"
+           (let* ((file (and root (expand-file-name path root)))
+                  (size (and file (file-attribute-size (file-attributes file)))))
+             (cond
+              ((not root) (funcall reply nil (or (drover-bound-line why) "no directory")))
+              ((not (file-in-directory-p file root)) (funcall reply nil "not a file of its directory"))
+              ((not (file-regular-p file)) (funcall reply nil "no such file there now"))
+              ((> size drover-remote-file-limit)
+               (funcall reply nil (format "larger than %d MB" (/ drover-remote-file-limit 1024 1024))))
+              (t
+               (with-temp-buffer
+                 (insert-file-contents file)
+                 (if (search-forward "\0" nil t)
+                     (funcall reply nil "a binary file")
+                   (funcall reply (list :text (buffer-substring-no-properties (point-min) (point-max))
+                                        :size size))))))))))))))
+
+(defun drover-remote--read-file (name session scope file)
+  "Return FILE, as a review of SESSION in SCOPE names it, as the peer NAME has it.
+For the proxy's :read-file: (:text TEXT), or (:failure MESSAGE).  The
+command asking waits for it, `drover-remote--file-timeout' seconds at
+most; a peer of an older drover is told to update."
+  (let* ((peer (drover-remote--peer name))
+         (label (if peer (drover-remote--label peer) name)))
+    (cond
+     ((not peer) (list :failure (format "%s is not a peer" name)))
+     ((not (eq (drover-remote--peer-state peer) 'open)) (list :failure (format "%s is not connected" label)))
+     ((not (drover-remote--capable-p peer "file"))
+      (list :failure (format "%s runs an older drover, which sends no file: update it there" label)))
+     (t
+      (pcase-let ((`(,reply ,error)
+                   (drover-remote--wait peer (list :op "file" :key (drover-remote--wire-key session)
+                                                   :scope (symbol-name scope) :path file)
+                                        drover-remote--file-timeout)))
+        (let ((text (plist-get reply :text)))
+          (cond (error (list :failure error))
+                ((and (stringp text) (<= (string-bytes text) (* 2 drover-remote-file-limit)))
+                 (list :text (substring-no-properties text)))
+                (t (list :failure (format "%s sent no text" label))))))))))
+
+(defun drover-remote--file-name (name file)
+  "Return FILE, a file name of the peer NAME, as this host reaches it, or nil.
+Through TRAMP, the peer's :tramp in `drover-remote-peers', such as
+\"/ssh:core:\", put before FILE; nil without it."
+  (when-let* ((peer (drover-remote--peer name))
+              (tramp (plist-get (drover-remote--peer-properties peer) :tramp))
+              ((stringp tramp))
+              ((stringp file))
+              ((file-name-absolute-p file)))
+    (concat tramp file)))
 
 (defun drover-remote--preview (peer session callback)
   "Fetch where SESSION stands through PEER, and call CALLBACK with it or nil."
@@ -2677,11 +2809,13 @@ It takes a session, THEN and ELSE, as the operations that confirm do."
                       (lambda (message)
                         (drover-warn "Could not rename %s: %s" (drover-session-display-title session) message))))
 
-(defun drover-remote--send-prompt (name session text token &optional _attachments)
+(defun drover-remote--send-prompt (name session text token &optional attachments)
   "Have the peer NAME submit TEXT as a prompt of SESSION, for the proxy's :send.
 The owner submits it through its backend, as it delivers a scheduled
-prompt, or queues it while the session cannot take it, which is told;
-attachments, files of this host, do not travel.  TOKEN, of
+prompt, or queues it while the session cannot take it, which is told.
+ATTACHMENTS, the prompt's, each (BACKEND . DATA), carry their files
+there, which its backend takes as its own attachments or names in the
+text (see `drover-remote--attachment-args').  TOKEN, of
 `drover-pending-check', tells the owner what to do with the requests
 SESSION waits on: dismiss them first, or queue the prompt behind them.
 SESSION has its turn only once the owner took the prompt, unless the
@@ -2699,7 +2833,8 @@ which the prompt waits behind (see `drover-hold-handed-off')."
       (let ((waited nil))
         (drover-remote--act name "send" session
                             (append (list :text (substring-no-properties text))
-                                    (and pending (list :pending (symbol-name pending))))
+                                    (and pending (list :pending (symbol-name pending)))
+                                    (drover-remote--attachment-args name attachments title))
                             (lambda (&optional queued)
                               (funcall release (not waited))
                               (cond
@@ -2714,6 +2849,176 @@ which the prompt waits behind (see `drover-hold-handed-off')."
                               (drover-warn "%s did not take the prompt: %s; it is in the kill ring"
                                            title message))
                             (lambda () (setq waited t)))))))
+
+;;;;; Files a prompt carries
+
+(defun drover-remote--attachment-name (name taken)
+  "Return NAME, of a file attached, as the name it goes by, none of TAKEN.
+One component, of no character a file name cannot hold on some host,
+200 characters at most; one already taken gets a number first."
+  (let* ((base (replace-regexp-in-string "[][\\/:*?\"<>|[:cntrl:]]" "_"
+                                         (file-name-nondirectory (or name ""))))
+         (base (if (member (string-trim base) '("" "." "..")) "attachment"
+                 (drover-bound-line (string-trim base) 200)))
+         (candidate base)
+         (count 1))
+    (while (member candidate taken)
+      (setq candidate (format "%d-%s" (cl-incf count) base)))
+    candidate))
+
+(defun drover-remote--encode-attachments (attachments)
+  "Return the files ATTACHMENTS attach, as a prompt carries them to a peer.
+ATTACHMENTS, each (BACKEND . DATA), as the prompt's labels carry them.
+A cons (FILES . LEFT): FILES, a vector of [NAME BASE64], the files of
+this host their backends' :attachment-file tell, or their contents,
+`drover-remote-attachment-count' of them at most, of
+`drover-remote-attachment-limit' bytes in all; LEFT, how many of
+ATTACHMENTS could not go so, attaching no such file or past the limits."
+  (let ((room drover-remote-attachment-limit)
+        (files nil)
+        (names nil)
+        (left 0))
+    (dolist (attachment attachments)
+      (let* ((function (drover-backend-property (car attachment) :attachment-file))
+             (file (and (functionp function)
+                        (drover-with-reporting "remote attachments"
+                          (funcall function (cdr attachment)))))
+             (data (let ((data (plist-get file :data)))
+                     (and (stringp data)
+                          (if (multibyte-string-p data) (encode-coding-string data 'utf-8) data))))
+             (path (and (stringp (plist-get file :file)) (plist-get file :file)))
+             (size (cond (data (length data))
+                         ((and path (file-regular-p path)) (file-attribute-size (file-attributes path))))))
+        (if (not (and size (<= size room) (length< files drover-remote-attachment-count)))
+            (cl-incf left)
+          (let ((bytes (or data (with-temp-buffer
+                                  (set-buffer-multibyte nil)
+                                  (insert-file-contents-literally path)
+                                  (buffer-string))))
+                (name (drover-remote--attachment-name (or (plist-get file :name) path) names)))
+            (setq room (- room (length bytes)))
+            (push name names)
+            (push (vector name (base64-encode-string bytes t)) files)))))
+    (cons (vconcat (nreverse files)) left)))
+
+(defun drover-remote--attachment-args (name attachments title)
+  "Return the arguments carrying the files of ATTACHMENTS to the peer NAME.
+\(:files FILES), as `drover-remote--encode-attachments' makes FILES, or
+nil.  Those that cannot go are told, as going to TITLE, a session's
+title or what starts, as their labels in the text alone: all of them,
+to a peer whose drover takes no file (capability \"attach\")."
+  (when attachments
+    (let* ((peer (drover-remote--peer name))
+           (label (if peer (drover-remote--label peer) name))
+           (capable (and peer (drover-remote--capable-p peer "attach")))
+           (encoded (and capable (drover-remote--encode-attachments attachments)))
+           (left (if capable (cdr encoded) (length attachments))))
+      (when (> left 0)
+        (drover-warn "%d attachment%s went to %s as text only: %s"
+                     left (if (= left 1) "" "s") title
+                     (if capable
+                         (format "no file of this host, or past %d files or %d MB"
+                                 drover-remote-attachment-count (/ drover-remote-attachment-limit 1024 1024))
+                       (format "%s runs an older drover, which takes no file" label))))
+      (and encoded (length> (car encoded) 0)
+           (list :files (car encoded))))))
+
+(defun drover-remote--check-files (value)
+  "Return VALUE, the files of a prompt a peer sent, checked, or a line why not.
+A list of (NAME . BYTES), NAME a file name of one component, all
+distinct, `drover-remote-attachment-count' of them at most, of
+`drover-remote-attachment-limit' bytes in all."
+  (if (not (and (vectorp value) (<= 1 (length value) drover-remote-attachment-count)))
+      (format "no files, or more than %d" drover-remote-attachment-count)
+    (let ((room drover-remote-attachment-limit)
+          (files nil))
+      (catch 'refused
+        (seq-doseq (file value)
+          (let* ((pair (and (vectorp file) (length= file 2)))
+                 (name (and pair (aref file 0)))
+                 (bytes (and pair (stringp (aref file 1))
+                             (<= (length (aref file 1)) (* 2 drover-remote-attachment-limit))
+                             (ignore-errors (base64-decode-string (aref file 1))))))
+            (cond
+             ((not (and (drover-remote--relative-name-p name 201) (not (string-search "/" name))
+                        (not (assoc name files))))
+              (throw 'refused "a file of no name, or of a name taken"))
+             ((not bytes) (throw 'refused "a file not in base64"))
+             ((length> bytes room)
+              (throw 'refused (format "files of more than %d MB" (/ drover-remote-attachment-limit 1024 1024)))))
+            (setq room (- room (length bytes)))
+            (push (cons name bytes) files)))
+        (nreverse files)))))
+
+(defun drover-remote--attachments-directory ()
+  "Return the directory where the files the prompts of peers carried are kept."
+  (expand-file-name "remote-attachments/" drover-state-directory))
+
+(defun drover-remote--keep-files (peer id files)
+  "Write FILES, of a prompt PEER sent in request ID, and return where they went.
+FILES as `drover-remote--check-files' returns them, in a directory of
+their own under `drover-remote--attachments-directory', by peer and
+request.  Return their absolute names, in order, or a line telling why
+they could not be written.  Those older than
+`drover-remote-attachment-days' go meanwhile."
+  (drover-remote--sweep-attachments)
+  (let ((directory (file-name-as-directory
+                    (expand-file-name
+                     (if (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9._-]*\\'" id) id (md5 id))
+                     (expand-file-name (drover-remote--peer-name peer) (drover-remote--attachments-directory))))))
+    (condition-case err
+        (progn
+          (make-directory directory t)
+          (mapcar (lambda (file)
+                    (let ((path (expand-file-name (car file) directory))
+                          (coding-system-for-write 'no-conversion))
+                      (write-region (cdr file) nil path nil 'silent)
+                      path))
+                  files))
+      (error (format "the files were not written: %s" (drover-error-message err))))))
+
+(defun drover-remote--sweep-attachments ()
+  "Delete the files of peers' prompts older than `drover-remote-attachment-days'.
+Each request's directory goes whole once older than that."
+  (let ((root (drover-remote--attachments-directory))
+        (before (- (float-time) (* 86400 drover-remote-attachment-days))))
+    (when (file-directory-p root)
+      (dolist (peer (directory-files root t "\\`[^.]"))
+        (when (file-directory-p peer)
+          (dolist (request (directory-files peer t "\\`[^.]"))
+            (when (and (file-directory-p request)
+                       (< (float-time (file-attribute-modification-time (file-attributes request))) before))
+              (drover-with-reporting "remote attachments"
+                (delete-directory request t)))))))))
+
+(defun drover-remote--args-keeping-files (peer id args)
+  "Return ARGS, a prompt's arguments PEER sent in request ID, its files written.
+Their :files, checked, give way to :paths, where they went (see
+`drover-remote--keep-files'); a line tells why they could not be."
+  (let ((paths (drover-remote--keep-files peer id (plist-get args :files))))
+    (if (stringp paths)
+        paths
+      (append (list :paths paths)
+              (cl-loop for (key value) on args by #'cddr unless (eq key :files) nconc (list key value))))))
+
+(defun drover-remote--prompt-of (record text paths &optional queued)
+  "Return TEXT and the files of PATHS as the backend of RECORD takes them.
+A cons (TEXT . ATTACHMENTS): the files go as its attachments, made by
+its :attach-file, unless QUEUED, a prompt kept as text; those that do
+not are named at the end of TEXT, for its agent to read."
+  (let ((attach (and (not queued) (drover-backend-property record :attach-file)))
+        (attachments nil)
+        (named nil))
+    (dolist (path paths)
+      (let ((data (and (functionp attach)
+                       (drover-with-reporting "remote attachments"
+                         (funcall attach record path (file-name-nondirectory path))))))
+        (if data (push data attachments) (push path named))))
+    (cons (if named
+              (concat text "\n\nFiles attached to this prompt:\n"
+                      (mapconcat (lambda (path) (format "- `%s`\n" path)) (nreverse named) ""))
+            text)
+          (nreverse attachments))))
 
 (defun drover-remote--submit (name session text then else)
   "Have the peer NAME submit TEXT as a prompt of SESSION, then call THEN, or ELSE.
@@ -3119,7 +3424,9 @@ A string tells why they do not fit."
          "neither on nor off"))
       ("send" (let ((text (plist-get args :text))
                     (options (drover-remote--check-options args nil))
-                    (pending (plist-get args :pending)))
+                    (pending (plist-get args :pending))
+                    (files (and (not (memq (plist-get args :files) '(nil :false)))
+                                (drover-remote--check-files (plist-get args :files)))))
                 (cond
                  ((not (and (stringp text) (not (string-blank-p text))
                             (<= (length text) drover-remote-prompt-limit)))
@@ -3127,12 +3434,14 @@ A string tells why they do not fit."
                  ((stringp options) options)
                  ((not (member pending '(nil :false "dismiss" "queue")))
                   "no known way past the requests the session waits on")
+                 ((stringp files) files)
                  ;; A peer holding no instruction, as a phone, has its lines /handoff replaced here.
                  (t (append (list :text (if (eq (plist-get args :handoff) t)
                                             (progn (require 'drover-remote-handoff)
                                                    (drover-remote-handoff-expand text))
                                           text))
                             (and (stringp pending) (list :pending (intern pending)))
+                            (and files (list :files files))
                             options)))))
       ("options" (drover-remote--check-options args t))
       ("fork" (let ((title (plist-get args :title)))
@@ -3196,6 +3505,10 @@ than performed twice."
       ;; An outcome kept by an older drover is its vector alone.
       (funcall reply (if (vectorp (cdr known)) (list :out (cdr known)) (cdr known))))
      (known (setcdr known (cons reply (cdr known))))
+     ;; The files a prompt carries are written once, for all its sessions.
+     ((and (plist-get args :files)
+           (stringp (setq args (drover-remote--args-keeping-files peer id args))))
+      (funcall reply nil (drover-remote--refuse-action peer action args)))
      (t
       (drover-remote--begin-outcome state id reply)
       (drover-remote--stat peer :actions-done (length keys))
@@ -3286,8 +3599,9 @@ when the session takes it now, or drover-schedule is not there."
 A session listed, else one of the older or archived sessions fetched,
 else drover's own archive; for restoring or deleting, a record of the
 backend's own archive is made from KEY, the backends acting by
-identifier; for sending a prompt, or the options before it, an archived
-session this host sent its peers (see `drover-remote--served-archived')."
+identifier; for sending a prompt, or the options before it, or reading
+its conversation (\"cv\"), an archived session this host sent its peers
+\(see `drover-remote--served-archived')."
   (when-let* ((key)
               (backend (car key))
               ((memq backend (drover-backends)))
@@ -3295,7 +3609,7 @@ session this host sent its peers (see `drover-remote--served-archived')."
     (or (drover-index-session key)
         (seq-find (lambda (record) (equal (drover-session-key record) key))
                   (append (drover--fetched-sessions 'history) (drover--fetched-sessions 'archived)))
-        (and (member action '("send" "options"))
+        (and (member action '("send" "options" "cv"))
              (drover-remote--served-archived key))
         (and (member action '("unarchive" "delete"))
              (or (seq-find (lambda (record) (equal (drover-session-key record) key))
@@ -3413,14 +3727,22 @@ it now has it queued (see `drover-remote--queue-prompt')."
            (sent (lambda (&rest _) (funcall settle t nil waits)))
            (closed (and (drover-session-archived-p record)
                         (not (drover-archived-takes-prompt-p record :submit))))
+           ;; Its files go as its backend's attachments, or named in the text.
+           (prompt (drover-remote--prompt-of record (plist-get args :text) (plist-get args :paths)))
            ;; Its turn running, the prompt waits for it to end, in this
            ;; host's queue of prompts, saved: never typed over a turn nor lost.
            (queued (and (drover-supports-p record :submit) (not closed)
-                        (drover-remote--queue-prompt record args drover-remote--acting-peer)))
+                        (drover-remote--queue-prompt
+                         record
+                         (append (list :text (car (drover-remote--prompt-of record (plist-get args :text)
+                                                                            (plist-get args :paths) t)))
+                                 args)
+                         drover-remote--acting-peer)))
            (submit (lambda ()
                      (drover-unarchive-to-send record)
-                     (drover-backend-call record :submit (plist-get args :text) sent
-                                          (lambda (message &rest _) (else message))))))
+                     (apply #'drover-backend-call record :submit (car prompt) sent
+                            (lambda (message &rest _) (else message))
+                            (and (cdr prompt) (list (cdr prompt)))))))
       (cond
        ((not (drover-supports-p record :submit))
         (else "it takes no prompt from another host"))
@@ -4905,11 +5227,13 @@ layer relays (see `drover-remote--oc-export')."
         ((fboundp 'drover-engine-label) (drover-engine-label engine))
         (t (symbol-name engine))))
 
-(defun drover-remote--clone-part-name-p (name)
-  "Return non-nil when NAME may be the name of a part of a clone.
-A relative file name of slashes, none of its components empty, \".\"
-or \"..\"."
-  (and (stringp name) (< 0 (length name) 512)
+(defun drover-remote--relative-name-p (name &optional limit)
+  "Return non-nil when NAME, from a peer, is a relative file name, and only that.
+Of slashes, shorter than LIMIT characters, 512 by default, none of its
+components empty, \".\" or \"..\", without backslash, colon, or slash
+or tilde first: a name that cannot leave the directory it is taken in,
+a part of a clone, a file a review names or a file attached."
+  (and (stringp name) (< 0 (length name) (or limit 512))
        (not (string-match-p "[\\\\:\0]\\|\\`[/~]" name))
        (not (seq-some (lambda (part) (member part '("" "." "..")))
                       (split-string name "/")))))
@@ -4948,11 +5272,11 @@ they stay where they are, read as the peer asks for them."
         (why nil))
     (dolist (part (plist-get result :parts))
       (pcase part
-        ((and `(,name :bytes ,bytes) (guard (and (drover-remote--clone-part-name-p name) (stringp bytes))))
+        ((and `(,name :bytes ,bytes) (guard (and (drover-remote--relative-name-p name) (stringp bytes))))
          (let ((bytes (if (multibyte-string-p bytes) (encode-coding-string bytes 'utf-8) bytes)))
            (push (list name 'bytes bytes (length bytes)) parts)))
         ((and `(,name ,file ,size)
-              (guard (and (drover-remote--clone-part-name-p name) (stringp file) (natnump size))))
+              (guard (and (drover-remote--relative-name-p name) (stringp file) (natnump size))))
          (if (file-readable-p file)
              (push (list name 'file file size) parts)
            (setq why (format "a file it cannot read: %s" (drover-bound-line name 80)))))
@@ -5099,7 +5423,7 @@ the host it comes from, :cwd, :origin, :size and :parts, a list of
          (checked (and (vectorp parts) (<= (length parts) drover-remote-clone-parts)
                        (mapcar (lambda (part)
                                  (and (vectorp part) (= (length part) 2)
-                                      (drover-remote--clone-part-name-p (aref part 0))
+                                      (drover-remote--relative-name-p (aref part 0))
                                       (natnump (aref part 1))
                                       (list (aref part 0) (aref part 1))))
                                parts)))
@@ -5922,7 +6246,9 @@ A line tells why it cannot be started here."
                          (file-name-as-directory (expand-file-name asked))))
          (text (plist-get message :text))
          (model (plist-get message :model))
-         (agent (drover-remote--line (plist-get message :agent) 200)))
+         (agent (drover-remote--line (plist-get message :agent) 200))
+         (files (and (not (memq (plist-get message :files) '(nil :false)))
+                     (drover-remote--check-files (plist-get message :files)))))
     (cond
      ((not target)
       (format "this host starts no %s session" (drover-bound-line (format "%s/%s" (plist-get message :b)
@@ -5938,8 +6264,10 @@ A line tells why it cannot be started here."
                     (or (eq (aref model 0) :false) (drover-remote--line (aref model 0) 200))
                     (drover-remote--line (aref model 1) 200))))
       "a model of no known shape")
+     ((stringp files) files)
+     ((and files (not (stringp text))) "files without a prompt")
      (t
-      (list :target target :directory directory
+      (list :target target :directory directory :files files
             :text (and (stringp text) (not (string-blank-p text)) text)
             :agent (and agent (not (string-empty-p agent)) agent)
             :model (and (vectorp model)
@@ -5973,15 +6301,18 @@ once, asked again after its stream ended."
      (known (setcdr known (cons reply (cdr known))))
      (t
       (let ((args (drover-remote--new-args message)))
+        (when (and (consp args) (plist-get args :files))
+          (setq args (drover-remote--args-keeping-files peer id args)))
         (if (stringp args)
             (funcall reply nil (drover-remote--refuse-action peer "start a session" args))
           (drover-remote--begin-outcome state id reply)
           (drover-remote--start-new state peer id args)))))))
 
-(defun drover-remote--new-send (session text)
+(defun drover-remote--new-send (session text paths)
   "Hand TEXT to the backend of SESSION, just started, as the prompt does.
-Its :send waits for SESSION to be ready.  Return why it did not take
-it, a line, or nil."
+With the files of PATHS, kept here, as its attachments or named in the
+text (see `drover-remote--prompt-of').  Its :send waits for SESSION to
+be ready.  Return why it did not take it, a line, or nil."
   (let ((send (drover-backend-property session :send)))
     (if (not (functionp send))
         "its backend takes no prompt"
@@ -5989,7 +6320,10 @@ it, a line, or nil."
           (save-window-excursion
             (save-current-buffer
               (drover-quietly
-                (funcall send session text nil)
+                (pcase-let ((`(,text . ,attachments) (drover-remote--prompt-of session text paths)))
+                  (if attachments
+                      (funcall send session text nil attachments)
+                    (funcall send session text nil)))
                 nil)))
         (error (drover-error-message err))))))
 
@@ -6035,7 +6369,8 @@ engine's identifier, or why it did not start, within
                         (fail "its backend told no session")
                       (let* ((key (drover-session-key session))
                              (unsent (and (plist-get args :text)
-                                          (drover-remote--new-send session (plist-get args :text)))))
+                                          (drover-remote--new-send session (plist-get args :text)
+                                                                   (plist-get args :paths)))))
                         (finish (list :key (vector (symbol-name (car key)) (drover-remote--wire-id (cdr key)))
                                       :title (or (drover-remote--plain (drover-session-display-title session)) "")
                                       :engine (symbol-name engine)
@@ -6366,16 +6701,21 @@ plist (:key KEY :title TITLE :engine ENGINE :eid ID :unsent WHY), or
          (model (plist-get options :model))
          (variant (plist-get options :variant)))
     (drover-remote--request
-     peer (list :op "new" :id (drover-remote--action-id peer)
-                :b (symbol-name (plist-get target :backend)) :e (symbol-name (plist-get target :engine))
-                :directory directory
-                :text (if (stringp text) (substring-no-properties text) :false)
-                :agent (or (drover-remote--plain (plist-get options :agent)) :false)
-                :model (if (drover-model-p model)
-                           (vector (or (drover-model-provider-id model) :false) (drover-model-id model))
-                         :false)
-                :variant (if (and variant (symbolp variant)) (symbol-name variant) :false)
-                :title (or (drover-remote--plain (plist-get options :title)) :false))
+     peer (append
+           (list :op "new" :id (drover-remote--action-id peer)
+                 :b (symbol-name (plist-get target :backend)) :e (symbol-name (plist-get target :engine))
+                 :directory directory
+                 :text (if (stringp text) (substring-no-properties text) :false)
+                 :agent (or (drover-remote--plain (plist-get options :agent)) :false)
+                 :model (if (drover-model-p model)
+                            (vector (or (drover-model-provider-id model) :false) (drover-model-id model))
+                          :false)
+                 :variant (if (and variant (symbolp variant)) (symbol-name variant) :false)
+                 :title (or (drover-remote--plain (plist-get options :title)) :false))
+           (and (stringp text)
+                (drover-remote--attachment-args (drover-remote--peer-name peer) (plist-get options :attachments)
+                                                (format "a new %s on %s" (or (plist-get target :label) "session")
+                                                        label))))
      (lambda (reply error)
        (funcall callback
                 (let ((key (and (null error) (drover-remote--key (plist-get reply :key)))))
@@ -6392,13 +6732,14 @@ plist (:key KEY :title TITLE :engine ENGINE :eid ID :unsent WHY), or
 (defun drover-remote-start (name target directory text options later)
   "Start on the peer NAME the session TARGET describes, in DIRECTORY, with TEXT.
 TARGET is a plist (:backend :engine :label), as the peer tells it;
-OPTIONS the start options (:agent :model :variant :title); TEXT a
-prompt, or nil.  Waited for in the command, `drover-remote-new-timeout'
-seconds at most: return what NAME answered, (:key KEY :title TITLE
-:engine ENGINE :eid ID :unsent WHY), or signal a `user-error' telling
-why it did not start.  \\[keyboard-quit] stops waiting: return nil,
-LATER being called, from a timer, with the answer once it comes, or
-\(:failure WHY)."
+OPTIONS the start options (:agent :model :variant :title), and the
+prompt's :attachments, whose files go with it (see
+`drover-remote--attachment-args'); TEXT a prompt, or nil.  Waited for
+in the command, `drover-remote-new-timeout' seconds at most: return
+what NAME answered, (:key KEY :title TITLE :engine ENGINE :eid ID
+:unsent WHY), or signal a `user-error' telling why it did not start.
+\\[keyboard-quit] stops waiting: return nil, LATER being called, from
+a timer, with the answer once it comes, or (:failure WHY)."
   (let* ((peer (or (drover-remote--peer name) (user-error "%s is not a peer" name)))
          (label (drover-remote--label peer))
          (what (format "%s on %s" (or (plist-get target :label) "session") label))
@@ -6754,6 +7095,10 @@ here once listed, or told once started when the wait was stopped."
    ((equal type "cvc") (drover-remote--cv-stop connection (plist-get message :id) nil))
    ((member type '("cvd" "cve"))
     (drover-run-hook-reporting 'drover-remote-conversation-functions peer message))
+   ;; A host fanning out a task of this one tells where its attempts work.
+   ((and (equal type "task-write") peer (locate-library "drover-task"))
+    (require 'drover-task)
+    (drover-task-remote-write (drover-remote--peer-name peer) message))
    ((equal type "jobs")
     (when (featurep 'drover-remote-schedule)
       (drover-remote-schedule-on-message peer message))
@@ -6884,6 +7229,7 @@ message `chg'."
              (funcall reply (list :ok t))
              (drover-remote--serve-fetch connection kind (plist-get message :gen)))))
         ("review" (drover-remote--on-review served message reply))
+        ("file" (drover-remote--on-file key message reply))
         ("preview"
          (if (not served)
              (funcall reply nil "no such session here")
@@ -6897,6 +7243,7 @@ message `chg'."
 ;;;; Tasks
 
 (declare-function drover-task-remote-answer "drover-task" (peer access message reply))
+(declare-function drover-task-remote-write "drover-task" (peer message))
 
 (defun drover-remote--on-task (peer message reply)
   "Answer PEER's MESSAGE about a task of this host, through REPLY.
@@ -6931,6 +7278,9 @@ access."
       (funcall callback nil (format "%s is not connected" (drover-remote--label peer))))
      ((not (drover-remote--capable-p peer "task"))
       (funcall callback nil (format "%s runs an older drover, which has no tasks: update it there"
+                                    (drover-remote--label peer))))
+     ((and (equal (plist-get request :kind) "fanout") (not (drover-remote--capable-p peer "fanout")))
+      (funcall callback nil (format "%s runs an older drover, which fans out no task: update it there"
                                     (drover-remote--label peer))))
      ;; An older drover would start it with its own agent, saying nothing.
      ((and (stringp (plist-get request :agent)) (not (drover-remote--capable-p peer "task-agent")))
@@ -7105,6 +7455,9 @@ See `drover-remote-ask'."
                (if-let* ((peer (drover-remote--peer name)))
                    (drover-remote--review peer session scope callback)
                  (funcall callback (list :failure (format "%s is not a peer" name)))))
+     ;; A file a review names, read there; its tree reached through TRAMP, when told how.
+     :read-file (lambda (session scope file) (drover-remote--read-file name session scope file))
+     :file-name (lambda (_session file) (drover-remote--file-name name file))
      :history (lambda (callback)
                 (when-let* ((peer (drover-remote--peer name)))
                   (drover-remote--fetch peer "history" callback)))
@@ -7160,6 +7513,8 @@ See `drover-remote-ask'."
      :summarize (drover-remote--confirming name "summarize")
      :send (lambda (session text token &optional attachments)
              (drover-remote--send-prompt name session text token attachments))
+     ;; The files of the prompt's attachments, whatever their backend, go there.
+     :any-attachments t
      ;; Options the owner applies, before a prompt.
      :apply-options (lambda (session options then &optional else)
                       (drover-remote--apply-options-there name session options then else))
@@ -7671,30 +8026,41 @@ in no window: see `drover-remote-show' for AGAIN and NOTE."
       (setq drover-remote--shown (cons (drover-remote--peer-name peer) (drover-session-id session)))
       (unless again
         (setq drover-remote--note note))
+      ;; A conversation shown before is followed no more.
+      (when (featurep 'drover-remote-conversation)
+        (drover-remote-conversation-stop))
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert (drover-remote--details peer session))
         (when drover-remote--note
           (insert (drover-remote--field "Terminal" (drover-face drover-remote--note 'drover-dim))))
-        (let ((preview-at (point-marker))
-              (recap-at (point-marker)))
-          (set-marker-insertion-type recap-at t)
-          (cl-flet ((put (marker text)
-                      (when (and (buffer-live-p buffer) text)
-                        (with-current-buffer buffer
-                          (let ((inhibit-read-only t))
-                            (save-excursion (goto-char marker) (insert text))
-                            (set-buffer-modified-p nil))))))
-            (unless (drover-session-stale session)
-              (drover-remote--preview peer session
-                                      (lambda (text)
-                                        (put preview-at
-                                             (concat (drover-remote--section "Last reply")
-                                                     (if text (drover-remote--markdown text)
-                                                       (drover-face "Nothing to show." 'drover-dim))
-                                                     "\n"))))
-              (drover-remote--recap peer session
-                                    (lambda (recap) (put recap-at (drover-remote--recap-text recap)))))))
+        (cl-flet ((last-turn ()
+                    (let ((preview-at (point-marker))
+                          (recap-at (point-marker)))
+                      (set-marker-insertion-type recap-at t)
+                      (cl-flet ((put (marker text)
+                                  (when (and (buffer-live-p buffer) text)
+                                    (with-current-buffer buffer
+                                      (let ((inhibit-read-only t))
+                                        (save-excursion (goto-char marker) (insert text))
+                                        (set-buffer-modified-p nil))))))
+                        (drover-remote--preview peer session
+                                                (lambda (text)
+                                                  (put preview-at
+                                                       (concat (drover-remote--section "Last reply")
+                                                               (if text (drover-remote--markdown text)
+                                                                 (drover-face "Nothing to show." 'drover-dim))
+                                                               "\n"))))
+                        (drover-remote--recap peer session
+                                              (lambda (recap) (put recap-at (drover-remote--recap-text recap))))))))
+          (cond
+           ((drover-session-stale session))
+           ;; Archived, it runs no terminal: what was said shows whole.
+           ((and (drover-session-archived-p session) (drover-remote--capable-p peer "conv"))
+            (require 'drover-remote-conversation)
+            (insert (drover-remote--section "Conversation"))
+            (drover-remote-conversation-insert peer session #'last-turn))
+           (t (last-turn))))
         (set-buffer-modified-p nil)
         (goto-char (point-min))))
     (drover-remote--seen-here peer session)
@@ -8939,6 +9305,10 @@ are then told what changed while it was stopped (see
     ;; One, whatever remote layer made it before.
     (cancel-function-timers #'drover-remote--look-out)
     (run-at-time drover-remote-lookout-interval drover-remote-lookout-interval #'drover-remote--look-out)
+    ;; Files peers' prompts carried, past their days, even when none comes anymore.
+    (run-with-idle-timer 60 nil (lambda ()
+                                  (drover-with-reporting "remote attachments"
+                                    (drover-remote--sweep-attachments))))
     (add-hook 'kill-emacs-hook #'drover-remote--kill-emacs)
     (setq drover-hosts-function #'drover-remote--host-names
           drover-host-label-function #'drover-remote--host-label

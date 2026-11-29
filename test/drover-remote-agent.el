@@ -160,6 +160,17 @@
 (defvar drover-remote-agent--pending (make-hash-table :test #'equal)
   "The prompts a session holds unsent, oldest first, by identifier: \"pending\" sets them.")
 
+(defvar drover-remote-agent--attaching nil
+  "Non-nil while the fake backend takes files as attachments: \"attaching\" sets it.")
+
+(defun drover-remote-agent--call (action session text attachments)
+  "Return the call of ACTION, a prompt TEXT to SESSION, noted with its ATTACHMENTS.
+Each attachment is noted as the file it names; none, nothing more."
+  (if attachments
+      (vector action (drover-session-id session) text
+              (vconcat (mapcar (lambda (attachment) (plist-get attachment :file)) attachments)))
+    (vector action (drover-session-id session) text)))
+
 (defvar drover-remote-agent--hold nil
   "Non-nil while confirmations are held; then the functions confirming, newest first.")
 
@@ -408,8 +419,8 @@ directory named \"fail\"; in one named \"slow\", a second later."
              (drover-remote-agent--set (drover-session-id session)
                                        (drover-remote-agent--with session :title title))
              (drover-changed-now))
-   :submit (lambda (session text then _else)
-             (push (vector "send" (drover-session-id session) text) drover-remote-agent--calls)
+   :submit (lambda (session text then _else &optional attachments)
+             (push (drover-remote-agent--call "send" session text attachments) drover-remote-agent--calls)
              (drover-remote-agent--confirm then))
    ;; A fork is a session of its own, given once it exists, a moment later.
    :fork-hidden (lambda (session then _else)
@@ -434,6 +445,9 @@ directory named \"fail\"; in one named \"slow\", a second later."
                          (drover-views-changed (list (cons 'fake id)))
                          (drover-changed-now)
                          (funcall then texts)))
+   ;; Files of a peer's prompt as its own attachments, once told to.
+   :attach-file (lambda (_session file name)
+                  (and drover-remote-agent--attaching (list :file file :name name)))
    ;; A draft in its input, as a front end tells one.
    :blocker (lambda (session) (gethash (drover-session-id session) drover-remote-agent--blockers))
    ;; Its commands run through a request of their own, as a service's:
@@ -464,8 +478,8 @@ directory named \"fail\"; in one named \"slow\", a second later."
    :settable (lambda (_session) '(:agent :variant))
    :engines '(fake)
    :create #'drover-remote-agent--create
-   :send (lambda (session text _token &optional _attachments)
-           (push (vector "prompt" (drover-session-id session) text) drover-remote-agent--calls))
+   :send (lambda (session text _token &optional attachments)
+           (push (drover-remote-agent--call "prompt" session text attachments) drover-remote-agent--calls))
    :requests (lambda (session callback)
                (funcall callback
                         (and (drover-session-requests session)
@@ -744,6 +758,9 @@ noted, and their cancellations."
                                        :read (and (plist-get args :read) #'ignore)
                                        :repeat (plist-get args :repeat)
                                        :shared (plist-get args :shared))
+       (funcall reply (list :ok t)))
+      ("attaching"
+       (setq drover-remote-agent--attaching (plist-get args :on))
        (funcall reply (list :ok t)))
       ("goals"
        ;; Its goals as it keeps them: identifier, state, who set them, the peer's task, its own.

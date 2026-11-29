@@ -2584,6 +2584,42 @@ go as text, which is told."
           (when-let* ((prompt (get-buffer drover-prompt-buffer-name)))
             (kill-buffer prompt)))))))
 
+(ert-deftest drover-opencode-test-attachment-files ()
+  "The files OpenCode's attachments attach, for other hosts, and files of theirs attached here.
+A file of this host is its file, a data URI its contents, a subagent
+none; a file kept here goes to the service by its URI, with a prompt
+submitted too."
+  (let ((file (make-temp-file "drover-oc-attach" nil ".txt" "hi")))
+    (unwind-protect
+        (progn
+          (pcase-let ((`(:name ,name :file ,found)
+                       (drover-opencode--attachment-file
+                        (list :file `((uri . ,(opencode--file-uri file)) (name . "x.txt"))))))
+            (should (equal name "x.txt"))
+            (should (file-equal-p found file)))
+          (should (equal (drover-opencode--attachment-file
+                          (list :file '((uri . "data:text/plain;base64,aGk=") (name . "y.txt"))))
+                         (list :name "y.txt" :data "hi")))
+          (should-not (drover-opencode--attachment-file (list :agent "explore")))
+          (should-not (drover-opencode--attachment-file (list :file '((uri . "file:///nonexistent/z.txt")))))
+          (should (equal (drover-opencode--attach-file nil file "x.txt")
+                         (list :file `((uri . ,(opencode--file-uri file)) (name . "x.txt")))))
+          (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+            (drover-opencode-test-with-buffers '("")
+              (let ((sent nil)
+                    (outcome nil))
+                (cl-letf (((symbol-function 'opencode-session-send)
+                           (lambda (text &rest keys)
+                             (push (list text (plist-get keys :attachments)) sent)
+                             (funcall (plist-get keys :then) nil))))
+                  (drover-opencode--submit (drover-opencode-test-session "ses_1") "read it"
+                                           (lambda () (setq outcome 'sent)) #'ignore
+                                           (list (drover-opencode--attach-file nil file "x.txt"))))
+                (should (eq outcome 'sent))
+                (should (equal sent `(("read it" ((:file ((uri . ,(opencode--file-uri file))
+                                                           (name . "x.txt"))))))))))))
+      (delete-file file))))
+
 (ert-deftest drover-opencode-test-ret-on-earlier-prompt ()
   "RET on an earlier prompt quotes in drover's prompt what the prompt key quotes there.
 That is the line at point, or the region, as `drover-prompt-dwim' quotes

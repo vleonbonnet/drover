@@ -162,6 +162,8 @@
 (declare-function drover-prompt-add-context "drover-prompt" (&optional text))
 (declare-function drover-prompt-attachment-label "drover-prompt" (label backend data))
 (defvar opencode--attachments)
+(declare-function opencode--file-uri "opencode-session" (file))
+(declare-function opencode--uri-file "opencode-session" (uri))
 ;; From opencode.el's versions that edit earlier prompts.
 (defvar opencode-old-input-function)
 (defvar opencode-withdrawn-prompt-function)
@@ -1977,11 +1979,12 @@ user typing in this session, which code deciding on the user's behalf,
 such as a plugin approving what the user's last prompt asked, can tell
 from the stored message: {\"drover\": {\"submitted\": true}}.")
 
-(defun drover-opencode--submit (session text then else)
+(defun drover-opencode--submit (session text then else &optional attachments)
   "Send TEXT as a prompt of SESSION now, then call THEN, or ELSE with a message.
 TEXT goes as text, past any draft, and shows once delivered, with
-`drover-opencode-submitted-metadata'; one that begins with a command of
-SESSION is run as the command before it comes here (see
+`drover-opencode-submitted-metadata', ATTACHMENTS with it, as
+`drover-opencode--attach-file' makes them; one that begins with a
+command of SESSION is run as the command before it comes here (see
 `drover-opencode--command').
 Stale-thinking consent follows `drover-opencode-accept-thinking-loss'.
 A session without a buffer, as one archiving closed, is opened first,
@@ -2000,13 +2003,39 @@ opened or not restored, ELSE gets a second argument, t.  The backend's
        (lambda ()
          (opencode-session-send
           text :show t :accept-thinking-loss drover-opencode-accept-thinking-loss
-          :metadata (copy-tree drover-opencode-submitted-metadata)
+          :metadata (copy-tree drover-opencode-submitted-metadata) :attachments attachments
           :then (lambda (_item) (settle then))
           :else (lambda (error)
                   (if (drover-opencode--restore-refused-p error)
                       (settle else (drover-opencode--restore-failure session error) t)
                     (settle else (opencode-error-describe error))))))
        (lambda (message) (settle else message t))))))
+
+;;;; Files attached
+
+(defun drover-opencode--attach-file (_session file name)
+  "Return FILE, of this host, attached as NAME, as opencode.el's labels carry it.
+The service this backend follows is this host's, which reads it.  The
+backend's :attach-file."
+  (list :file `((uri . ,(opencode--file-uri file)) (name . ,name))))
+
+(defun drover-opencode--attachment-file (data)
+  "Return the file of this host DATA, an attachment of opencode.el's, attaches.
+As (:name NAME :file FILE) for a file URI naming a regular file here,
+\(:name NAME :data BYTES) for a data URI, which holds its contents; nil
+for any other, a subagent, a skill or a file of another host's
+service.  The backend's :attachment-file."
+  (when-let* ((file (plist-get data :file))
+              ((listp file))
+              (uri (alist-get 'uri file))
+              ((stringp uri)))
+    (let ((name (and (stringp (alist-get 'name file)) (alist-get 'name file))))
+      (if (string-match "\\`data:[^,]*;base64,\\(.*\\)\\'" uri)
+          (when-let* ((bytes (ignore-errors (base64-decode-string (match-string 1 uri)))))
+            (list :name (or name "attachment") :data bytes))
+        (when-let* ((path (opencode--uri-file uri))
+                    ((file-regular-p path)))
+          (list :name (or name (file-name-nondirectory path)) :file path))))))
 
 (defvar drover-opencode--notices-posting (make-hash-table :test #'equal)
   "The identifiers of the notices being posted to the service.")
@@ -2397,6 +2426,9 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :options #'drover-opencode--options
      :blocker #'drover-opencode--blocker
      :submit #'drover-opencode--submit
+     ;; Files of a prompt of another host, saved here, and those of this host's prompts going there.
+     :attach-file #'drover-opencode--attach-file
+     :attachment-file #'drover-opencode--attachment-file
      :notice #'drover-opencode--notice
      :goal-command #'drover-opencode--goal-command
      :goal-state #'drover-opencode--goal-state

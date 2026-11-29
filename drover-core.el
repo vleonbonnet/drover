@@ -2039,7 +2039,18 @@ PROPERTIES is a plist of:
              run elsewhere, as another host's: drover finds those of
              the others itself, from their engines and Git.  See
              `drover-review-fetch' for SCOPE and the changes.
- :supports   Function of a session and an OPERATION, a keyword the
+ :read-file  Function of a session, a SCOPE and a FILE named as its
+             review in SCOPE names it, returning the text of FILE as
+             it is now where the session runs, (:text TEXT), or
+             (:failure MESSAGE), for a backend whose sessions run
+             elsewhere: `drover-review-visit' shows it, read only.  It
+             is called in a command, which waits for it, briefly.
+ :file-name  Function of a session and a FILE name where it runs,
+             returning the name of that file here, as TRAMP names a
+             remote file, or nil when nothing reaches it, for a
+             backend whose sessions run elsewhere: Magit opens its
+             working tree there (see `drover-review-magit').
+ :supports  Function of a session and an OPERATION, a keyword the
              backend implements, returning nil when OPERATION does not
              apply to that session, such as :fork for a session whose
              agent cannot fork.  Without it, every operation the
@@ -2250,12 +2261,31 @@ as `drover-model' describes them: explicit choices (:agent :model
              When the prompt carries attachments of this backend (see
              `drover-prompt-attachment-label'), it is given a fourth
              argument, the list of their data, in order; only then.
+             A backend of :any-attachments is given all of them, each
+             (BACKEND . DATA), as the labels carry them.
              A session drover archived is restored before (see
              `drover-unarchive-to-send'); one its backend archived, the
              backend restores as it sends, telling a refusal so, and
              opens it when archiving closed its buffer: the prompt's
              picker offers such a session without a buffer (see
              `drover-archived-takes-prompt-p').
+ :any-attachments
+             Non-nil when :send takes the attachments of every backend
+             and carries them where they can go, as a proxy of another
+             host's sessions sends their files there.
+ :attachment-file
+             Function of DATA, an attachment of this backend, returning
+             the file of this host it attaches, (:name NAME :file FILE),
+             or its contents, (:name NAME :data BYTES), a unibyte
+             string; nil for an attachment of no such file: it then
+             goes to another host as its label alone.
+ :attach-file
+             Function of a SESSION, a FILE of this host and its NAME,
+             returning the data of an attachment of FILE, as
+             `drover-prompt-attachment-label' carries it, for :send and
+             :submit: the files a prompt of another host carries go to
+             SESSION so; without it, they go as their names in the
+             text, which agents read.  Nil when FILE cannot go so.
  :commands   Function of a SESSION and a CALLBACK, calling CALLBACK
              once, now or later, with the names of the slash commands
              SESSION offers, strings without their slash; with nil when
@@ -2304,7 +2334,9 @@ no scheduled prompt.
              ELSE gets a second argument, non-nil, when nothing was sent
              for sure, as when the session could not be restored from
              its archive: the prompt then failed rather than was
-             interrupted.
+             interrupted.  With attachments, as :attach-file
+             makes them, it is given a fifth argument, the list of
+             their data; only then.
  :ready      Function of no argument returning non-nil once :sessions
              lists every session the backend runs, as a service's
              registry does once loaded: a session it then no longer
@@ -8332,22 +8364,24 @@ owner's."
           (setq properties (plist-put properties :send carrier))))
       (when (and (functionp submit) (not (gethash submit drover--notice-carriers)))
         (let ((carrier
-               (lambda (session text then else)
+               (lambda (session text then else &optional attachments)
                  (drover--command-or-text
                   session text
                   (lambda (name arguments)
                     (funcall (drover-backend-property session :command) session name arguments
-                             (list :then then :else else)))
+                             (append (list :then then :else else)
+                                     (and attachments (list :attachments attachments)))))
                   (lambda ()
                     (pcase-let ((`(,text . ,restore) (drover--notices-claim session text)))
                       (condition-case err
-                          (funcall submit session text then
-                                   (if (and restore else)
-                                       (lambda (&rest why)
-                                         (drover-with-reporting "notices"
-                                           (funcall restore))
-                                         (apply else why))
-                                     else))
+                          (apply submit session text then
+                                 (if (and restore else)
+                                     (lambda (&rest why)
+                                       (drover-with-reporting "notices"
+                                         (funcall restore))
+                                       (apply else why))
+                                   else)
+                                 (and attachments (list attachments)))
                         (error (when restore (funcall restore))
                                (signal (car err) (cdr err))))))
                   (lambda (err)

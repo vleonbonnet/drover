@@ -149,6 +149,39 @@ and its tail."
             (and (cdr bounded) (list :cut (cdr bounded)))
             more)))
 
+(defun drover-conversation-checked-entry (value)
+  "Return VALUE, an entry another host sent, checked and bounded, or nil.
+As this host's entries are: its kind one of those of
+`drover-conversation-bounds', its texts bounded as there, names to
+lines, counts and times numbers; what does not fit is left out, an
+entry of no known kind is nil."
+  (when-let* (((and (consp value) (keywordp (car value))))
+              (kind (let ((kind (plist-get value :y)))
+                      (and (stringp kind) (assq (intern-soft kind) drover-conversation-bounds)
+                           (intern-soft kind)))))
+    (let ((text (lambda (key) (let ((text (plist-get value key)))
+                                (and (stringp text) (car (drover-conversation--bound kind text))))))
+          (line (lambda (key &optional limit)
+                  (let ((text (plist-get value key)))
+                    (and (stringp text) (drover-bound-line text (or limit 200))))))
+          (count (lambda (key) (let ((number (plist-get value key))) (and (natnump number) number)))))
+      (append (list :i (or (funcall line :i 40) "") :y (symbol-name kind)
+                    :t (let ((time (plist-get value :t))) (if (numberp time) time :false)))
+              (pcase kind
+                ('tool (list :c (or (funcall line :c) "") :n (or (funcall line :n 80) "tool")
+                             :s (or (funcall line :s) "") :in (or (funcall text :in) "")))
+                ('res (list :c (or (funcall line :c) "") :x (or (funcall text :x) "")
+                            :er (if (eq (plist-get value :er) t) t :false)))
+                ('patch (append (list :f (or (funcall line :f 1024) "")
+                                      :st (if (member (plist-get value :st) '("added" "deleted" "modified" "renamed"))
+                                              (plist-get value :st)
+                                            "modified")
+                                      :a (or (funcall count :a) 0) :d (or (funcall count :d) 0)
+                                      :h (or (funcall text :h) ""))
+                                (and (funcall line :fr 1024) (list :fr (funcall line :fr 1024)))))
+                (_ (list :x (or (funcall text :x) ""))))
+              (and (funcall count :cut) (list :cut (funcall count :cut)))))))
+
 (defun drover-conversation--relative (file directory)
   "Return FILE relative to DIRECTORY when under it, else FILE."
   (if (and (stringp file) (stringp directory) (file-name-absolute-p file)

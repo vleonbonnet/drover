@@ -1516,14 +1516,20 @@ new session; a SESSION whose BUFFER died meanwhile is reported, and so
 is a backend failing to send.  ATTACHMENTS, the prompt's, each
 \(BACKEND . DATA), go with it when of SESSION's backend, given to its
 :send; the others cannot, which is told, their labels going as text.
-This may run from a process filter or a timer, so it signals nothing.
-Return non-nil once the backend took TEXT."
+A backend of :any-attachments, as another host's, takes them all,
+whole, and tells itself which could not go.  This may run from a
+process filter or a timer, so it signals nothing.  Return non-nil once
+the backend took TEXT."
   (let* ((title (drover-session-display-title session))
          (send (drover-backend-property session :send))
          (backend (drover-session-backend session))
-         (own (mapcar #'cdr (seq-filter (lambda (attachment) (eq (car attachment) backend))
-                                        attachments)))
-         (others (seq-remove (lambda (attachment) (eq (car attachment) backend)) attachments)))
+         (any (drover-backend-property session :any-attachments))
+         (own (if any
+                  attachments
+                (mapcar #'cdr (seq-filter (lambda (attachment) (eq (car attachment) backend))
+                                          attachments))))
+         (others (unless any
+                   (seq-remove (lambda (attachment) (eq (car attachment) backend)) attachments))))
     (cond
      ((and buffer (not (buffer-live-p buffer)))
       (drover-warn "%s died before the prompt was sent; it is in the kill ring" title))
@@ -1755,7 +1761,8 @@ is nil.  A model, provider or effort chosen is resolved against what
 the host offers in that directory, waited for
 `drover-prompt-host-timeout' seconds at most when not told yet.  When it
 does not start, a `user-error' says why and the prompt
-stays.  Attachments, files of this host, go as their labels in the text.
+stays.  The files of its attachments go with it, as the host's
+backend takes them (see `drover-remote-start').
 Once it started, the sessions of HANDED, quoted in the prompt, are told
 their pieces went to it (see `drover-prompt--handed')."
   (let* ((host (plist-get target :host))
@@ -1789,9 +1796,6 @@ their pieces went to it (see `drover-prompt--handed')."
         (unless (drover-prompt--host-offers-p host directory engine model)
           (user-error "%s offers no %s to %s there; choose another model"
                       label (drover-model-label model) (drover-engine-label engine))))
-      (when attachments
-        (drover-warn "%d attachment%s went to %s as text only"
-                     (length attachments) (if (cdr attachments) "s" "") label))
       (let ((finish (drover-prompt--begin-send buffer))
             (settled nil)
             (hand-over (lambda (result)
@@ -1804,7 +1808,8 @@ their pieces went to it (see `drover-prompt--handed')."
                           (format "a new %s" what)))))
         (condition-case err
             (when-let* ((result (drover-prompt--remote
-                                 :start host target directory (plist-get content :text) options
+                                 :start host target directory (plist-get content :text)
+                                 (append options (and attachments (list :attachments attachments)))
                                  (lambda (result)
                                    (drover-with-reporting "remote prompt"
                                      (unless settled
@@ -2271,8 +2276,8 @@ See `drover-prompt-toggle-archived'."
 (defcustom drover-prompt-remote-limit 50
   "Sessions of other hosts the prompt offers to send to, at most.
 Those shown in a buffer here come first, then the latest active.
-Their hosts submit the prompt through their backends; it goes as text,
-attachments being this host's files."
+Their hosts submit the prompt through their backends, with the files
+of its attachments, which go there."
   :type 'natnum
   :group 'drover)
 
