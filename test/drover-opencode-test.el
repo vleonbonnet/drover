@@ -4257,14 +4257,28 @@ answers of its commands, an `opencode-error' when it fails."
   (let ((rows nil))
     (save-excursion
       (goto-char (point-min))
-      (while (re-search-forward "^| *\\([0-9]+\\) *| *[a-z ]+| *\\([^|]*?\\) *|" nil t)
+      (while (re-search-forward "^| *\\([0-9]+\\) *| *[^|\n]+| *\\([^|]*?\\) *|" nil t)
         (push (format "%s %s" (match-string-no-properties 1) (match-string-no-properties 2)) rows)))
     (nreverse rows)))
 
+(defun drover-opencode-test-row (number)
+  "Return the start of the row of item NUMBER in the table this buffer shows."
+  (save-excursion
+    (goto-char (point-min))
+    (re-search-forward (format "^| *%d *|" number))
+    (line-beginning-position)))
+
+(defun drover-opencode-test-status (number)
+  "Return the status cell of item NUMBER in the table this buffer shows."
+  (save-excursion
+    (goto-char (drover-opencode-test-row number))
+    (string-trim (nth 2 (split-string (buffer-substring-no-properties (point) (line-end-position)) "|")))))
+
 (ert-deftest drover-opencode-test-items-shown ()
-  "The last call that gave a session's list for a review shows it, as drover's table.
+  "The last call that gave a session's list as a whole shows it, as drover's table.
 In the session's buffer, open, as what the call returned; drawn again
-as the list changes."
+as the list changes.  A call updating some items of a longer list
+shows nothing, and leaves the table where it is."
   (should (eq (alist-get drover-opencode-test-items-tool opencode-tool-result-functions nil nil #'equal)
               #'drover-opencode--items-result))
   (should (memq #'drover-opencode--items-replayed opencode-session-replayed-hook))
@@ -4281,10 +4295,16 @@ as the list changes."
           (with-current-buffer (nth 0 buffers)
             (should (equal (drover-session-key (drover-buffer-session (current-buffer))) '(opencode . "ses_1")))
             ;; A call for a session without a list shows as any other.
-            (let ((first (drover-opencode-test-items-call "call_1" '((items)))))
+            (let ((first (drover-opencode-test-items-call
+                          "call_1" '((items ((title . "Cache key") (status . "open"))
+                                            ((title . "Old fix") (status . "done")))))))
               (should-not (opencode-block-shows-result-p first))
               (should-not (overlay-get first 'opencode-expanded))
-              ;; The list given: the call shows it, open, drover's table.
+              ;; Its line tells how many items it gave, not the items, its arguments.
+              (let ((line (buffer-substring-no-properties (overlay-start first) (1- (overlay-end first)))))
+                (should (string-suffix-p "  2 items" line))
+                (should-not (string-search "Cache key" line)))
+              ;; The list given, as the call gave it: it shows it, open, drover's table.
               (drover-items-set session (list (list :title "Cache key" :status 'open :next "Measure it")
                                               (list :title "Old fix" :status 'done))
                                 t)
@@ -4296,23 +4316,41 @@ as the list changes."
               (should (overlay-get first 'opencode-expanded))
               (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix")))
               (should (string-search "Measure it" (buffer-string)))
-              ;; The list changes: drawn again, a moment later.
-              (drover-items-set session (list (list :title "Later" :status 'blocked)) nil)
+              ;; Under it, the keys of its rows.
+              (should (string-search "change where its item goes" (buffer-string)))
+              ;; The list changes, a piece handed over there: drawn again, a moment later, under the same call.
+              (drover-items-set session (list (list :title "Later" :status 'blocked)))
               (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
               (drover-opencode--items-redraw)
+              (should (opencode-block-shows-result-p first))
               (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix" "3 Later")))
-              ;; A later call that asks no review, or gives another session's list, leaves it there.
-              (drover-opencode-test-items-call "call_2" '((items) (review)))
-              (drover-opencode-test-items-call "call_3" '((items) (key . "opencode/ses_2")))
+              ;; A later call that updates an item of the longer list, or gives another session's list,
+              ;; leaves it there: the table is not written after each update.
+              (drover-items-set session (list (list :id 1 :title "Cache key" :status 'blocked)) t)
+              (drover-opencode-test-items-call "call_2" '((items ((id . 1) (title . "Cache key") (status . "blocked")))
+                                                          (review)))
+              (drover-opencode-test-items-call "call_3" '((items ((title . "Theirs") (status . "open")))
+                                                          (key . "opencode/ses_2")))
               ;; A call of the tool completing has its buffer drawn again.
               (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
               (drover-opencode--items-redraw)
               (should (opencode-block-shows-result-p first))
               (should-not (opencode-block-shows-result-p (opencode-block "call_2")))
               (should-not (opencode-block-shows-result-p (opencode-block "call_3")))
-              ;; A later one from a code mode program, naming the session itself, takes it: one table shows.
-              (let ((program (drover-opencode-test-items-program "call_4" '((items) (review))
-                                                                 '((items) (key . "opencode/ses_1")))))
+              (should (equal (drover-opencode--items-calls session) '(("call_1"))))
+              (should (equal (drover-opencode-test-status 1) "x\u2007blocked"))
+              ;; A later one from a code mode program, naming the session itself and giving every item,
+              ;; takes it: one table shows.  Its other call updates one item, and shows nothing.
+              (drover-items-set session (list (list :id 1 :title "Cache key" :status 'open)
+                                              (list :id 2 :title "Old fix" :status 'done)
+                                              (list :id 3 :title "Later" :status 'blocked))
+                                t)
+              (let ((program (drover-opencode-test-items-program
+                              "call_4" '((items ((id . 2) (title . "Old fix") (status . "done"))))
+                              '((items ((id . 1) (title . "Cache key") (status . "open"))
+                                       ((id . 2) (title . "Old fix") (status . "done"))
+                                       ((id . 3) (title . "Later") (status . "blocked")))
+                                (key . "opencode/ses_1")))))
                 (drover-opencode--items-redraw)
                 (should-not (opencode-block-shows-result-p first))
                 (should-not (overlay-get first 'opencode-expanded))
@@ -4321,10 +4359,24 @@ as the list changes."
                 (should (overlay-get program 'opencode-expanded))
                 (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix" "3 Later")))
                 (should (equal (drover-opencode--items-calls session)
-                               '(("call_1") ("call_4" . 2)))))))
+                               '(("call_1") ("call_4" . 2))))
+                ;; The line of each of its calls tells what it gave.
+                (should (equal (mapcar (lambda (child)
+                                         (car (last (split-string
+                                                     (buffer-substring-no-properties (overlay-start child)
+                                                                                     (1- (overlay-end child)))
+                                                     "  " t))))
+                                       (seq-subseq (overlay-get program 'opencode-children) 1 3))
+                               '("1 item" "3 items")))
+                ;; A piece handed over since adds an item: the table stays under that call.
+                (drover-items-set session (list (list :title "Handed over" :status 'open)))
+                (drover-opencode--items-redraw)
+                (should (equal (opencode-block-shows-result-p program) '(2)))
+                (should (equal (drover-opencode-test-shown-tables)
+                               '("1 Cache key" "2 Old fix" "3 Later" "4 Handed over"))))))
           ;; The other session's buffer shows nothing of it, and its own list once it has one.
           (with-current-buffer (nth 1 buffers)
-            (drover-opencode-test-items-call "call_5" '((items)))
+            (drover-opencode-test-items-call "call_5" '((items ((title . "Of the other") (status . "open")))))
             (drover-opencode--items-redraw)
             (should-not (drover-opencode-test-shown-tables))
             (drover-items-set (drover-opencode-test-session "ses_2") (list (list :title "Of the other" :status 'open))
@@ -4337,7 +4389,132 @@ as the list changes."
             (run-hooks 'opencode-session-replayed-hook)
             (should (equal drover-opencode--items-buffers (list (nth 0 buffers))))
             (drover-opencode--items-redraw)
-            (should (equal (drover-opencode-test-shown-tables) '("1 Cache key" "2 Old fix" "3 Later")))))))))
+            (should (equal (drover-opencode-test-shown-tables)
+                           '("1 Cache key" "2 Old fix" "3 Later" "4 Handed over")))))))))
+
+(ert-deftest drover-opencode-test-items-whole ()
+  "A call gave a list as a whole when it added an item, or gave every item the list held."
+  (let ((session (drover-session-create :backend 'opencode :id "ses_1" :title "One" :status 'idle))
+        (list '(:whole 3 :items ((:id 1) (:id 2) (:id 3) (:id 4)))))
+    (cl-flet ((shows (input &optional of) (drover-opencode--items-shows-p input session (or of list))))
+      ;; Adding an item, with updates or not; as a string of JSON, as some clients send arrays.
+      (should (shows '((items ((title . "New") (status . "open"))))))
+      (should (shows '((items ((id . 2) (title . "Two")) ((title . "New"))))))
+      (should (shows '((items . "[{\"title\":\"New\",\"status\":\"open\"}]"))))
+      ;; Every item it held then: item 4 was added since, by a piece handed over.
+      (should (shows '((items ((id . 1)) ((id . 2)) ((id . 3))))))
+      (should (shows '((items . [((id . 3)) ((id . "2")) ((id . 1))]))))
+      ;; Some items of a longer list, the last ones too; no item at all.
+      (should-not (shows '((items ((id . 1))))))
+      (should-not (shows '((items ((id . 2)) ((id . 3))))))
+      (should-not (shows '((items ((id . 4))))))
+      (should-not (shows '((items))))
+      ;; A list an older drover kept tells nothing of it: every item it holds now.
+      (should (shows '((items ((id . 1)) ((id . 2)))) '(:items ((:id 1) (:id 2)))))
+      (should-not (shows '((items ((id . 1)))) '(:items ((:id 1) (:id 2)))))
+      ;; Its own list: a key naming itself, not another session; a review, which older text passes, counts for nothing.
+      (should (shows '((items ((title . "New"))) (key . "opencode/ses_1") (review))))
+      (should (shows '((items ((title . "New"))) (review . t))))
+      (should-not (shows '((items ((title . "New"))) (key . "opencode/ses_2")))))))
+
+(ert-deftest drover-opencode-test-items-keys ()
+  "On a row of the table, left and right change where its item goes, and C-c C-c applies; elsewhere they are the buffer's."
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let ((drover-items--table nil)
+            (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+            (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
+            (drover-items-changed-hook (list #'drover-opencode--items-changed))
+            (drover-opencode--items-buffers nil)
+            (session (drover-opencode-test-session "ses_1"))
+            (inhibit-message t))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            (should drover-opencode-items-mode)
+            (should (eq drover-prompt-quote-function #'drover-opencode--items-quote))
+            (drover-opencode-test-items-call
+             "call_1" '((items ((title . "Cache key") (status . "open")) ((title . "Old fix") (status . "done"))
+                               ((title . "Vendor") (status . "blocked")))))
+            (drover-items-set session (list (list :title "Cache key" :status 'open :next "Measure it"
+                                                  :link '("https://example.com/cache" . "the bug")
+                                                  :note "Seen on Core\nand on Reaver")
+                                            (list :title "Old fix" :status 'done)
+                                            (list :title "Vendor" :status 'blocked))
+                              t)
+            (drover-opencode--items-redraw)
+            (should (equal (drover-opencode-test-shown-tables)
+                           '("1 [[https://example.com/cache][Cache key]]" "2 Old fix" "3 Vendor")))
+            (let ((usual (progn (goto-char (point-min)) (key-binding (kbd "<right>"))))
+                  (usual-apply (progn (goto-char (point-min)) (key-binding (kbd "C-c C-c")))))
+              (should-not (eq usual #'drover-opencode-items-goes-next))
+              ;; Off the rows, the keys are the buffer's: on the call's line, on the table's header, under the table.
+              (dolist (position (list (point-min)
+                                      (overlay-start (opencode-block "call_1"))
+                                      (save-excursion (goto-char (point-min)) (search-forward "Status") (point))
+                                      (save-excursion (goto-char (point-min)) (search-forward "change where") (point))
+                                      (point-max)))
+                (goto-char position)
+                (should (eq (key-binding (kbd "<right>")) usual))
+                (should (eq (key-binding (kbd "C-c C-c")) usual-apply))
+                (should-not (drover-opencode--items-row-at (point))))
+              ;; On a row, anywhere in it, they are the table's.
+              (goto-char (+ (drover-opencode-test-row 3) 4))
+              (should (eql (drover-opencode--items-row-at (point)) 3))
+              (should (eq (key-binding (kbd "<right>")) #'drover-opencode-items-goes-next))
+              (should (eq (key-binding (kbd "<left>")) #'drover-opencode-items-goes-previous))
+              (should (eq (key-binding (kbd "C-c C-c")) #'drover-opencode-items-apply)))
+            ;; An item that stays shows its status alone; turned, the icon of where it goes after it.
+            (should (equal (drover-opencode-test-status 3) "x\u2007blocked"))
+            (call-interactively #'drover-opencode-items-goes-next)
+            (should (eq (drover-items-goes (drover-items--find (drover-items-list-of session) 3)) 'subagent))
+            ;; Drawn at once, point still on its row: the next key turns the same item.
+            (should (equal (drover-opencode-test-status 3) "x\u2007blocked\u2007@"))
+            (should (eql (drover-opencode--items-row-at (point)) 3))
+            (should (= (point) (+ (drover-opencode-test-row 3) 4)))
+            (call-interactively #'drover-opencode-items-goes-next)
+            (should (equal (drover-opencode-test-status 3) "x\u2007blocked\u2007+"))
+            (call-interactively #'drover-opencode-items-goes-previous)
+            (call-interactively #'drover-opencode-items-goes-previous)
+            (should (equal (drover-opencode-test-status 3) "x\u2007blocked"))
+            (call-interactively #'drover-opencode-items-goes-previous)
+            (should (equal (drover-opencode-test-status 3) "x\u2007blocked\u2007~"))
+            (should (eql (drover-opencode--items-row-at (point)) 3))
+            ;; One table, and the side list's own choice: the list holds it.
+            (should (length= (drover-opencode-test-shown-tables) 3))
+            (should (eq (plist-get (drover-items--find (drover-items-list-of session) 3) :goes) 'save))
+            ;; A choice made elsewhere, as in the side list, shows here, a point in the table kept on its row.
+            (goto-char (drover-opencode-test-row 1))
+            (drover-items-set-goes (drover-items--key session) 1 'fork)
+            (drover-opencode--items-redraw)
+            (should (equal (drover-opencode-test-status 1) "o\u2007open\u2007Y"))
+            (should (= (point) (drover-opencode-test-row 1)))
+            ;; An item done goes nowhere.
+            (goto-char (drover-opencode-test-row 2))
+            (call-interactively #'drover-opencode-items-goes-next)
+            (should (equal (drover-opencode-test-status 2) "v\u2007done"))
+            ;; C-c C-c applies the choices of the session's list.
+            (let ((applied nil))
+              (cl-letf (((symbol-function 'drover-items-apply-session)
+                         (lambda (session) (push (drover-session-key session) applied))))
+                (call-interactively #'drover-opencode-items-apply))
+              (should (equal applied '((opencode . "ses_1")))))
+            ;; Rows quoted are quoted as their items, whole, whatever part of them the region holds.
+            (let* ((list (drover-items-list-of session))
+                   (items (plist-get list :items))
+                   (quote (drover-opencode--items-quote (+ (drover-opencode-test-row 1) 9)
+                                                        (+ (drover-opencode-test-row 2) 3))))
+              (should (equal quote (drover-items-quote session list (seq-take items 2))))
+              (should (string-prefix-p "From agent session " quote))
+              (should (string-search "- Item 1, open: Cache key\n  Link: [[https://example.com/cache][the bug]]\n  Goes: fork\n  Next: Measure it\n  Note: Seen on Core and on Reaver\n- Item 2, done: Old fix\n"
+                                     quote))
+              ;; One row, by its line; none off the table, where the buffer's text is quoted.
+              (should (equal (drover-opencode--items-quote (drover-opencode-test-row 3)
+                                                           (save-excursion (goto-char (drover-opencode-test-row 3))
+                                                                           (line-end-position)))
+                             (drover-items-quote session list (last items))))
+              (should-not (drover-opencode--items-quote (point-min) (drover-opencode-test-row 2)))
+              (should-not (drover-opencode--items-quote (point-min) (+ (point-min) 3))))))))))
 
 (ert-deftest drover-opencode-test-items-of-another-host ()
   "A session of another host, in a buffer of that host's service, shows the list its host told."
@@ -4355,7 +4532,8 @@ as the list changes."
             ;; As the remote layer tells the session of a buffer of that host's service.
             (setq-local drover-session-at-point-function (lambda () there))
             ;; Not read yet: asked of its host, the call as any other meanwhile.
-            (let ((block (drover-opencode-test-items-call "call_1" '((items) (key . "opencode/ses_9")))))
+            (let ((block (drover-opencode-test-items-call "call_1" '((items ((title . "From there") (status . "open")))
+                                                                     (key . "opencode/ses_9")))))
               (should (equal wanted (list key)))
               (should-not (opencode-block-shows-result-p block))
               ;; Told: the table of what that host holds.
@@ -4372,21 +4550,44 @@ as the list changes."
               (should (opencode-block-shows-result-p block))
               (should (equal (drover-opencode-test-shown-tables) '("1 From there"))))))))))
 
+(ert-deftest drover-opencode-test-items-summary ()
+  "A call of the items tool is described by how many items it gave."
+  (should (equal (drover-opencode--items-summary '((items ((id . 1) (title . "A"))))) "1 item"))
+  (should (equal (drover-opencode--items-summary '((items ((id . 1)) ((id . 2))) (review . t))) "2 items"))
+  ;; Arrays as vectors, as a string of JSON, and none.
+  (should (equal (drover-opencode--items-summary '((items . [((id . 1)) ((id . 2)) ((id . 3))]) (review))) "3 items"))
+  (should (equal (drover-opencode--items-summary '((items . "[{\"title\":\"A\"},{\"title\":\"B\"}]"))) "2 items"))
+  (should (equal (drover-opencode--items-summary '((items))) "0 items"))
+  ;; As opencode.el describes the call, for each name the tool has.
+  (dolist (tool drover-opencode-items-tools)
+    (should (equal (opencode-tool-description tool '((items ((id . 1))) (review))) "1 item"))))
+
 (ert-deftest drover-opencode-test-items-uninstalled ()
   "Unloading stops showing lists; an opencode.el that shows no result is left alone."
   (let ((opencode-tool-result-functions (copy-sequence opencode-tool-result-functions))
+        (opencode-tool-summary-functions (copy-sequence opencode-tool-summary-functions))
         (opencode-session-replayed-hook (copy-sequence opencode-session-replayed-hook))
         (opencode-blocks-finished-functions (copy-sequence opencode-blocks-finished-functions))
         (drover-items-changed-hook (list #'drover-opencode--items-changed)))
     (drover-opencode--items-uninstall)
     (should-not (rassq #'drover-opencode--items-result opencode-tool-result-functions))
+    (should-not (rassq #'drover-opencode--items-summary opencode-tool-summary-functions))
     (should-not (memq #'drover-opencode--items-changed drover-items-changed-hook))
     (should-not (memq #'drover-opencode--items-block-finished opencode-blocks-finished-functions))
     (let ((drover-opencode-items-tools '("lists_set" "other_set")))
       (drover-opencode--items-install)
       (should (equal (mapcar #'car (seq-filter (lambda (entry) (eq (cdr entry) #'drover-opencode--items-result))
                                                opencode-tool-result-functions))
-                     '("other_set" "lists_set"))))))
+                     '("other_set" "lists_set")))
+      (should (eq (alist-get "lists_set" opencode-tool-summary-functions nil nil #'equal)
+                  #'drover-opencode--items-summary))
+      ;; A description the user gave one of them stays.
+      (drover-opencode--items-uninstall)
+      (setf (alist-get "other_set" opencode-tool-summary-functions nil nil #'equal) #'ignore)
+      (drover-opencode--items-install)
+      (should (eq (alist-get "other_set" opencode-tool-summary-functions nil nil #'equal) #'ignore))
+      (should (eq (alist-get "lists_set" opencode-tool-summary-functions nil nil #'equal)
+                  #'drover-opencode--items-summary)))))
 
 (provide 'drover-opencode-test)
 ;;; drover-opencode-test.el ends here

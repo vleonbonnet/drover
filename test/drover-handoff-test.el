@@ -308,7 +308,7 @@ TARGET is a session, or a new session as the picker offers one."
                       "`build` when the research is done and the prompt says what to build, `plan` when design decisions remain"
                       "Write no Org heading."
                       "call `drover-task-start` with the ID of the heading"
-                      "Record it on your list with `drover-session-items-set`, `review` false"
+                      "Record it on your list with `drover-session-items-set`: the `id`"
                       "as `session`"
                       "Do not ask the new session to report back."
                       "Reply with the link of the new session"))
@@ -683,8 +683,7 @@ TARGET is a session, or a new session as the picker offers one."
     (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
       (drover-items-set s1 (list (list :title "Fix the redraw" :status 'open)
                                  (list :title "Rework the cache key" :status 'open)
-                                 (list :title "Ship the release" :status 'done))
-                        nil)
+                                 (list :title "Ship the release" :status 'done)))
       (setq drover-handoff-test-model "2")
       (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
                                            "Fix this in your branch."))
@@ -702,8 +701,7 @@ TARGET is a session, or a new session as the picker offers one."
                      '((1 "Fix the redraw" nil)
                        (2 "Rework the cache key" "agent-session:handfake/conv-2")
                        (3 "Ship the release" nil))))
-      ;; No review is asked, and the source's agent is asked nothing.
-      (should-not (drover-items-asked (drover-items-list-of s1)))
+      ;; The source's agent is asked nothing.
       (should-not drover-handoff-test-submitted)
       (should (equal (drover-handoff-test-sends) (list (cons "s2" (cdar (drover-handoff-test-sends))))))
       ;; The item tells its session, with its status now, though it has no heading.
@@ -726,8 +724,8 @@ TARGET is a session, or a new session as the picker offers one."
   "Each session quoted is asked about, and told alone when the user says so."
   (drover-handoff-test-with
     (pcase-let ((`(,s1 ,s2 ,s3) (drover-handoff-test-sessions "s1" "s2" "s3")))
-      (drover-items-set s1 (list (list :title "Rework the cache key" :status 'open)) nil)
-      (drover-items-set s3 (list (list :title "Stop the retry loop" :status 'open)) nil)
+      (drover-items-set s1 (list (list :title "Rework the cache key" :status 'open)))
+      (drover-items-set s3 (list (list :title "Stop the retry loop" :status 'open)))
       (setq drover-handoff-test-model "1"
             drover-handoff-test-answers '(nil t))
       (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The cache key ignores the host.")
@@ -753,7 +751,7 @@ TARGET is a session, or a new session as the picker offers one."
   "A piece no item is about, or one the model fails on, becomes an item titled from its first line."
   (drover-handoff-test-with
     (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
-      (drover-items-set s1 (list (list :title "Fix the redraw" :status 'open)) nil)
+      (drover-items-set s1 (list (list :title "Fix the redraw" :status 'open)))
       ;; None of them.
       (setq drover-handoff-test-model "0")
       (drover-handoff-test-send s2 (concat (drover-handoff-test-quote
@@ -792,10 +790,9 @@ TARGET is a session, or a new session as the picker offers one."
       (should (equal (drover-handoff-test-items s1)
                      '((1 "The cache key ignores the host." "agent-session:handfake/conv-2"))))
       (should-not drover-handoff-test-model-asked)
-      (should-not (drover-items-asked (drover-items-list-of s1)))
       (should (length= (drover-handoff-test-notices s1) 1))
       ;; A list whose items are all done asks the model nothing either.
-      (drover-items-set s1 (list (list :id 1 :title "The cache key ignores the host." :status 'done)) nil)
+      (drover-items-set s1 (list (list :id 1 :title "The cache key ignores the host." :status 'done)))
       (drover-handoff-test-send s2 (concat (drover-handoff-test-quote s1 "The parser drops commas.") "Yours."))
       (should (drover-handoff-test-wait (lambda () (length= (drover-handoff-test-items s1) 2))))
       (should-not drover-handoff-test-model-asked))))

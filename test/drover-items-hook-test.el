@@ -70,7 +70,7 @@ MORE are other members, an alist, which come first."
   (decode-coding-string
    (json-serialize `(,@more
                      (outcome . "kept") (key . "claude-code-ide/terminal-1")
-                     (title . "Parser work") (review . "asked") (count . 4)
+                     (title . "Parser work") (show . t) (count . 4)
                      (items . [])
                      (table . ,(drover-items-hook-test-table))))
    'utf-8))
@@ -106,7 +106,7 @@ MORE are other members, as an alist, which replace those of the same name."
   "The message of the list of `drover-items-hook-test-table'.")
 
 (ert-deftest drover-items-hook-test-table-shown ()
-  "A list kept for a review shows as a message to the user, its table in aligned plain text."
+  "A list given as a whole shows as a message to the user, its table in aligned plain text."
   (skip-unless (executable-find "node"))
   ;; The response as content blocks, as Claude Code gives an MCP tool's.
   (pcase-let ((`(,status . ,output)
@@ -122,16 +122,24 @@ MORE are other members, as an alist, which replace those of the same name."
     (should (equal (drover-items-hook-test-message
                     (cdr (drover-items-hook-test-run (drover-items-hook-test-input response))))
                    drover-items-hook-test-lines)))
-  ;; A review asked in so many words, and the tool under another server's name.
+  ;; The tool under another server's name; a review, which older text may still pass, changes nothing.
+  (dolist (review '(t :false))
+    (should (equal (drover-items-hook-test-message
+                    (cdr (drover-items-hook-test-run
+                          (drover-items-hook-test-input (drover-items-hook-test-answer)
+                                                        `(tool_input . ((items . []) (review . ,review)))
+                                                        '(tool_name . "mcp__emacs__drover-session-items-set")))))
+                   drover-items-hook-test-lines)))
+  ;; An answer of an older drover, which tells nothing of showing, shows.
   (should (equal (drover-items-hook-test-message
                   (cdr (drover-items-hook-test-run
-                        (drover-items-hook-test-input (drover-items-hook-test-answer)
-                                                      '(tool_input . ((items . []) (review . t)))
-                                                      '(tool_name . "mcp__emacs__drover-session-items-set")))))
+                        (drover-items-hook-test-input
+                         (let ((answer (json-parse-string (drover-items-hook-test-answer) :object-type 'alist)))
+                           (assq-delete-all 'show answer))))))
                  drover-items-hook-test-lines)))
 
 (ert-deftest drover-items-hook-test-nothing-shown ()
-  "No table, no review, a subagent's call, another tool or event: nothing is printed."
+  "No table, a call updating some items, a subagent's call, another tool or event: nothing is printed."
   (skip-unless (executable-find "node"))
   (dolist (input (list
                   ;; A refusal, and a job still pending, hold no table.
@@ -143,9 +151,11 @@ MORE are other members, as an alist, which replace those of the same name."
                   ;; What is no table.
                   (drover-items-hook-test-input "{\"outcome\":\"kept\",\"table\":\"three items\"}")
                   (drover-items-hook-test-input "{\"outcome\":\"kept\",\"table\":\"| alone |\"}")
-                  ;; Kept without a review.
-                  (drover-items-hook-test-input (drover-items-hook-test-answer)
-                                                '(tool_input . ((items . []) (review . :false))))
+                  ;; A call that updated some items of a longer list: drover tells not to show it.
+                  (drover-items-hook-test-input
+                   (let ((answer (json-parse-string (drover-items-hook-test-answer) :object-type 'alist)))
+                     (setf (alist-get 'show answer) :false)
+                     answer))
                   ;; A subagent's call.
                   (drover-items-hook-test-input (drover-items-hook-test-answer) '(agent_id . "agent-7"))
                   ;; Another tool, another event.

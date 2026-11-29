@@ -18,8 +18,10 @@
 // It reads the hook's JSON on standard input.  The response's table is
 // Markdown, which a terminal does not render in such a message: it is
 // laid out as plain text, its columns aligned.  It returns nothing for
-// a call that asked no review, for a call of a subagent, whose input
-// holds agent_id, and for a response without a table, as a refusal.
+// a call whose answer tells not to show the list (show false: the call
+// updated some items of a longer list, or gave another session's), for
+// a call of a subagent, whose input holds agent_id, and for a response
+// without a table, as a refusal.
 //
 // It never fails the session: whatever goes wrong, it prints nothing
 // and exits 0.  It needs Node.js alone.
@@ -78,9 +80,12 @@ function findAnswer(value, depth = 0) {
 }
 
 // Return the cells of LINE, a row of a Markdown table, or null for a
-// line that is none.  A bar written \| is a cell's own.
+// line that is none.  A bar written \| is a cell's own.  A figure
+// space, which drover writes between the icon of a status and its word
+// so that no renderer breaks the cell there, is a space here: a
+// terminal lays nothing out again.
 function cells(line) {
-  const text = line.trim();
+  const text = line.trim().replace(/\u2007/g, ' ');
   if (!text.startsWith('|')) return null;
   const parts = [];
   let cell = '';
@@ -169,11 +174,11 @@ function main() {
   if (input.agent_id !== undefined && input.agent_id !== null && input.agent_id !== '') return;
   if (input.hook_event_name !== 'PostToolUse') return;
   if (typeof input.tool_name !== 'string' || !TOOL.test(input.tool_name)) return;
-  // A list kept without a review is not shown: its agent only updated it.
-  const review = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input.review : undefined;
-  if (review === false || review === 'false') return;
   const answer = findAnswer(input.tool_response);
   if (!answer) return;
+  // Drover tells whether the list shows: not after a call that updated
+  // some items of a longer list.  An answer that tells nothing shows.
+  if (answer.show === false) return;
   const lines = layOut(answer.table);
   if (!lines) return;
   const title = typeof answer.title === 'string' && answer.title.trim() !== '' ? answer.title.trim() : null;

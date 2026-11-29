@@ -53,11 +53,6 @@
 ;; it is about, found by the host's cheap model, else a new one, tells
 ;; the session that took it.
 ;;
-;; An agent may ask the user to review its list.  The session does not
-;; need the user for it: its row shows an icon in drover's lists (see
-;; `drover-list-review-function'), and the side list says so, until the
-;; choices are applied.
-;;
 ;; The list of a session of another host is its host's to keep.  This
 ;; host reads it from there and shows it as its own, asks that host for
 ;; each change, where an item goes and the choices applied, and is told
@@ -93,7 +88,6 @@
 (declare-function drover-remote-items-read-key "drover-remote-items" (key &optional callback wait))
 (declare-function drover-remote-items-want "drover-remote-items" (key))
 (declare-function drover-remote-items-keep-fresh "drover-remote-items" (key))
-(declare-function drover-remote-items-review-since "drover-remote-items" (session))
 (declare-function drover-remote-items-refusal "drover-remote-items" (session &optional action))
 (declare-function drover-remote-items-set-goes "drover-remote-items" (session number goes))
 (declare-function drover-remote-items-apply "drover-remote-items" (session places callback))
@@ -113,7 +107,7 @@ An item that goes to a subagent:
 2. Brief the subagent so that the brief reads alone.
 3. Answer the questions of the subagent yourself.
 4. Report the result of the subagent in this session.
-5. Update the status of the item with `drover-session-items-set`, `review` false.
+5. Update the status of the item with `drover-session-items-set`.
 
 An item that goes to a new session or to a fork:
 
@@ -123,14 +117,14 @@ An item that goes to a new session or to a fork:
 4. Choose `agent` yourself: `build` when the research is done and the prompt says what to build, `plan` when design decisions remain.
 5. Write no Org heading.  An item that has a heading keeps it, and starts from it: for a new session, call `drover-task-start` with the ID of the heading, `repo` or `directory`, and `agent`, instead of `drover-session-create`; for a fork, give the ID of the heading as `task`.
 6. Do not ask the session to report back.
-7. Record the session on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, the `key` or the `link` of the session as `session`, and `review` false.
+7. Record the session on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, and the `key` or the `link` of the session as `session`.
 
 An item saved for later:
 
 1. Write its Org heading with `org-add-todo`, with the place given as its `parent_uri`.  The tool gives the heading its ID.
 2. Write the body of the heading as a brief that reads alone, for a reader who saw nothing of this conversation.  The brief holds the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.
 3. Start nothing.
-4. Record the heading on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, its `heading`, and `review` false.
+4. Record the heading on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, and its `heading`.
 
 Done when each item has its session or its heading, or its subagent ran, and your reply holds the link of each new session, the `link` that the tool returned, and of each heading written, `[[id:ID][title]]`."
   "The prompt telling a session where the items of its list go.
@@ -163,15 +157,19 @@ default; any short strings will do."
   :group 'drover)
 
 (defcustom drover-items-status-icons
-  '((open . "\U000F0130")               ; nf-md-checkbox_blank_circle_outline
-    (blocked . "\U000F0377")            ; nf-md-minus_circle_outline
-    (scheduled . "\U000F00F0")          ; nf-md-calendar_clock
-    (done . "\U000F05E1")               ; nf-md-check_circle_outline
-    (decided . "\U000F029B"))           ; nf-md-gavel
+  '((open . "\U000F0054")               ; nf-md-arrow_right
+    (blocked . "\uf071")                ; nf-fa-warning
+    (scheduled . "\U000F0954")          ; nf-md-clock_outline
+    (done . "\U000F05E0")               ; nf-md-check_circle
+    (decided . "\U000F05E0"))           ; nf-md-check_circle
   "Icon of each status of an item of a session's list.
 An alist (STATUS . ICON), STATUS one of `drover-items-statuses'.  The
 side list of items shows it after where the item goes, in the face of
-the status.  Nerd Font icons by default; any short strings will do."
+the status, and the table of a list before the status in a word (see
+`drover-items-table'), wherever the table shows.  An item done and one
+decided share an icon: their faces tell them apart in the side list,
+and their words in the table.  Nerd Font icons by default; any short
+strings will do."
   :type '(alist :key-type symbol :value-type string)
   :group 'drover)
 
@@ -264,8 +262,9 @@ Past them, the piece becomes an item of its own.")
 ;; A list is a plist: :key, the key of its conversation (see
 ;; `drover--conversation-key'); :title, its session's, as it was last
 ;; set; :next, the number its next item takes; :items, oldest first;
-;; :asked, when its agent asked the user to review it, nil once the
-;; choices were applied; :updated.  An item is a plist: :id, its
+;; :updated; :whole, the highest number of its items when a call last
+;; gave it as a whole (see `drover-items-given-whole-p'), which tells
+;; that call in a transcript.  An item is a plist: :id, its
 ;; number; :title; :status, the agent's, or the one its heading told
 ;; last; :link, (TARGET . DESCRIPTION); :next; :note; :heading, an Org
 ;; ID; :heading-title, the heading's as read last; :session, the
@@ -381,20 +380,30 @@ drover holds, is left out: an item stays until the user says otherwise."
       (plist-put item :link (and link (cons (line (car link) drover-items-link-limit)
                                             (line (cdr link) 200)))))))
 
+(defun drover-items--without-review (list)
+  "Return a copy of LIST, a plist, without :asked, what told a review of it."
+  (let ((copy nil))
+    (while list
+      (unless (eq (car list) :asked)
+        (setq copy (cons (cadr list) (cons (car list) copy))))
+      (setq list (cddr list)))
+    (nreverse copy)))
+
 (defun drover-items--list-in (entry)
   "Return the list ENTRY, as read from the file, its items checked, or nil.
-An item that is not one is left out."
+An item that is not one is left out.  What an older drover kept of a
+review asked of the user, :asked, is left out too: lists wait for none."
   (when (and (plistp entry)
              (drover-items--key-p (plist-get entry :key))
              (natnump (plist-get entry :next))
              (proper-list-p (plist-get entry :items))
-             (or (null (plist-get entry :asked)) (numberp (plist-get entry :asked)))
              (numberp (plist-get entry :updated))
+             (or (null (plist-get entry :whole)) (natnump (plist-get entry :whole)))
              (drover-items--text-p (plist-get entry :title) 1000))
     (let ((items (mapcar #'drover-items--bound
                          (seq-take (seq-filter #'drover-items--item-p (plist-get entry :items))
                                    drover-items-limit))))
-      (plist-put (copy-sequence entry) :items items))))
+      (plist-put (drover-items--without-review entry) :items items))))
 
 (defun drover-items-load ()
   "Read the lists of items, once, and return the table.
@@ -477,10 +486,6 @@ it, told last: nil until it was read from there."
   "Return the items of LIST, oldest first."
   (plist-get list :items))
 
-(defun drover-items-asked (list)
-  "Return when the user was asked to review LIST, or nil when not now."
-  (plist-get list :asked))
-
 (defun drover-items--find (list number)
   "Return the item NUMBER of LIST, or nil."
   (seq-find (lambda (item) (eql (plist-get item :id) number)) (plist-get list :items)))
@@ -543,6 +548,47 @@ The user's choice, else it stays (`keep'); see
 `drover-items-destinations'."
   (unless (drover-items-closed-p item)
     (or (plist-get item :goes) 'keep)))
+
+(defun drover-items-given-whole-p (list ids)
+  "Return non-nil when a call that gave the items of IDS gave LIST as a whole.
+IDS holds the number each item given had, nil for one given without,
+which the call added; LIST is the list as kept.  A call gives a list as
+a whole when it adds an item, or gives every item the list holds: the
+list then shows in the session's view (see `drover-items-table').  A
+call that updates some items of a longer list shows nothing, as an
+agent updating its list after each item would show the whole table each
+time."
+  (and ids
+       (or (memq nil ids)
+           (seq-every-p (lambda (item) (memql (plist-get item :id) ids))
+                        (plist-get list :items)))
+       t))
+
+(defun drover-items-call-whole-p (list ids)
+  "Return non-nil when a call seen in a transcript gave LIST as a whole.
+IDS is as for `drover-items-given-whole-p'; LIST is the list as it is
+now, which may hold items added since, by a later call or by a piece
+handed over.  A call adding an item gave it whole.  One naming every
+item up to the highest it gives did when LIST was last given whole up
+to that number (its :whole), or, for a list an older drover kept,
+which tells none, when it names every item."
+  (and ids
+       (or (memq nil ids)
+           (let ((top (apply #'max ids))
+                 (whole (plist-get list :whole)))
+             (and (if whole (eql top whole) t)
+                  (seq-every-p (lambda (item)
+                                 (or (memql (plist-get item :id) ids)
+                                     (and whole (> (plist-get item :id) top))))
+                               (plist-get list :items)))))
+       t))
+
+(defun drover-items--leaves (item)
+  "Return where ITEM goes when it leaves its session, else nil.
+A subagent, a new session, a fork or later: one that stays, or that is
+done or decided, leaves for nowhere."
+  (let ((goes (drover-items-goes item)))
+    (and goes (not (eq goes 'keep)) goes)))
 
 (defun drover-items-chosen-by (item)
   "Return who chose where ITEM goes: `user', or `default' while it stays unchosen."
@@ -742,6 +788,64 @@ would show no session meanwhile.  Fetched, it has what depends on
         (format "[[%s][%s]]" (car link) (cdr link))
       (format "[[%s]]" (car link)))))
 
+(defun drover-items--quote-line (text)
+  "Return TEXT on one line, without its properties, blanks counting as one."
+  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (substring-no-properties (format "%s" (or text ""))))))
+
+(defun drover-items--quote-item (item)
+  "Return ITEM, of a list, as a prompt quotes it: an entry of a list.
+Its number, its status in a word and its title, whole, on a line; then,
+each on a line of its own under it, what it has of: its link, as the
+item holds it; its Org heading, a link to it by its ID; where it goes,
+when it leaves its session; the sessions
+that took it or serve its heading, each a link followed by its status;
+its next step; its note.  No icon, and nothing cut."
+  (let ((sessions (seq-take (drover-items-sessions item) 10))
+        (leaves (drover-items--leaves item)))
+    (string-join
+     (delq nil
+           (list (format "- Item %d, %s: %s" (plist-get item :id) (drover-items-item-status item)
+                         (drover-items--quote-line (plist-get item :title)))
+                 (when-let* ((link (drover-items-link-text item)))
+                   (concat "  Link: " (drover-items--quote-line link)))
+                 (when-let* ((id (plist-get item :heading)))
+                   (concat "  Heading: "
+                           (if-let* ((title (car (drover-items-heading-told item))))
+                               (format "[[id:%s][%s]]" id
+                                       (string-replace "]" ")" (string-replace "[" "(" (drover-items--quote-line title))))
+                             (format "[[id:%s]]" id))))
+                 (and leaves
+                      (concat "  Goes: " (alist-get leaves drover-items--destination-labels)))
+                 (and sessions
+                      (concat "  Sessions: " (mapconcat #'drover-items--table-session sessions "; ")))
+                 (when-let* ((next (plist-get item :next))
+                             ((not (string-blank-p next))))
+                   (concat "  Next: " (drover-items--quote-line next)))
+                 (when-let* ((note (plist-get item :note))
+                             ((not (string-blank-p note))))
+                   (concat "  Note: " (drover-items--quote-line note)))))
+     "\n")))
+
+(defun drover-items-quote (session list items)
+  "Return ITEMS, of LIST, the list of SESSION, as a prompt quotes them.
+Nil for no item.  A line naming the session as a quote of its own
+buffer does, by its link, of whatever host, else by its title, LIST's
+once SESSION is gone; then an entry an item, in ITEMS's order (see
+`drover-items--quote-item').  The same text wherever the items are
+quoted from: the side list, or the table of a session's buffer."
+  (when items
+    (let ((drover-items--serving
+           (or drover-items--serving
+               (and (seq-some (lambda (item) (not (drover-items--there item))) items)
+                    (drover-items--serving-table)))))
+      (concat "From agent session "
+              (or (and session (drover-session-link session))
+                  (format "\"%s\"" (drover-items--quote-line
+                                     (if session (drover-session-display-title session) (plist-get list :title)))))
+              ":\n"
+              (mapconcat #'drover-items--quote-item items "\n")
+              "\n\n"))))
+
 (defun drover-items--refresh (list &optional known)
   "Bring the statuses of the items of LIST with a heading up to date.
 As their headings tell them now (see `drover-items-item-status'), and
@@ -819,7 +923,7 @@ are brought up to date then, and kept."
 ;; The user reads a list in the conversation too, where a row can be
 ;; selected and quoted: drover renders the list as a Markdown table,
 ;; from what it holds, and shows it in the session's own view once its
-;; agent gave the list and asked for a review.  The tools of
+;; agent gave the list.  The tools of
 ;; `drover-anvil' answer with the same table.  A front end shows it as
 ;; it can: OpenCode's buffer under the call (see `drover-opencode'), a
 ;; Claude Code terminal through a hook (etc/drover-items-hook.mjs).
@@ -833,6 +937,14 @@ rows, and for a hundred short ones.")
 
 (defconst drover-items--table-header "| # | Status | Item | Next |\n|---|---|---|---|"
   "The first two lines of the table of a list of items.")
+
+(defconst drover-items--table-glue "\u2007"
+  "What stands between the icon of a status and its word in the table.
+A figure space, at which no line breaks: a renderer that fits a table
+to a window narrows a column down to its longest word, and broke the
+cell between the icon and the word, on two lines.  As one word, the
+cell keeps its column as wide as it is, and the other columns wrap.
+Emacs draws it as a space, unlike a no-break space, which it underlines.")
 
 (defconst drover-items--table-sessions 3
   "The sessions of an item named in its row of the table at most.")
@@ -871,22 +983,31 @@ it.  Then its status, an archived one told so."
 (defun drover-items--table-row (item)
   "Return the row of ITEM, of a list, in the table of its list.
 Its number; the icon of its status, as the side list shows it (see
-`drover-items-status-icons'), then the status in a word; its title, the
+`drover-items-status-icons'), then the status in a word, one word with
+the icon (see `drover-items--table-glue'), then, for an item that
+leaves its session, the icon of where it goes, as the side list shows
+it (see `drover-items-destination-icons'); its title, the
 text of its link when it has one, in the form the item holds the link;
 then the sessions that took it or serve its heading, each a link to the
 session followed by its status, the first `drover-items--table-sessions'
 named, and its next step, while it is open or blocked."
   (let* ((status (drover-items-item-status item))
          (icon (alist-get status drover-items-status-icons))
+         (leaves (drover-items--leaves item))
+         (goes (and leaves (alist-get leaves drover-items-destination-icons)))
          (sessions (drover-items-sessions item))
          (named (seq-take sessions drover-items--table-sessions))
          (more (- (length sessions) (length named)))
          (next (and (memq status '(open blocked)) (drover-bound-line (plist-get item :next) 300))))
     (format "| %d | %s | %s | %s |"
             (plist-get item :id)
-            (drover-items--table-cell (if (and (stringp icon) (not (string-blank-p icon)))
-                                          (format "%s %s" icon status)
-                                        (symbol-name status)))
+            (drover-items--table-cell
+             (concat (if (and (stringp icon) (not (string-blank-p icon)))
+                         (format "%s%s%s" icon drover-items--table-glue status)
+                       (symbol-name status))
+                     (if (and (stringp goes) (not (string-blank-p goes)))
+                         (concat drover-items--table-glue goes)
+                       "")))
             (drover-items--table-cell (drover-items--table-link (car (plist-get item :link)) (plist-get item :title)))
             (drover-items--table-cell
              (string-join
@@ -1011,30 +1132,15 @@ which stops by itself once no list is shown nor followed."
     (setq drover-items--fresh-timer
           (run-at-time drover-items-fresh-interval nil #'drover-items--keep-fresh))))
 
-;;;; Reviews
+;;;; Telling of a change
 
 (defun drover-items--session-keys (key)
   "Return the keys of the live sessions showing the conversation KEY."
   (or (copy-sequence (gethash key (drover--index-engines (drover-index))))
       (and (drover-index-session key) (list key))))
 
-(defun drover-items-review-since (session)
-  "Return since when the list of SESSION waits for the user's review, or nil.
-The value of `drover-list-review-function', called for every row a list
-draws: a lookup, and nil until the lists were read.  A session of
-another host tells what its host told of its reviews (see
-`drover-remote-items-review-since')."
-  (if (drover-session-host session)
-      (and (featurep 'drover-remote-items)
-           (drover-remote-items-review-since session))
-    (and (drover-items--loaded-p)
-         (plist-get (gethash (drover--conversation-key session) (drover-items--table-lists drover-items--table))
-                    :asked))))
-
 (defun drover-items--changed (key)
-  "Note that the list of the conversation KEY changed: tell views and lists.
-The rows of its sessions are drawn again, which show whether its review
-waits (see `drover-list-review-function')."
+  "Note that the list of the conversation KEY changed: tell views and lists."
   (when-let* ((keys (drover-items--session-keys key)))
     (drover-views-changed keys))
   (drover-run-hook-reporting 'drover-items-changed-hook key))
@@ -1329,15 +1435,16 @@ a link to an ID, or a heading, names a heading that must be found."
     (setq item (plist-put item :heading-title nil)))
   (drover-items--bound (plist-put item :updated now)))
 
-(defun drover-items-set (session items review)
+(defun drover-items-set (session items &optional call)
   "Keep ITEMS, checked by `drover-items-check', in SESSION's list; return it.
 An item with an :id updates the item of that number, the fields it
 gives replacing those it had; another is added, its number the next
 one.  The items ITEMS do not give stay.  Done and decided items make
 room for new ones past `drover-items-limit', the oldest first.  With
-REVIEW, the user is asked to review the list, unless asked already:
-the rows of SESSION show so (see `drover-items-review-since'), and
-SESSION needs the user no more for it.  The file is written before this
+CALL, ITEMS are those a call of an agent's tool gave: one that gave the
+list as a whole is noted on it (:whole), for the session's view to tell
+that call in a transcript (see `drover-items-call-whole-p').  The file
+is written before this
 returns; signal an error, keeping nothing, when it cannot be.  SESSION
 is one of this host: the list of another's is given to its host."
   (when (drover-session-host session)
@@ -1346,7 +1453,7 @@ is one of this host: the list of another's is given to its host."
   (let* ((table (drover-items-load))
          (key (drover-items--key session))
          (old (gethash key (drover-items--table-lists table)))
-         (list (if old (copy-tree old) (list :key key :next 1 :items nil :asked nil)))
+         (list (if old (copy-tree old) (list :key key :next 1 :items nil)))
          (now (float-time))
          (updated (seq-keep (lambda (fields) (plist-get fields :id)) items))
          (added nil))
@@ -1370,8 +1477,9 @@ is one of this host: the list of another's is given to its host."
                                  over)))
           (setq kept (seq-remove (lambda (item) (memq item dropped)) kept))))
       (setf (plist-get list :items) kept))
-    (when (and review (not (plist-get list :asked)))
-      (setf (plist-get list :asked) now))
+    (when (and call (drover-items-given-whole-p list (mapcar (lambda (fields) (plist-get fields :id)) items)))
+      (setf (plist-get list :whole)
+            (apply #'max 0 (mapcar (lambda (item) (plist-get item :id)) (plist-get list :items)))))
     (setf (plist-get list :updated) now
           (plist-get list :title) (drover-bound-line (format "%s" (drover-session-display-title session)) 300))
     (puthash key list (drover-items--table-lists table))
@@ -1433,8 +1541,8 @@ nil for none: that item records TARGET as its session, or, when it has
 a heading, TARGET is linked to the heading as its task (see
 `drover-task-link'), which then tells it; without one, or when the list
 no longer holds it, a new item, open, titled from PIECE, records
-TARGET.  A session without a list gets one.  Nobody is asked to review
-the list.  Return a plist: :number and :title, the item's, :added,
+TARGET.  A session without a list gets one.  Return a plist: :number
+and :title, the item's, :added,
 non-nil for a new item, :heading, the Org ID of its heading when that
 tells TARGET; signal an error when the list cannot keep it."
   (let* ((list (drover-items-list-of session))
@@ -1446,13 +1554,13 @@ tells TARGET; signal an error when the list cannot keep it."
       (drover-items--changed (drover-items--key session))
       (list :number (plist-get item :id) :title (plist-get item :title) :heading heading))
      (item
-      (drover-items-set session (list (list :id (plist-get item :id) :session target)) nil)
+      (drover-items-set session (list (list :id (plist-get item :id) :session target)))
       (list :number (plist-get item :id) :title (plist-get item :title)))
      (t
       (let ((fields (list :title (drover-items--piece-title piece) :status 'open :session target)))
         (when-let* ((why (drover-items--room-problem list (list fields))))
           (error "%s" why))
-        (let* ((kept (drover-items-set session (list fields) nil))
+        (let* ((kept (drover-items-set session (list fields)))
                (added (car (last (plist-get kept :items)))))
           (list :number (plist-get added :id) :title (plist-get added :title) :added t)))))))
 
@@ -1520,8 +1628,14 @@ of :number, :title, :added and :heading, or with (:failure WHY)."
 ;; sidebar's do; the lines of a body begin with an invisible character
 ;; (`drover-list--line-start'), so that a hidden body draws nothing.
 
+(defvar drover-prompt-quote-function)
+
 (defclass drover-items-item-section (magit-section) ()
   "The section of an item in the side list of items; its value is its number.")
+
+(defclass drover-items-note-section (magit-section) ()
+  "The section of a line of the side list that is no item.
+Its value names what the line says: `none', `there' or `no-session'.  A row as an item's is, so that point reaches it.")
 
 (defvar-local drover-items--view-key nil
   "The key of the list the side list shows, or nil while it shows no session.
@@ -1530,9 +1644,6 @@ The key of a conversation of this host, or of a session of another (see
 
 (defvar-local drover-items--view-session nil
   "The key of the session the side list shows the list of, or nil.")
-
-(defvar-local drover-items--view-title nil
-  "The title of the session the side list shows the list of.")
 
 (defvar-local drover-items--sought nil
   "IDs of headings the side list looked for with ripgrep, a hash table.")
@@ -1624,11 +1735,11 @@ See `drover-items-status-icons'."
   (drover-items--glyph drover-items-status-icons status (drover-items--status-face status)))
 
 (defun drover-items--goes-glyph (item)
-  "Return the icon of where ITEM goes, or nil for one that goes nowhere.
+  "Return the icon of where ITEM goes, or nil for one that stays or goes nowhere.
 In `opencode-setting-chosen' while the session is still to be told (see
 `drover-items--to-send-p'), which applying does, else dimmed, in
 `opencode-setting-inherited'.  See `drover-items-destination-icons'."
-  (when-let* ((goes (drover-items-goes item)))
+  (when-let* ((goes (drover-items--leaves item)))
     (drover-items--glyph drover-items-destination-icons goes
                          (if (drover-items--to-send-p item) 'opencode-setting-chosen 'opencode-setting-inherited))))
 
@@ -1645,17 +1756,23 @@ With when its session was told, or that applying is to tell it."
            (format "%s, once applied" (alist-get goes drover-items--destination-labels)))
           (t (alist-get goes drover-items--destination-labels)))))
 
+(defun drover-items--session-words (session)
+  "Return how SESSION, which took an item or serves its heading, stands, in words.
+\"archived\" for one archived, else the label of its status."
+  (if (drover-session-archived session)
+      "archived"
+    (opencode-session-status-label (drover-session-status session))))
+
 (defun drover-items--session-glyph (session)
   "Return the glyph of SESSION, which took an item or serves its heading.
 That of its status, as lists draw it, or the archive's glyph for one
-archived; its tooltip names it."
+archived, dimmed (`opencode-session-archived'); its tooltip names the
+session and tells how it stands, in words."
   (propertize (if (drover-session-archived session)
                   (opencode-archived-glyph)
                 (opencode-session-status-glyph (drover-session-status session)))
               'help-echo (format "%s: %s" (drover-list--one-line (drover-session-display-title session))
-                                 (if (drover-session-archived session)
-                                     "archived"
-                                   (opencode-session-status-label (drover-session-status session))))))
+                                 (drover-items--session-words session))))
 
 (defconst drover-items--sessions-shown 3
   "Sessions of an item whose glyphs a line shows at most.")
@@ -1663,9 +1780,9 @@ archived; its tooltip names it."
 (defun drover-items--metrics (items)
   "Return the measures the lines of ITEMS are drawn with, as a plist.
 :width, the pixels a line may take; :space, the width of a space;
-:char, that of an average character; :goes-cell, :status-cell and
-:session-cell, the cells of the icons of where items go, of their
-statuses and of the sessions serving them (see `drover-list--cell'), so
+:char, that of an average character; :status-cell, :goes-cell and
+:session-cell, the cells of the icons of statuses, of where items go
+and of the sessions serving them (see `drover-list--cell'), so
 that titles line up whatever the icons; :number, the width of the
 widest number; :title-start, where titles begin."
   (let* ((space (drover-list--pixel-width " "))
@@ -1689,8 +1806,8 @@ widest number; :title-start, where titles begin."
           :status-cell status-cell
           :session-cell session-cell
           :number number
-          :title-start (+ (car goes-cell) (cdr goes-cell) space
-                          (car status-cell) (cdr status-cell) space
+          :title-start (+ (car status-cell) (cdr status-cell) space
+                          (car goes-cell) (cdr goes-cell) space
                           number space))))
 
 (defun drover-items--number-text (item)
@@ -1709,8 +1826,10 @@ Its title, its status, where it goes and its next step."
 
 (defun drover-items--line (item metrics)
   "Return the line of ITEM, drawn with METRICS, and whether its title is whole.
-As (LINE . WHOLE).  The icon of where it goes, the icon of its status,
-its number, dimmed, then its title, cut to the room left as the sidebar
+As (LINE . WHOLE).  The icon of its status, the icon of where it goes
+when it leaves its session, in a cell left blank for one that stays, so
+that numbers and titles line up, its number, dimmed, then its title,
+cut to the room left as the sidebar
 cuts its rows, and at the end of the line the glyphs of its sessions,
 the one that took it and those serving its heading (see
 `drover-items-sessions'), `drover-items--sessions-shown' at most, then
@@ -1719,11 +1838,11 @@ how many more."
          (space (plist-get metrics :space))
          (title-start (plist-get metrics :title-start))
          (number (drover-items--number-text item))
-         (prefix (concat (drover-list--in-cell (or (drover-items--goes-glyph item) "") (plist-get metrics :goes-cell))
-                         " "
-                         (propertize (drover-list--in-cell (drover-items--status-glyph (drover-items-item-status item))
+         (prefix (concat (propertize (drover-list--in-cell (drover-items--status-glyph (drover-items-item-status item))
                                                            (plist-get metrics :status-cell))
                                      'help-echo (symbol-name (drover-items-item-status item)))
+                         " "
+                         (drover-list--in-cell (or (drover-items--goes-glyph item) "") (plist-get metrics :goes-cell))
                          " "
                          (drover-list--pad (- (plist-get metrics :number) (drover-list--pixel-width number)))
                          number
@@ -1756,7 +1875,10 @@ how many more."
   "Return the details of ITEM, as a list of (LABEL TEXT LINES FACE).
 What its line cuts or leaves out: its title, unless WHOLE, where it
 goes and its status in words, its next step, its note, its link, its
-heading, its sessions and the place of its heading.  TEXT
+heading, its sessions and the place of its heading.  A session shows
+its glyph, how it stands in words, which the glyph alone does not tell,
+then its title, dimmed for one archived, on a line of its own where
+the window is too narrow for both.  TEXT
 takes at most LINES lines, wrapped; FACE, if any, is that of TEXT."
   (let ((told (drover-items-heading-told item))
         (details nil))
@@ -1779,9 +1901,12 @@ takes at most LINES lines, wrapped; FACE, if any, is that of TEXT."
                          (concat (or (car told) (plist-get item :heading)) ", not found")))
            2 (and (not (cdr told)) 'drover-dim))
       (dolist (session (drover-items-sessions item))
-        (add "Session" (concat (drover-items--session-glyph session) " "
-                               (drover-list--one-line (drover-session-display-title session)))
-             1))
+        (add "Session" (let ((title (drover-list--one-line (drover-session-display-title session))))
+                         (concat (drover-items--session-glyph session) " "
+                                 (drover-face (downcase (drover-items--session-words session)) 'drover-dim)
+                                 (drover-face " · " 'drover-dim)
+                                 (if (drover-session-archived session) (drover-face title 'drover-dim) title)))
+             2))
       (add "Place" (plist-get (plist-get item :place) :name) 2))
     (nreverse details)))
 
@@ -1816,40 +1941,53 @@ begins with `drover-list--line-start'."
           (dolist (text texts)
             (line (drover-list--align text-x) text)))))))
 
-(defun drover-items--session-line (record title metrics)
-  "Return the line naming the session whose list shows, drawn with METRICS.
-RECORD is its session, nil once it is gone; TITLE its title, as it was
-last shown.  The glyph of its status, as lists draw it, then its title,
-as a heading, cut to the window."
-  (drover-list--truncate
-   (concat (if record
-               (concat (drover-list--icon (opencode-session-status-glyph (drover-session-status record))) " ")
-             "")
-           (drover-face (drover-list--one-line (or title "A session")) (if record 'drover-heading '(drover-dim drover-heading))))
-   (plist-get metrics :width)))
-
 (defun drover-items--note-line (text metrics &optional face)
   "Return TEXT as a line of the side list saying something, cut to METRICS.
 In FACE, dimmed by default."
   (drover-list--truncate (drover-face text (or face 'drover-dim)) (plist-get metrics :width)))
 
-(defun drover-items--review-line (metrics)
-  "Return the line telling that the list waits for the user's review.
-Cut to METRICS."
-  (drover-list--truncate
-   (concat (if (string-empty-p drover-list-review-icon)
-               ""
-             (concat (drover-list--icon (drover-face drover-list-review-icon 'drover-list-review)) " "))
-           (drover-face "Waits for your review" 'drover-list-review))
-   (plist-get metrics :width)))
-
 ;;;;; Drawing
+
+(defun drover-items--rows ()
+  "Return the sections of the rows of the side list, in order.
+Those of its items, and of the lines saying something of the list."
+  (and magit-root-section (oref magit-root-section children)))
 
 (defun drover-items--sections ()
   "Return the sections of the items of the side list, in order."
-  (and magit-root-section
-       (seq-filter (lambda (section) (cl-typep section 'drover-items-item-section))
-                   (oref magit-root-section children))))
+  (seq-filter (lambda (section) (cl-typep section 'drover-items-item-section))
+              (drover-items--rows)))
+
+(defun drover-items--row-at-point ()
+  "Return the section of the row of the side list at point, or nil."
+  (let ((section (magit-current-section)))
+    (while (and section (oref section parent) (not (eq (oref section parent) magit-root-section)))
+      (setq section (oref section parent)))
+    (and section (not (eq section magit-root-section)) section)))
+
+(defun drover-items--quote-region (start end)
+  "Return the items of the side list between START and END, quoted.
+As a prompt quotes them.  The value of `drover-prompt-quote-function'
+in the side list: each item whose line or details the region touches,
+whole and once, shown with its details or not, as `drover-items-quote'
+writes them; nil when it touches none, as on a line that is no item."
+  (when-let* ((key (drover-items--shown-key))
+              (list (drover-items--list key))
+              (numbers (seq-keep (lambda (section)
+                                   (and (<= (oref section start) end)
+                                        (> (oref section end) start)
+                                        (oref section value)))
+                                 (drover-items--sections))))
+    (drover-items-quote (drover-items--view-record) list
+                        (seq-filter (lambda (item) (memql (plist-get item :id) numbers))
+                                    (plist-get list :items)))))
+
+(defun drover-items--insert-note (value &rest lines)
+  "Insert LINES as a row of the side list that is no item, named VALUE.
+A section of its own, as an item's line is: point reaches it, where its
+highlight shows it, as it reaches every line of the side list."
+  (magit-insert-section (drover-items-note-section value)
+    (drover-list--insert-heading (string-join lines "\n"))))
 
 (defun drover-items--section (number)
   "Return the section of the item NUMBER in the side list, or nil."
@@ -1888,14 +2026,16 @@ The headings of another host's list are that host's to look for."
                                            (drover-items--draw)))))))))))
 
 (defun drover-items--draw ()
-  "Draw the side list anew for the session it shows, point kept on its item.
+  "Draw the side list anew for the session it shows, point kept on its row.
 What follows the user and the sessions is set up again, should it have
 been lost while the side list lived (see `drover-items--watch').
-The session's line, then, while its list waits for a review, a line
-saying so, then a line per item (see `drover-items--line'), its details
-under it, hidden unless they showed; a session without a list has one
-line saying so, and so has a session of another host whose list is not
-read yet, or cannot be (see `drover-items--there-note').  Such a list
+A line per item (see `drover-items--line'), its details under it,
+hidden unless they showed; a session without a list has one line
+saying so, and so
+has a session of another host whose list is not read yet, or cannot be
+\(see `drover-items--there-note').  The session is not named: the side
+list shows the list of the session the user is on.  Every line that is
+no item is a row too (see `drover-items--insert-note').  Such a list
 is asked of its host whenever the side list is drawn without it (see
 `drover-items--want-there'), whatever the host could tell as the session
 was first shown."
@@ -1911,7 +2051,7 @@ was first shown."
                  (and key (drover-items--list key))))
          (items (plist-get list :items))
          (windows (get-buffer-window-list nil 'nomini t))
-         (here (drover-items--id-at-point))
+         (here (when-let* ((row (drover-items--row-at-point))) (oref row value)))
          (starts (mapcar (lambda (window)
                            (cons window (count-lines (point-min) (window-start window))))
                          windows))
@@ -1925,9 +2065,6 @@ was first shown."
       (drover-items--told-changed list))
     (when list
       (drover-items-want-archived list))
-    (when record
-      (setq drover-items--view-title
-            (drover-bound-line (format "%s" (drover-session-display-title record)) 200)))
     (drover-items-with-serving
       (let ((metrics (drover-items--metrics items))
             ;; Its session not listed now is drawn again once it is.
@@ -1946,34 +2083,30 @@ was first shown."
         (magit-insert-section (drover-items-root)
           (cond
            ((null drover-items--view-session)
-            (insert (drover-items--note-line "No session" metrics) "\n"))
+            (drover-items--insert-note 'no-session (drover-items--note-line "No session" metrics)))
+           ((and (null list) there)
+            ;; Why another host tells no list may take several lines.
+            (apply #'drover-items--insert-note 'there
+                   (mapcar (lambda (line) (drover-face line 'drover-dim))
+                           (drover-list--wrap (drover-items--there-note key record) (plist-get metrics :width) 6))))
+           ((null items)
+            (drover-items--insert-note 'none (drover-items--note-line "No items" metrics)))
            (t
-            (insert (drover-items--session-line record (or drover-items--view-title (plist-get list :title)) metrics)
-                    "\n")
-            (cond
-             ((and (null list) there)
-              ;; Why another host tells no list may take several lines.
-              (dolist (line (drover-list--wrap (drover-items--there-note key record) (plist-get metrics :width) 6))
-                (insert (drover-face line 'drover-dim) "\n")))
-             ((null items)
-              (insert (drover-items--note-line "No items" metrics) "\n"))
-             (t
-              (when (plist-get list :asked)
-                (insert (drover-items--review-line metrics) "\n"))
-              (dolist (item items)
-                (pcase-let ((`(,line . ,whole) (drover-items--line item metrics)))
-                  (dolist (session (drover-items-sessions item))
-                    (push (drover-session-key session) keys))
-                  (magit-insert-section (drover-items-item-section (plist-get item :id)
-                                                                   (not (memq (plist-get item :id) shown)))
-                    (drover-list--insert-heading line)
-                    (drover-items--insert-details item metrics whole)))))))))
+            (dolist (item items)
+              (pcase-let ((`(,line . ,whole) (drover-items--line item metrics)))
+                (dolist (session (drover-items-sessions item))
+                  (push (drover-session-key session) keys))
+                (magit-insert-section (drover-items-item-section (plist-get item :id)
+                                                                 (not (memq (plist-get item :id) shown)))
+                  (drover-list--insert-heading line)
+                  (drover-items--insert-details item metrics whole)))))))
         ;; Magit hides the bodies of the sections made hidden once told to.
         (magit-section-show magit-root-section)
         (setq drover-items--drawn
               (list (drover-fetched-serial) keys
                     (seq-keep (lambda (item) (plist-get item :heading)) items)))))
-    (let ((position (if-let* ((section (and here (drover-items--section here))))
+    (let ((position (if-let* ((section (and here (seq-find (lambda (row) (equal (oref row value) here))
+                                                           (drover-items--rows)))))
                         (oref section start)
                       (if-let* ((first (car (drover-items--sections))))
                           (oref first start)
@@ -2185,8 +2318,7 @@ for the reading that starts: it tells it already."
 And draw it.  The list of a session of another host is read from its
 host meanwhile: what that host told last shows until it answers."
   (setq drover-items--view-session (drover-session-key session)
-        drover-items--view-key (drover-items--key session)
-        drover-items--view-title (drover-bound-line (format "%s" (drover-session-display-title session)) 200))
+        drover-items--view-key (drover-items--key session))
   (clrhash drover-items--sought)
   ;; Another list: what showed its details, and where point was, are not its own.
   (let ((inhibit-read-only t))
@@ -2268,9 +2400,11 @@ side list living or not."
 ;;;; Commands of the side list
 
 (defun drover-items--move (count)
-  "Move COUNT items down the side list, up when negative."
-  (let* ((sections (drover-items--sections))
-         (current (when-let* ((here (drover-items--id-at-point))) (drover-items--section here)))
+  "Move COUNT rows down the side list, up when negative.
+A row is an item, or a line saying something of the list (see
+`drover-items--insert-note')."
+  (let* ((sections (drover-items--rows))
+         (current (drover-items--row-at-point))
          (index (and current (seq-position sections current)))
          (target (cond ((null sections) nil)
                        ((null index) (if (> count 0) (car sections) (car (last sections))))
@@ -2280,12 +2414,12 @@ side list living or not."
       (message (if (> count 0) "No next item" "No previous item")))))
 
 (defun drover-items-next (&optional count)
-  "Move to the next item, or COUNT items further."
+  "Move to the next row, an item or a line above them, or COUNT rows further."
   (interactive "p" drover-items-mode)
   (drover-items--move (or count 1)))
 
 (defun drover-items-previous (&optional count)
-  "Move to the previous item, or COUNT items back."
+  "Move to the previous row, an item or a line above them, or COUNT rows back."
   (interactive "p" drover-items-mode)
   (drover-items--move (- (or count 1))))
 
@@ -2318,16 +2452,40 @@ asked to, and what it keeps shows once it answered (see
                                       (plist-get item :id) goes)
       (drover-items-set-goes key (plist-get item :id) goes))))
 
+(defun drover-items--turned (item step)
+  "Return where ITEM goes STEP places further among the destinations, or nil.
+Nil, said in the echo area, for an item done or decided, which goes
+nowhere."
+  (if-let* ((goes (drover-items-goes item)))
+      (nth (mod (+ (seq-position drover-items-destinations goes) step) (length drover-items-destinations))
+           drover-items-destinations)
+    (message "Item %d is %s: it goes nowhere" (plist-get item :id) (drover-items-item-status item))
+    nil))
+
 (defun drover-items--turn (step)
   "Have the item at point go STEP places further among the destinations."
-  (let* ((item (drover-items--item-at-point))
-         (goes (drover-items-goes item)))
-    (if (null goes)
-        (message "Item %d is %s: it goes nowhere" (plist-get item :id) (drover-items-item-status item))
-      (let* ((position (seq-position drover-items-destinations goes))
-             (next (nth (mod (+ position step) (length drover-items-destinations)) drover-items-destinations)))
-        (drover-items--set-goes item next)
-        (message "Item %d goes %s" (plist-get item :id) (alist-get next drover-items--destination-labels))))))
+  (let ((item (drover-items--item-at-point)))
+    (when-let* ((next (drover-items--turned item step)))
+      (drover-items--set-goes item next)
+      (message "Item %d goes %s" (plist-get item :id) (alist-get next drover-items--destination-labels)))))
+
+(defun drover-items-turn (session number step)
+  "Have the item NUMBER of the list of SESSION go STEP places further.
+Among `drover-items-destinations', the user's choice, from wherever the
+list shows other than the side list, as the table of a session's
+buffer.  The list of a session of another host is its host's to
+change: it is asked to, and what it keeps shows once it answered.
+Return where the item goes now, or nil when it goes nowhere; signal a
+`user-error' when the list holds no such item."
+  (let* ((key (drover-items--key session))
+         (item (or (drover-items--find (drover-items--list key) number)
+                   (user-error "The list of %s holds no item %d" (drover-session-display-title session) number))))
+    (when-let* ((next (drover-items--turned item step)))
+      (if (drover-items--there-p key)
+          (drover-remote-items-set-goes session number next)
+        (drover-items-set-goes key number next))
+      (message "Item %d goes %s" number (alist-get next drover-items--destination-labels))
+      next)))
 
 (defun drover-items-goes-next ()
   "Have the item at point go to the next place.
@@ -2421,13 +2579,13 @@ than the click it starts with, as in the sidebar."
   "Major mode of the side list of the items of a session.
 \\<drover-items-mode-map>
 It shows the list of the session you are on, of this host or another,
-in the look of the sidebar: the session, then an item a line.  Each
-line begins with the
-icon of where the item goes (see `drover-items-destination-icons'),
-then the icon of its status (`drover-items-status-icons'), its number
-and its title; at its end, the glyphs of its sessions, the one that
+in the look of the sidebar: an item a line.  Each
+line begins with the icon of the item's status
+\(`drover-items-status-icons'), then, for an item that leaves the
+session, the icon of where it goes (`drover-items-destination-icons'),
+its number and its title; at its end, the glyphs of its sessions, the one that
 took it and those serving its heading, as lists draw their statuses.
-\\[drover-items-next] and \\[drover-items-previous] move between items.
+\\[drover-items-next] and \\[drover-items-previous] move between the lines.
 \\[drover-items-goes-next] and \\[drover-items-goes-previous] change where the item at point goes:
 it stays here, runs in a subagent of the session, goes to a new
 session, to a fork of the session, or is saved for later; one done or
@@ -2446,6 +2604,7 @@ headings again, and \\[drover-items-quit] hides the side list, the choices kept.
   (setq-local drover-session-at-point-function #'drover-items--session-at-point)
   (setq-local drover-main-window-function #'drover-list--target-window)
   (setq-local magit-section-cache-visibility nil)
+  (setq-local drover-prompt-quote-function #'drover-items--quote-region)
   (drover-list-sidebar-look)
   (add-hook 'window-size-change-functions #'drover-items--window-changed nil t)
   (add-hook 'window-buffer-change-functions #'drover-items--window-changed nil t)
@@ -2592,9 +2751,8 @@ KEY is the key of the list's conversation."
 One prompt tells it of each item it is to be told of (see
 `drover-items--to-send-p' and `drover-items-prompt'), as the prompt of
 a hand-off goes (see `drover-handoff-send').  Those items are marked
-sent, and the list no longer waits for a review; with none to tell of,
-nothing is sent, and the review is over all the same.  Return (COUNT
-. WAITS): how many items SESSION is told of, and non-nil when its
+sent; with none to tell of, nothing is sent.  Return (COUNT . WAITS):
+how many items SESSION is told of, and non-nil when its
 prompt waits for its turn to end."
   (let* ((list (drover-items--list key))
          (now (float-time))
@@ -2608,8 +2766,7 @@ prompt waits for its turn to end."
                         (plist-put item :sent (cons (drover-items-goes item) now))
                       item))
                   (plist-get list :items)))
-    (setf (plist-get list :asked) nil
-          (plist-get list :updated) now)
+    (setf (plist-get list :updated) now)
     (drover-items--keep)
     (drover-items--changed key)
     (cons (length sending) waits)))
@@ -2657,6 +2814,14 @@ with its reason (see `drover-remote-items-apply')."
 
 (defun drover-items-apply ()
   "Apply where the items of the list the side list shows go.
+See `drover-items-apply-session'."
+  (interactive nil drover-items-mode)
+  (unless (drover-items--shown-key)
+    (user-error "No list of items here"))
+  (drover-items-apply-session (or (drover-items--view-record) (user-error "The session of this list is gone"))))
+
+(defun drover-items-apply-session (session)
+  "Apply where the items of the list of SESSION go.
 Where the heading of each item saved for later goes, with no heading
 yet, is asked first, as Org's refile asks a place, the place chosen
 last offered (see `drover-handoff-read-place'); an item going to a
@@ -2664,17 +2829,14 @@ subagent, to a new session or to a fork gets no heading, and no place
 is asked for it.  Then one prompt tells the session where each of those
 items goes (see `drover-items-prompt'), as the prompt of a hand-off
 goes: out of every window, never over a draft, and once a running turn
-ended.  The items it told of are marked sent, and the list no longer
-waits for a review.  With no item to tell of, nothing is sent: the
-review is over.  Drover writes no heading.
+ended.  The items it told of are marked sent.  With no item to tell
+of, nothing is sent.  Drover writes no heading.
 
 The list of a session of another host is applied by its host, which
 keeps it: the places are asked here, headings alone, and go there by
 their Org IDs; that host tells its session, and what it did, or why it
 refused, is told once it answers (see `drover-items--apply-there')."
-  (interactive nil drover-items-mode)
-  (let* ((key (or (drover-items--shown-key) (user-error "No list of items here")))
-         (session (or (drover-items--view-record) (user-error "The session of this list is gone")))
+  (let* ((key (drover-items--key session))
          (title (drover-bound-line (format "%s" (drover-session-display-title session)) 80))
          (list (or (drover-items--list key)
                    ;; Another host's, not read: why, as the side list says.
@@ -2699,18 +2861,8 @@ refused, is told once it answers (see `drover-items--apply-there')."
 ;;;; Restoring
 
 (defun drover-items-restore ()
-  "Read the lists, as drover first starts, and have lists tell their reviews.
-The rows of the sessions whose lists wait for the user's review are
-drawn again: the backends listed them before the lists were read (see
-`drover--kept-modules')."
-  (let ((keys nil))
-    (maphash (lambda (key list)
-               (when (plist-get list :asked)
-                 (setq keys (append (drover-items--session-keys key) keys))))
-             (drover-items--table-lists (drover-items-load)))
-    (drover-views-changed keys)))
-
-(setq drover-list-review-function #'drover-items-review-since)
+  "Read the lists, as drover first starts."
+  (drover-items-load))
 
 ;; Loaded over the drover that showed each list in a buffer of its own,
 ;; those buffers go: the side list shows their lists.
@@ -2740,12 +2892,8 @@ Hidden, it is drawn as a window shows it."
   (run-with-idle-timer 1 nil #'drover-items--redraw-loaded))
 
 (defun drover-items-unload-function ()
-  "Stop telling lists of reviews, and following the user.
+  "Stop following the user and the sessions.
 The lists stay in their file."
-  (when (eq drover-list-review-function #'drover-items-review-since)
-    (setq drover-list-review-function
-          ;; The reviews other hosts told are still told.
-          (and (fboundp 'drover-remote-items--row-review) #'drover-remote-items--row-review)))
   (remove-hook 'drover-items-changed-hook #'drover-items--refresh-views)
   (drover-items--unwatch t)
   (when (timerp drover-items--fresh-timer)

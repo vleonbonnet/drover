@@ -129,6 +129,7 @@
 (declare-function opencode-service-remote-p "opencode-common" (&optional service))
 (defvar opencode--buffer-service)
 (defvar opencode-tool-result-functions)
+(defvar opencode-tool-summary-functions)
 (declare-function opencode-refresh-block "opencode-blocks" (overlay))
 (declare-function opencode-catalog-fetch "opencode-session" (kind callback &optional directory else))
 (declare-function opencode-catalog "opencode-session" (kind &optional directory))
@@ -142,6 +143,12 @@
 (declare-function opencode-execute-call-name "opencode-blocks" (path))
 (declare-function drover-items-table "drover-items" (items))
 (declare-function drover-items-list-of "drover-items" (session))
+(declare-function drover-items-call-whole-p "drover-items" (list ids))
+(declare-function drover-items-turn "drover-items" (session number step))
+(declare-function drover-items-apply-session "drover-items" (session))
+(declare-function opencode-block-at "opencode-blocks" (position))
+(declare-function drover-items-quote "drover-items" (session list items))
+(defvar drover-prompt-quote-function)
 (declare-function drover-remote-items-want "drover-remote-items" (key))
 
 ;; Scheduling is drover's, loaded as the user schedules.
@@ -2654,14 +2661,21 @@ such as \"C-\\=' A\" (see `drover-dispatch-keys').  For
 ;; after: drover shows the list in the conversation, as the table of
 ;; `drover-items-table', which the user reads and quotes from there.
 ;; In an OpenCode buffer, the table is what the call shows as its
-;; result, open (opencode.el's `opencode-tool-result-functions').
+;; result (opencode.el's `opencode-tool-result-functions'): open while
+;; its turn is the latest, then closed with its turn as any other call,
+;; and shown again when the call is opened.  The line of the call tells
+;; how many items it gave rather than the items themselves, its
+;; arguments (`drover-opencode--items-summary').
 ;;
 ;; The service tells a client nothing of what a tool called from a code
 ;; mode program returned, and an Anvil tool is called so.  So the table
 ;; is not the call's answer: it is the list as drover holds it now,
 ;; shown under the last call in the buffer that gave the session's own
-;; list and asked for a review, and drawn again as that list changes,
-;; in the buffers of its session alone.
+;; list as a whole, and drawn again as that list changes, in the
+;; buffers of its session alone.  A call gives a list as a whole when
+;; it adds an item or gives every item the list holds; one updating
+;; some items of a longer list shows nothing, and leaves the table
+;; where it is (see `drover-items-call-whole-p').
 ;; One table shows in a buffer, where the list was last given; the
 ;; calls before it show as any other.  The list of a session of another
 ;; host, shown here in a buffer of that host's service, is the one that
@@ -2683,28 +2697,47 @@ they gave, as a table, in the session's buffer (see
 (defvar drover-opencode--items-buffers nil
   "The OpenCode buffers whose calls showing a list are to be drawn again.")
 
-(defun drover-opencode--items-asked-p (input session)
-  "Return non-nil when a call given INPUT asked for a review of SESSION's list.
-INPUT is the call's, as opencode.el reads it, a false value read as nil:
-its review is asked unless told false, and its list is SESSION's unless
-its key names another session."
-  (let ((review (assq 'review input))
-        (key (alist-get 'key input))
+(defun drover-opencode--items-ids (input)
+  "Return the number each item INPUT gives has, nil for one without, as a list.
+INPUT is a call's, as opencode.el reads it: its items are an array of
+objects, or a string holding one in JSON, as some clients send arrays."
+  (let ((items (alist-get 'items input)))
+    (when (stringp items)
+      (setq items (condition-case nil
+                      (json-parse-string items :object-type 'alist :array-type 'list
+                                         :null-object nil :false-object nil)
+                    (error nil))))
+    (mapcar (lambda (item)
+              (let ((id (and (consp item) (alist-get 'id item))))
+                (cond ((natnump id) id)
+                      ((and (stringp id) (string-match-p "\\`[0-9]+\\'" id)) (string-to-number id)))))
+            (and (sequencep items) (append items nil)))))
+
+(defun drover-opencode--items-shows-p (input session list)
+  "Return non-nil when a call given INPUT shows LIST, the list of SESSION.
+INPUT is the call's, as opencode.el reads it.  The call gave SESSION's
+own list, its key naming no other session, and gave it as a whole: it
+added an item, or gave every item LIST held (see
+`drover-items-call-whole-p').  The rule of the tool's answer, which a
+buffer never has for a call a code mode program made."
+  (let ((key (alist-get 'key input))
         (id (drover-session-id session)))
-    (and (or (null review) (cdr review))
-         (or (not (stringp key))
+    (and (or (not (stringp key))
              (string-blank-p key)
              ;; As the tools name a session, on the host that runs it.
              (equal key (if (consp id)
                             (format "%s/%s" (car id) (cdr id))
-                          (format "%s/%s" (drover-session-backend session) id)))))))
+                          (format "%s/%s" (drover-session-backend session) id))))
+         (drover-items-call-whole-p list (drover-opencode--items-ids input)))))
 
 (defun drover-opencode--items-calls (session)
-  "Return the calls in this buffer that asked for a review of SESSION's list.
-In order, each as (KEY . CHILD): the ID of its call, CHILD nil; or, for a call a
-code mode program made, the ID of the program's call and the place of
-the call among the program's."
-  (let ((calls nil))
+  "Return the calls in this buffer that gave SESSION's list as a whole.
+See `drover-opencode--items-shows-p'.  In order, each as (KEY . CHILD):
+the ID of its call, CHILD nil; or, for a call a code mode program made,
+the ID of the program's call and the place of the call among the
+program's.  None while `drover-items' cannot be loaded."
+  (let ((calls nil)
+        (list (and (require 'drover-items nil t) (drover-items-list-of session))))
     (dolist (overlay (sort (opencode-tool-blocks) :key #'overlay-start))
       (let ((data (opencode-block-data overlay)))
         (if (opencode-execute-container-p data)
@@ -2712,12 +2745,14 @@ the call among the program's."
              (lambda (call index)
                (when (and (member (opencode-execute-call-name (alist-get 'tool call)) drover-opencode-items-tools)
                           (equal (alist-get 'status call) "completed")
-                          (drover-opencode--items-asked-p (alist-get 'input call) session))
+                          (featurep 'drover-items)
+                          (drover-opencode--items-shows-p (alist-get 'input call) session list))
                  (push (cons (plist-get data :key) index) calls)))
              (opencode-execute-calls (plist-get data :metadata)))
           (when (and (member (plist-get data :tool) drover-opencode-items-tools)
                      (equal (plist-get data :status) "completed")
-                     (drover-opencode--items-asked-p (plist-get data :input) session))
+                     (featurep 'drover-items)
+                     (drover-opencode--items-shows-p (plist-get data :input) session list))
             (push (cons (plist-get data :key) nil) calls)))))
     (nreverse calls)))
 
@@ -2726,9 +2761,11 @@ the call among the program's."
 DATA is the data of a call's block (see `opencode-tool-result-functions').
 The table of `drover-items-table', of the list as drover holds it now,
 when the call is the last in the buffer that gave the session's list
-and asked for a review; nil for any other call, and for a session
-without a list.  The list of a session of another host is the one its
-host told: not read yet, it is asked for, and shows once told."
+as a whole; nil for any other call, and for a session without a list.
+Under the table, a line tells the keys of its rows (see
+`drover-opencode-items-mode').  The list of a session of another host
+is the one its host told: not read yet, it is asked for, and shows once
+told."
   (when-let* ((session (drover-buffer-session (current-buffer)))
               ((equal (cons (plist-get data :key) (plist-get data :child))
                       (car (last (drover-opencode--items-calls session)))))
@@ -2737,12 +2774,193 @@ host told: not read yet, it is asked for, and shows once told."
       (when (and (null list) (drover-session-host session)
                  (featurep 'drover-remote) (require 'drover-remote-items nil t))
         (drover-remote-items-want (drover-session-key session)))
-      (drover-items-table (plist-get list :items)))))
+      (when-let* ((table (drover-items-table (plist-get list :items))))
+        (concat table "\n\n" drover-opencode--items-hint)))))
+
+(defun drover-opencode--items-summary (input)
+  "Return the description of a call of drover-session-items-set given INPUT.
+INPUT is the call's, as opencode.el reads it.  How many items the call
+gave: the items themselves, the call's only argument most often, show
+in the table under the call, and as the line of the call they are a row
+of JSON."
+  (let ((count (length (drover-opencode--items-ids input))))
+    (if (eql count 1) "1 item" (format "%d items" count))))
+
+;;;;; The keys of the table's rows
+
+;; The user says where an item goes on its row of the table, as in the
+;; side list: left and right turn it, C-c C-c applies the choices.  The
+;; table is text a renderer wrote, drawn again whenever its list
+;; changes, so no property of its text holds a keymap.  The keys are
+;; those of a minor mode of the session's buffer, each bound through a
+;; filter that gives the command on a row of the table alone: anywhere
+;; else the key is looked up further, and is what it was.
+
+(defconst drover-opencode--items-hint
+  "On a row, `<left>` and `<right>` change where its item goes; `C-c C-c` applies the choices."
+  "The line under the table of a list telling the keys of its rows.")
+
+(defconst drover-opencode--items-row-regexp "^[ \t]*[|│┃][ \t]*\\([0-9]+\\)[ \t]*[|│┃]"
+  "Regexp matching the first line of a row of a table of items, its number.
+Of the table as Markdown, and as drawn with box borders.")
+
+(defconst drover-opencode--items-continued-regexp "^[ \t]*[|│┃][ \t]*[|│┃]"
+  "Regexp matching a line of a row of a table after its first.
+A renderer wraps a long cell over several lines, the number's cell
+empty on all but the first.")
+
+(defconst drover-opencode--items-line-regexp "^[ \t]*[|│┃├┠┣┌┏└┗╭╰+]"
+  "Regexp matching a line of a table, a row's or a border's.")
+
+(defun drover-opencode--items-number-at (position)
+  "Return the number of the item whose row of a table holds POSITION, or nil.
+By the text of the line: the number in its first cell, or in that of
+the line above for a row wrapped over several lines."
+  (save-excursion
+    (let ((inhibit-field-text-motion t))
+      (goto-char position)
+      (beginning-of-line)
+      (while (and (looking-at-p drover-opencode--items-continued-regexp)
+                  (zerop (forward-line -1))))
+      (and (looking-at drover-opencode--items-row-regexp)
+           (string-to-number (match-string 1))))))
+
+(defun drover-opencode--items-row-at (position)
+  "Return the number of the item at POSITION in the table of this buffer, or nil.
+POSITION is on a row of the expansion of a call of the tool giving a
+list (see `drover-opencode-items-tools'): what a key of the table acts
+on, and what makes it one of the table's."
+  (when-let* (((bound-and-true-p opencode-tool-result-functions))
+              (block (opencode-block-at position))
+              ((member (plist-get (opencode-block-data block) :tool) drover-opencode-items-tools))
+              ((>= position (overlay-end block))))
+    (drover-opencode--items-number-at position)))
+
+(defun drover-opencode--items-key (command)
+  "Return COMMAND on a row of the table of a list of items, else nil.
+The filter of the keys of `drover-opencode-items-mode-map': off the
+table, the key is looked up further, as if the mode bound nothing."
+  (and (drover-opencode--items-row-at (point)) command))
+
+(defvar-keymap drover-opencode-items-mode-map
+  :doc "Keys of the rows of the table of a list of items, in an OpenCode buffer.
+Each is bound through `drover-opencode--items-key': it is a key of this
+map on a row of the table alone."
+  "<right>" '(menu-item "" drover-opencode-items-goes-next :filter drover-opencode--items-key)
+  "<left>" '(menu-item "" drover-opencode-items-goes-previous :filter drover-opencode--items-key)
+  "C-c C-c" '(menu-item "" drover-opencode-items-apply :filter drover-opencode--items-key))
+
+(define-minor-mode drover-opencode-items-mode
+  "Keys on the rows of the table of a list of items, in an OpenCode buffer.
+\\<drover-opencode-items-mode-map>
+With point on the row of an item, \\[drover-opencode-items-goes-next] and \\[drover-opencode-items-goes-previous] change where the
+item goes, as in the side list of items: here, a subagent, a new
+session, a fork, later.  \\[drover-opencode-items-apply] applies the choices of the list.
+Anywhere else in the buffer, these keys are what they are without the
+mode.  Rows of the table quoted in drover's prompt are quoted as their
+items, whole (see `drover-opencode--items-quote')."
+  :lighter nil
+  :interactive nil
+  (if drover-opencode-items-mode
+      (unless (local-variable-p 'drover-prompt-quote-function)
+        (setq-local drover-prompt-quote-function #'drover-opencode--items-quote))
+    (when (eq (bound-and-true-p drover-prompt-quote-function) #'drover-opencode--items-quote)
+      (kill-local-variable 'drover-prompt-quote-function))))
+
+(defun drover-opencode--items-turn (step)
+  "Have the item of the row at point go STEP places further.
+The table is drawn again at once, point kept on the row."
+  (let ((number (or (drover-opencode--items-row-at (point)) (user-error "No item at point")))
+        (session (or (drover-buffer-session (current-buffer)) (user-error "This buffer shows no session"))))
+    (require 'drover-items)
+    (when (drover-items-turn session number step)
+      (drover-opencode--items-redraw-soon (current-buffer))
+      (drover-opencode--items-redraw))))
+
+(defun drover-opencode-items-goes-next ()
+  "Have the item of the row at point go to the next place.
+Here, a subagent, a new session, a fork, later, then here again."
+  (interactive nil drover-opencode-items-mode)
+  (drover-opencode--items-turn 1))
+
+(defun drover-opencode-items-goes-previous ()
+  "Have the item of the row at point go to the place before."
+  (interactive nil drover-opencode-items-mode)
+  (drover-opencode--items-turn -1))
+
+(defun drover-opencode-items-apply ()
+  "Apply where the items of the list of this buffer's session go.
+As the side list of items does (see `drover-items-apply-session')."
+  (interactive nil drover-opencode-items-mode)
+  (let ((session (or (drover-buffer-session (current-buffer)) (user-error "This buffer shows no session"))))
+    (require 'drover-items)
+    (drover-items-apply-session session)))
+
+(defun drover-opencode--items-quote (start end)
+  "Return the items of the rows of the table between START and END, quoted.
+The value of `drover-prompt-quote-function' in a session's buffer: when
+START and END are both in the table of a list of items, the items of
+the rows between them, whole, as the side list of items quotes them
+\(see `drover-items-quote'), whatever the renderer drew of a row; nil
+anywhere else, where the buffer's text is quoted."
+  (when-let* ((session (drover-buffer-session (current-buffer)))
+              (block (opencode-block-at start))
+              ((eq block (opencode-block-at end)))
+              ((member (plist-get (opencode-block-data block) :tool) drover-opencode-items-tools))
+              ((>= start (overlay-end block)))
+              ((require 'drover-items nil t))
+              (list (drover-items-list-of session)))
+    (let ((numbers nil))
+      (save-excursion
+        (let ((inhibit-field-text-motion t))
+          (goto-char start)
+          (while (and (<= (line-beginning-position) end) (not (eobp)))
+            (when-let* ((number (drover-opencode--items-number-at (point))))
+              (cl-pushnew number numbers))
+            (forward-line 1))))
+      (drover-items-quote session list
+                          (seq-filter (lambda (item) (memql (plist-get item :id) numbers))
+                                      (plist-get list :items))))))
+
+(defun drover-opencode--items-place (position)
+  "Return where POSITION is in the table of this buffer, or nil off its rows.
+As (NUMBER . OFFSET): the item of its row, and how far in its line."
+  (when-let* ((number (drover-opencode--items-row-at position)))
+    (cons number (- position (save-excursion
+                               (let ((inhibit-field-text-motion t))
+                                 (goto-char position)
+                                 (line-beginning-position)))))))
+
+(defun drover-opencode--items-find (place near)
+  "Return the position PLACE names in the table drawn around NEAR, or nil.
+PLACE is of `drover-opencode--items-place'.  The table is the run of
+table lines holding NEAR, or beginning on the line after it: where a
+point of the table drawn before is left."
+  (save-excursion
+    (let ((inhibit-field-text-motion t)
+          (found nil))
+      (goto-char near)
+      (beginning-of-line)
+      (unless (looking-at-p drover-opencode--items-line-regexp)
+        (forward-line 1))
+      (while (and (looking-at-p drover-opencode--items-line-regexp)
+                  (zerop (forward-line -1))))
+      (unless (looking-at-p drover-opencode--items-line-regexp)
+        (forward-line 1))
+      (while (and (not found) (looking-at-p drover-opencode--items-line-regexp))
+        (if (and (looking-at drover-opencode--items-row-regexp)
+                 (eql (string-to-number (match-string 1)) (car place)))
+            (setq found (min (+ (point) (cdr place)) (line-end-position)))
+          (when (not (zerop (forward-line 1)))
+            (goto-char (point-max)))))
+      found)))
 
 (defun drover-opencode--items-redraw ()
   "Draw again the calls that show a list of items, in the buffers waiting for it.
 Those of `drover-opencode--items-buffers': the last call of each shows
-the list as it is now, the others show as any call."
+the list as it is now, the others show as any call.  A point on a row
+of the table, the buffer's and each window's, stays on the row of its
+item: the table is written anew, which leaves a point at its start."
   (drover-with-reporting "OpenCode items"
     (setq drover-opencode--items-timer nil)
     (let ((buffers drover-opencode--items-buffers))
@@ -2750,9 +2968,21 @@ the list as it is now, the others show as any call."
       (dolist (buffer buffers)
         (when (buffer-live-p buffer)
           (with-current-buffer buffer
-            (dolist (overlay (opencode-tool-blocks))
-              (when (opencode-block-calls-p (opencode-block-data overlay) drover-opencode-items-tools)
-                (opencode-refresh-block overlay)))))))))
+            (let ((place (drover-opencode--items-place (point)))
+                  (places (seq-keep (lambda (window)
+                                      (when-let* ((place (drover-opencode--items-place (window-point window))))
+                                        (cons window place)))
+                                    (get-buffer-window-list buffer nil t))))
+              (dolist (overlay (opencode-tool-blocks))
+                (when (opencode-block-calls-p (opencode-block-data overlay) drover-opencode-items-tools)
+                  (opencode-refresh-block overlay)))
+              (when-let* ((place)
+                          (position (drover-opencode--items-find place (point))))
+                (goto-char position))
+              (pcase-dolist (`(,window . ,place) places)
+                (when-let* (((window-live-p window))
+                            (position (drover-opencode--items-find place (window-point window))))
+                  (set-window-point window position))))))))))
 
 (defun drover-opencode--items-redraw-soon (buffer)
   "Draw again the calls of BUFFER that show a list of items, a moment later.
@@ -2791,24 +3021,41 @@ The calls before it show a list no more."
   "Have the calls of drover-session-items-set show the list in OpenCode buffers.
 Where opencode.el lets a package show what a tool returned (see
 `opencode-tool-result-functions'); an older one shows the call as any
-other."
+other.  Their lines tell how many items they gave (see
+`drover-opencode--items-summary'), unless a function already describes
+them in `opencode-tool-summary-functions'.  The rows of the table take
+the keys of `drover-opencode-items-mode', in every session buffer."
   (when (boundp 'opencode-tool-result-functions)
     (dolist (tool drover-opencode-items-tools)
       (setf (alist-get tool opencode-tool-result-functions nil nil #'equal)
-            #'drover-opencode--items-result))
+            #'drover-opencode--items-result)
+      (unless (alist-get tool opencode-tool-summary-functions nil nil #'equal)
+        (setf (alist-get tool opencode-tool-summary-functions nil nil #'equal)
+              #'drover-opencode--items-summary)))
     (add-hook 'drover-items-changed-hook #'drover-opencode--items-changed)
     (add-hook 'opencode-session-replayed-hook #'drover-opencode--items-replayed)
-    (add-hook 'opencode-blocks-finished-functions #'drover-opencode--items-block-finished)))
+    (add-hook 'opencode-blocks-finished-functions #'drover-opencode--items-block-finished)
+    (add-hook 'opencode-session-mode-hook #'drover-opencode-items-mode)
+    (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
+      (with-current-buffer buffer
+        (drover-opencode-items-mode 1)))))
 
 (defun drover-opencode--items-uninstall ()
   "Undo `drover-opencode--items-install'."
   (when (boundp 'opencode-tool-result-functions)
-    (setq opencode-tool-result-functions
-          (seq-remove (lambda (entry) (eq (cdr entry) #'drover-opencode--items-result))
-                      opencode-tool-result-functions)))
+    (setopt opencode-tool-result-functions
+            (seq-remove (lambda (entry) (eq (cdr entry) #'drover-opencode--items-result))
+                        opencode-tool-result-functions))
+    (setopt opencode-tool-summary-functions
+            (seq-remove (lambda (entry) (eq (cdr entry) #'drover-opencode--items-summary))
+                        opencode-tool-summary-functions)))
   (remove-hook 'drover-items-changed-hook #'drover-opencode--items-changed)
   (remove-hook 'opencode-session-replayed-hook #'drover-opencode--items-replayed)
   (remove-hook 'opencode-blocks-finished-functions #'drover-opencode--items-block-finished)
+  (remove-hook 'opencode-session-mode-hook #'drover-opencode-items-mode)
+  (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
+    (with-current-buffer buffer
+      (drover-opencode-items-mode -1)))
   (when (timerp drover-opencode--items-timer)
     (cancel-timer drover-opencode--items-timer))
   (setq drover-opencode--items-timer nil

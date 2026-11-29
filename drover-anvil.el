@@ -2229,15 +2229,14 @@ MCP Parameters:
 
 (declare-function drover-items-list-of "drover-items" (session))
 (declare-function drover-items-items "drover-items" (list))
-(declare-function drover-items-asked "drover-items" (list))
 (declare-function drover-items-check "drover-items" (session given callback))
-(declare-function drover-items-set "drover-items" (session items review))
+(declare-function drover-items-set "drover-items" (session items &optional call))
 (declare-function drover-items-find-headings "drover-items" (list callback))
 (declare-function drover-items-want-archived "drover-items" (list))
 (declare-function drover-items--serving-table "drover-items" ())
 (declare-function drover-items-heading-told "drover-items" (item))
 (declare-function drover-remote-items-read "drover-remote-items" (session &optional callback wait))
-(declare-function drover-remote-items-give "drover-remote-items" (session given review callback))
+(declare-function drover-remote-items-give "drover-remote-items" (session given callback))
 (declare-function drover-remote-items-refusal "drover-remote-items" (session &optional action))
 (declare-function drover-remote-handoff-refusal "drover-remote-handoff" (session))
 (declare-function drover-items-sessions "drover-items" (item))
@@ -2348,11 +2347,26 @@ where its work was done."
        (place . ,(and place (drover-anvil--compact `((uri . ,(plist-get place :uri)) (name . ,(plist-get place :name))))))
        (sent . ,(and sent `((goes . ,(symbol-name (car sent))) (at . ,(drover-anvil--time (cdr sent))))))))))
 
-(defun drover-anvil--items-answer (session list &optional outcome)
+(declare-function drover-items-given-whole-p "drover-items" (list ids))
+
+(defun drover-anvil--items-show-p (session caller key list given)
+  "Return non-nil when drover shows LIST in the view of its session, SESSION.
+After a call of drover-session-items-set by the session CALLER, naming
+KEY, that gave the items GIVEN, plists: the call gave its own session's
+list, and gave it as a whole (see `drover-items-given-whole-p').  What
+the tool answers as show, which a front end reading the answer follows,
+as Claude Code's hook does."
+  (and (or (not (drover-anvil--given key))
+           (equal (drover-session-key session) caller))
+       (drover-items-given-whole-p list (mapcar (lambda (item) (plist-get item :id)) given))))
+
+(defun drover-anvil--items-answer (session list &optional outcome show)
   "Return what the tools answer of SESSION's LIST, as data, with OUTCOME.
-With the list as the table drover shows the user (see `drover-items-table')."
-  (let* ((asked (and list (drover-items-asked list)))
-         (items (and list (drover-items-items list)))
+With the list as the table drover shows the user (see
+`drover-items-table').  SHOW, for the answer of a call that gave items,
+is `shown' or `hidden': whether drover shows the user that table in the
+session's view after the call."
+  (let* ((items (and list (drover-items-items list)))
          ;; The sessions serving the headings of another host's list are those it told.
          (drover-items--serving (and items (not (drover-session-host session))
                                      (drover-items--serving-table))))
@@ -2360,13 +2374,11 @@ With the list as the table drover shows the user (see `drover-items-table')."
       (key . ,(drover-anvil-key-string session))
       (link . ,(drover-anvil--link session))
       (title . ,(drover-anvil--line (drover-session-display-title session) 160))
-      (review . ,(if asked "asked" "none"))
-      (asked_since . ,(drover-anvil--time asked))
       (count . ,(length items))
       (items . ,(vconcat (mapcar #'drover-anvil--item-data items)))
+      ,@(and show `((show . ,(if (eq show 'shown) t :json-false))))
       (table . ,(drover-items-table items))
-      (note . ,(cond ((null list) "This session has no list")
-                     (asked "The user is asked to review the list"))))))
+      (note . ,(and (null list) "This session has no list")))))
 
 (defun drover-anvil--items-for-host (given)
   "Return GIVEN, items an agent gives, as the host keeping their list reads them.
@@ -2397,12 +2409,15 @@ Drover keeps the list of a session's items across a compaction of the
 conversation and restarts of Emacs.  An item given without id is added,
 numbered; one with the id of an item the list holds updates it, the
 fields it gives replacing those it had; the items not given stay.
-Unless REVIEW is false, the user is asked to review the list.  A call
-naming a link that cannot be what it says, or a session drover does not
-know, is refused, each such item named, and nothing is kept.  It
-answers with the list as kept, and with table, the list as the Markdown
-table drover shows the user in the session's view once a review is
-asked (see `drover-items-table').  The list of a session of another
+REVIEW is ignored: it asked the user to review the list once, and text
+written then still passes it.  A call naming a link that cannot be what
+it says, or a session drover
+does not know, is refused, each such item named, and nothing is kept.
+It answers with the list as kept, with table, the list as a Markdown
+table (see `drover-items-table'), and with show, true when drover shows
+the user that table in the session's view: after a call that gave the
+caller's own list as a whole, adding an item or giving every item it
+holds (see `drover-anvil--items-show-p').  The list of a session of another
 host is kept by its host, which is given the items, checks them and
 answers.
 
@@ -2416,15 +2431,15 @@ MCP Parameters:
       the number of an item the list holds, to update it
   key - The session whose list it is, as drover-sessions tells it; the
       caller's own by default
-  review - (boolean) true by default, asking the user to review the
-      list; false keeps the list alone"
+  review - (boolean) accepted and ignored: no list waits for a review"
+  ;; Lists waited for a review once: text written then still passes it.
+  (ignore review)
   (drover-start)
   (require 'drover-items)
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--items-session key caller "give"))
          (source (drover-session-key session))
          (given (drover-anvil--items-given items))
-         (review (not (drover-anvil--false-p review)))
          (there (drover-session-host session)))
     ;; Another host tells whether its session has a list.
     (when (and (null given) (not there) (null (drover-items-list-of session)))
@@ -2437,13 +2452,12 @@ MCP Parameters:
       (drover-anvil--refuse "%s runs on %s, which keeps its list: %s"
                             (drover-anvil-key-string session) (drover-host-label there) why))
     (drover-anvil--log "drover-session-items-set" caller source "acting"
-                       (format "%d item%s%s%s" (length given) (if (length= given 1) "" "s")
-                               (if review ", review asked" "")
+                       (format "%d item%s%s" (length given) (if (length= given 1) "" "s")
                                (if there (concat ", on " there) "")))
     (let ((id (drover-anvil--job "drover-session-items-set" caller source :seconds 90)))
       (if there
           (drover-anvil--call
-           id #'drover-remote-items-give session (drover-anvil--items-for-host given) review
+           id #'drover-remote-items-give session (drover-anvil--items-for-host given)
            (lambda (result)
              (drover-with-reporting "Anvil items"
                (cond
@@ -2454,9 +2468,13 @@ MCP Parameters:
                                                 (plist-get result :failure))))
                 (t (drover-anvil--call
                     id (lambda ()
-                         (drover-anvil--done id (drover-anvil--items-answer
-                                                 (or (drover-index-session source) session)
-                                                 (plist-get result :list) "kept")))))))))
+                         (drover-anvil--done
+                          id (drover-anvil--items-answer
+                              (or (drover-index-session source) session)
+                              (plist-get result :list) "kept"
+                              (if (drover-anvil--items-show-p session caller key (plist-get result :list) given)
+                                  'shown
+                                'hidden))))))))))
         (drover-anvil--call
          id #'drover-items-check session given
          (lambda (result)
@@ -2464,8 +2482,13 @@ MCP Parameters:
             id (lambda ()
                  (if (cdr result)
                      (drover-anvil--fail id (drover-anvil--items-refusal (cdr result)))
-                   (drover-anvil--done id (drover-anvil--items-answer
-                                           session (drover-items-set session (car result) review) "kept"))))))))
+                   (let ((list (drover-items-set session (car result) t)))
+                     (drover-anvil--done
+                      id (drover-anvil--items-answer
+                          session list "kept"
+                          (if (drover-anvil--items-show-p session caller key list (car result))
+                              'shown
+                            'hidden))))))))))
       (drover-anvil--answer id))))
 
 (defconst drover-anvil--items-archived-wait 10
@@ -2614,7 +2637,7 @@ MCP Parameters:
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")
     (drover-anvil--tool-items-set
      :id "drover-session-items-set"
-     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  The user is asked to review the list, unless review is false.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.  When a review is asked, drover shows the user the list itself, as a table in the session's view: write nothing of the list after the call.")
+     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.  When the call gives the caller's list as a whole, adding an item or giving every item it holds, drover shows the user the list itself, as a table in the session's view, and the answer's show is true: write nothing of the list after the call.  The argument review is accepted and ignored.")
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
      :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one it records and those serving its heading), where the user said it goes, and the place of its heading.  Also table, the list as the Markdown table drover shows the user.")

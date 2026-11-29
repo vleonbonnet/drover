@@ -243,6 +243,16 @@ this host's, for its links and attachments.")
 (defvar-local drover-prompt-host-directory nil
   "Directory of `drover-prompt-host' a new session of the prompt starts in.")
 
+(defvar-local drover-prompt-quote-function nil
+  "Function quoting this buffer its own way, or nil.
+Called with START and END, the bounds of the active region, else of the
+line at point, in the buffer.  It returns the context to add to the
+prompt, whole, its first line telling where it comes from; or nil, for
+the text between START and END, quoted as any buffer's is (see
+`drover-prompt-format-context').  For a buffer whose lines draw
+something an agent reads better otherwise: the side list of items of a
+session quotes items, not the lines the window cut them to.")
+
 (defvar drover-prompt-context-functions nil
   "Functions naming where context quoted from a buffer comes from.
 Each is called with no argument in the buffer, point where the context
@@ -969,7 +979,9 @@ user left the prompt at.  In drover's own lists, `*drover sessions*'
 and the sidebar, the context is the sessions the region selects, else
 the one at point, each linked on a line telling how it stands (see
 `drover-prompt-quote-sessions'); everywhere else, in session buffers
-and the lists of other front ends too, it is the line or the region.
+and the lists of other front ends too, it is the line or the region,
+unless the buffer quotes its own way (`drover-prompt-quote-function'),
+as the side list of items, which quotes items.
 An Org heading line is quoted as any other line:
 `drover-prompt-org-task' starts a prompt for an Org task.  Signal a
 `user-error' in the prompt buffer itself."
@@ -999,11 +1011,16 @@ window, or while the prompt is hidden where the user left point."
     (let* ((source (current-buffer))
            ;; The whole line: `line-beginning-position' stops at fields,
            ;; such as a Comint prompt's.
-           (region (cond (text)
-                         ((use-region-p)
-                          (drover-prompt--copied-text (region-beginning) (region-end)))
-                         (t (drover-prompt--copied-text (pos-bol) (pos-eol)))))
-           (block (drover-prompt-format-context source region (drover-prompt-language major-mode))))
+           (start (if (use-region-p) (region-beginning) (pos-bol)))
+           (end (if (use-region-p) (region-end) (pos-eol)))
+           ;; The buffer's own quote of those lines, when it has one.
+           (own (and (null text) drover-prompt-quote-function
+                     (drover-with-reporting "quoting"
+                       (let ((quote (funcall drover-prompt-quote-function start end)))
+                         (and (stringp quote) (not (string-blank-p quote)) quote)))))
+           (block (or own
+                      (drover-prompt-format-context source (or text (drover-prompt--copied-text start end))
+                                                    (drover-prompt-language major-mode)))))
       (drover-prompt--add block default-directory))))
 
 (defun drover-prompt--copied-text (start end)

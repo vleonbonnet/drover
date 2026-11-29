@@ -20,7 +20,7 @@
 ;; The lists of items of `drover-items' on the fake backend: kept in
 ;; their file across a restart, given and read through the tools of
 ;; `drover-anvil', their links checked, the statuses of headings and
-;; the sessions serving them, a review asked, which a session's row
+;; the sessions serving them, which a session's row
 ;; tells; the side list, shown and hidden, the session it follows, its
 ;; lines and details, where items go, and the prompt applying the
 ;; choices, through the queue of scheduled prompts, as a hand-off's.
@@ -160,18 +160,19 @@ ITEMS is a list of alists, as JSON objects arrive."
         (should (equal (mapcar (lambda (item) (plist-get item :id)) (plist-get after :items)) '(1 2)))
         (should (equal (plist-get (car (plist-get after :items)) :note) "Seen on Core\nand on Reaver"))
         (should (equal (plist-get (car (plist-get after :items)) :link) '("id:H-TODO" . "the fix")))
-        ;; The review asked is asked still.
-        (should (plist-get after :asked))
-        (should (drover-items-review-since (drover-index-session '(fake . "me")))))
+        ;; No review of it waits.
+        (should-not (plist-member after :asked)))
       ;; Another file read, as another version left it: what is not an item is left out,
-      ;; and what an agent proposed of where one goes: it stays.
+      ;; and what an agent proposed of where one goes: it stays.  A review an older drover
+      ;; kept as asked is left out too, its list read all the same.
       (drover-write-data (drover-items-file) "Lists" drover-items--version :lists
-                         (list (list :key key :next 3 :updated 1.0 :asked nil :title "Me"
+                         (list (list :key key :next 3 :updated 1.0 :asked 5.0 :title "Me"
                                      :items (list (list :id 1 :title "Kept" :status 'open :proposal 'session)
                                                   (list :id 2 :title "Broken" :status 'unknown)))))
       (setq drover-items--table nil)
       (let ((items (plist-get (drover-items--list key) :items)))
         (should (equal (mapcar (lambda (item) (plist-get item :title)) items) '("Kept")))
+        (should-not (plist-member (drover-items--list key) :asked))
         (should-not (plist-member (car items) :proposal))
         (should (eq (drover-items-goes (car items)) 'keep))))))
 
@@ -352,9 +353,7 @@ drover-remote-items-test.el reads and changes the lists of a host that answers."
                                                 (drover-index-session '(remote:core . (opencode . "ses_1")))))
                                    ;; A link to it is to a session drover knows.
                                    (should (drover-items-test-set '(((title . "There") (status . "open")
-                                                                     (link . "agent-session://core/opencode/ses_1")))))
-                                   (should-not (drover-items-review-since
-                                                (drover-index-session '(remote:core . (opencode . "ses_1")))))))))
+                                                                     (link . "agent-session://core/opencode/ses_1")))))))))
 
 ;;;; The list as a table
 
@@ -392,14 +391,14 @@ blocked."
           (should (equal (split-string table "\n")
                          '("| # | Status | Item | Next |"
                            "|---|---|---|---|"
-                           "| 1 | o open | [[https://example.com/cache][Cache key]] | Measure it |"
-                           "| 2 | x blocked | Vendor \\| terms | Ask again |"
-                           "| 3 | s scheduled | Rotate the keys |  |"
-                           "| 4 | v done | Old fix |  |"
-                           "| 5 | d decided | Drop the cache |  |"
-                           "| 6 | o open | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
-                           "| 7 | o open | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
-                           "| 8 | x blocked | [[id:H-WAITING][Hear (back)]] |  |")))
+                           "| 1 | o\u2007open | [[https://example.com/cache][Cache key]] | Measure it |"
+                           "| 2 | x\u2007blocked | Vendor \\| terms | Ask again |"
+                           "| 3 | s\u2007scheduled | Rotate the keys |  |"
+                           "| 4 | v\u2007done | Old fix |  |"
+                           "| 5 | d\u2007decided | Drop the cache |  |"
+                           "| 6 | o\u2007open | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
+                           "| 7 | o\u2007open | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
+                           "| 8 | x\u2007blocked | [[id:H-WAITING][Hear (back)]] |  |")))
           ;; The same from the tool that reads, as drover holds the list then.
           (should (equal (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))) table))
           (should (equal (drover-items-table (plist-get (drover-items-list-of (drover-index-session '(fake . "me")))
@@ -422,12 +421,12 @@ blocked."
                                                      '(((id . 2) (title . "Vendor terms") (status . "open")))
                                                      nil :json-false))
                                   "\n")))
-          (should (equal (nth 3 rows) "| 2 | o open | Vendor terms | Ask again |"))
+          (should (equal (nth 3 rows) "| 2 | o\u2007open | Vendor terms | Ask again |"))
           (should (equal (nth 7 rows)
-                         "| 6 | o open | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
+                         "| 6 | o\u2007open | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
           ;; Two sessions: both serve the heading, the latest first.
           (should (equal (nth 9 rows)
-                         (concat "| 8 | v done | [[id:H-WAITING][Hear (back)]] | "
+                         (concat "| 8 | v\u2007done | [[id:H-WAITING][Hear (back)]] | "
                                  "[[agent-session:fake/conv-other][Session other]] (working); "
                                  "[[agent-session:fake/conv-me][Session me]] (working) |"))))
         ;; A session of another host names its host; one no link names shows its title;
@@ -445,11 +444,18 @@ blocked."
                                 (drover-test-session "e" :status 'idle))))))
           (should (equal (nth 2 (split-string (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))
                                               "\n"))
-                         (concat "| 1 | o open | [[https://example.com/cache][Cache key]] | "
+                         (concat "| 1 | o\u2007open | [[https://example.com/cache][Cache key]] | "
                                  "[[agent-session://core/fake/conv-there][There]] (waiting); "
                                  "Session b (working); "
                                  "[[agent-session:fake/conv-c][Session c]] (archived); +2 more"
                                  " · Measure it |"))))
+        ;; The status is one word with its icon: a renderer narrowing the columns
+        ;; breaks a cell at a blank, and a column is as wide as its longest word.
+        (dolist (row (nthcdr 2 (split-string (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))
+                                             "\n")))
+          (let ((status (string-trim (nth 2 (split-string row "|")))))
+            (should (string-match-p "\\`[a-z]\u2007[a-z]+\\'" status))
+            (should-not (string-match-p "[ \t\u00a0]" status))))
         ;; An icon that is none leaves the word alone.
         (let ((drover-items-status-icons nil))
           (should (string-search "| 4 | done | Old fix |"
@@ -518,108 +524,64 @@ archived sessions are fetched."
         (should (equal (mapcar #'drover-session-id (drover-task-sessions info)) '("other")))
         (should (equal (mapcar #'drover-session-id (drover-task-sessions info t)) '("other" "wrapped")))))))
 
-;;;; Reviews
+;;;; No review, and when the list shows
 
-(ert-deftest drover-items-test-review ()
-  "A review asked is no request of its session: its row tells it, and A answers its own requests."
+(ert-deftest drover-items-test-no-review ()
+  "No list waits for a review: the argument review is accepted and ignored, and nothing tells one."
   (drover-items-test-with-tools
-    (let ((key '(fake . "me")))
-      ;; Not asked: the list is kept alone.
-      (should (equal (alist-get 'review (drover-items-test-set '(((title . "Quiet") (status . "open"))) nil :json-false))
-                     "none"))
-      (should-not (drover-items-review-since (drover-index-session key)))
-      ;; Asked.
-      (let ((answer (drover-items-test-set '(((title . "Loud") (status . "open"))))))
-        (should (equal (alist-get 'review answer) "asked"))
-        (should (alist-get 'asked_since answer))
-        (should (equal (alist-get 'note answer) "The user is asked to review the list")))
-      (drover-anvil-test-set-status "me" 'idle)
-      (drover-changed-now)
-      (let ((record (drover-index-session key)))
-        (should (drover-items-review-since record))
-        ;; Its session stays as its backend tells it, and does not need the user for it.
-        (should (eq (drover-session-status record) 'idle))
-        (should-not (drover-session-attention-p record))
-        (should-not (member record (drover-attention-sessions)))
-        (should-not (drover-session-to-answer record))
-        (should-not (equal (drover-session-summary record) "asks: where its 2 items go"))
-        ;; The tools tell agents of the session as before.
-        (let ((data (drover-anvil-test-json (drover-anvil--tool-session "fake/me" :json-false))))
-          (should-not (assq 'asks data))
-          (should-not (alist-get 'needs_user data)))
-        ;; A answers the session's requests, as ever, and shows no list.
-        (setq drover-test-calls nil)
-        (save-window-excursion
-          (drover-respond record)
-          (should (equal (car drover-test-calls) '(:respond "me")))
-          (should-not (drover-items--buffer))))
-      ;; Asked again, it is asked since the first time.
-      (let ((since (drover-items-review-since (drover-index-session key))))
-        (drover-items-test-set '(((id . 1) (title . "Quiet") (status . "done"))))
-        (should (equal (drover-items-review-since (drover-index-session key)) since))))))
-
-(ert-deftest drover-items-test-review-icon ()
-  "While its list waits for a review, a session's row shows the review icon in drover's lists."
-  (drover-items-test-with-tools
-    (let ((drover-list-review-icon "§")
-          (drover-list-age-interval nil)
-          (drover-group-by nil)
-          (opencode-session-status-animation-interval nil)
-          (buffer nil))
-      (cl-flet ((row (id)
-                  (with-current-buffer buffer
-                    (drover-list--refresh-if-needed)
-                    (let ((section (drover-list--find-session (cons 'fake id))))
-                      (buffer-substring (oref section start) (oref section content))))))
-        (unwind-protect
-            (progn
-              (drover-anvil-test-set-status "me" 'idle)
-              (drover-changed-now)
-              (setq buffer (drover-list--buffer))
-              (with-current-buffer buffer
-                (revert-buffer))
-              (should-not (string-search "§" (row "me")))
-              ;; Asked: the icon, in its face, with its tooltip, on its row alone.
-              (drover-items-test-set '(((title . "Loud") (status . "open"))))
-              (drover-changed-now)
-              (with-current-buffer buffer
-                (setq drover-list--stale t))
-              (let* ((text (row "me"))
-                     (at (string-search "§" text)))
-                (should at)
-                (should (eq (get-text-property at 'face text) 'drover-list-review))
-                (should (equal (get-text-property at 'help-echo text) "Its list of items waits for your review"))
-                ;; After its status, before its title.
-                (should (< at (string-search "Session me" text))))
-              (should-not (string-search "§" (row "other")))
-              ;; Applied, or as here read with no review left, it goes.
-              (let ((list (drover-items-list-of (drover-index-session '(fake . "me")))))
-                (setf (plist-get list :asked) nil)
-                (drover-items--changed (plist-get list :key)))
-              (drover-changed-now)
-              (with-current-buffer buffer
-                (setq drover-list--stale t))
-              (should-not (string-search "§" (row "me"))))
-          (when (buffer-live-p buffer)
-            (kill-buffer buffer)))))))
-
-(ert-deftest drover-items-test-restored-review ()
-  "Restored as drover starts, the lists are read, and a review asked is told again."
-  (drover-items-test-with-tools
-    (drover-items-test-set '(((title . "Loud") (status . "open"))))
+    (dolist (review '(nil t :json-false "false"))
+      (let ((answer (drover-items-test-set '(((title . "Quiet") (status . "open"))) nil review)))
+        (should (equal (alist-get 'outcome answer) "kept"))
+        (should-not (assq 'review answer))
+        (should-not (assq 'asked_since answer))
+        (should-not (alist-get 'note answer))))
+    (let ((list (drover-items-list-of (drover-index-session '(fake . "me")))))
+      (should (length= (plist-get list :items) 4))
+      (should-not (plist-member list :asked)))
+    (should-not (assq 'review (drover-anvil-test-json (drover-anvil--tool-items))))
+    ;; The tool says so, on one line.
+    (should (string-search "The argument review is accepted and ignored."
+                           (plist-get (cdr (seq-find (lambda (tool) (equal (plist-get (cdr tool) :id)
+                                                                           "drover-session-items-set"))
+                                                     drover-anvil--tools))
+                                      :description)))
+    ;; Its session is as its backend tells it.
     (drover-anvil-test-set-status "me" 'idle)
-    (setq drover-items--table nil)
     (drover-changed-now)
-    ;; Not read yet: rows ask nothing of the file.
-    (should-not (drover-items-review-since (drover-index-session '(fake . "me"))))
-    (let ((changed nil))
-      (add-hook 'drover-changed-hook (lambda () (setq changed drover-changed-sessions)))
-      (drover-items-restore)
-      (drover-changed-now)
-      ;; Its rows are drawn again.
-      (should (member '(fake . "me") changed)))
-    (should (drover-items-review-since (drover-index-session '(fake . "me"))))
     (should-not (drover-session-attention-p (drover-index-session '(fake . "me"))))))
+
+(ert-deftest drover-items-test-shown-when-given-whole ()
+  "The answer tells whether drover shows the list: given as a whole, not after an update of a longer list."
+  (should (drover-items-given-whole-p '(:items ((:id 1) (:id 2))) '(nil)))
+  (should (drover-items-given-whole-p '(:items ((:id 1) (:id 2))) '(2 1)))
+  (should (drover-items-given-whole-p '(:items ((:id 1) (:id 2))) '(1 nil)))
+  (should-not (drover-items-given-whole-p '(:items ((:id 1) (:id 2))) '(2)))
+  (should-not (drover-items-given-whole-p '(:items ((:id 1) (:id 2))) nil))
+  (drover-items-test-with-tools
+    ;; A call that adds items gives the list as a whole: as /threads does.
+    (let ((answer (drover-items-test-set '(((title . "One") (status . "open")) ((title . "Two") (status . "open"))))))
+      (should (eq (alist-get 'show answer) t))
+      (should (stringp (alist-get 'table answer))))
+    ;; One that updates an item of a longer list shows nothing, its table told all the same.
+    (let ((answer (drover-items-test-set '(((id . 1) (title . "One") (status . "done"))))))
+      (should (eq (alist-get 'show answer) :false))
+      (should (stringp (alist-get 'table answer))))
+    ;; One that gives every item, and one that adds an item with its update, show it.
+    (should (eq (alist-get 'show (drover-items-test-set '(((id . 2) (title . "Two") (status . "done"))
+                                                          ((id . 1) (title . "One") (status . "done")))))
+                t))
+    (should (eq (alist-get 'show (drover-items-test-set '(((id . 2) (title . "Two") (status . "open"))
+                                                          ((title . "Three") (status . "open")))))
+                t))
+    ;; Another session's list, named by its key, is not the caller's view's to show.
+    (should (eq (alist-get 'show (drover-items-test-set '(((title . "Theirs") (status . "open"))) "fake/other"))
+                :false))
+    ;; The caller naming itself gives its own.
+    (should (eq (alist-get 'show (drover-items-test-set '(((title . "Four") (status . "open"))) "fake/me")) t))
+    ;; Reading the list tells its table, and nothing of showing.
+    (let ((answer (drover-anvil-test-json (drover-anvil--tool-items))))
+      (should (stringp (alist-get 'table answer)))
+      (should-not (assq 'show answer)))))
 
 ;;;; The side list and applying
 
@@ -643,7 +605,6 @@ characters, one column wide in every Emacs."
                                           (retrying . "↻") (working . "◐") (idle . "·")))
          (opencode-session-status-animation-interval nil)
          (opencode-archived-icon "▣")
-         (drover-list-review-icon "§")
          (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
          (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d"))))
      (drover-items-test-with-org
@@ -665,8 +626,7 @@ characters, one column wide in every Emacs."
                                   (list :title "Old fix" :status 'done)
                                   (list :title "Vendor" :status 'open :heading "H-WAITING")
                                   (list :title "Rename" :status 'open)
-                                  (list :title "Benchmark" :status 'open :note "Later\non"))
-                            t)
+                                  (list :title "Benchmark" :status 'open :note "Later\non")))
           (unwind-protect
               (progn
                 (set-frame-size (selected-frame) 160 50)
@@ -795,24 +755,29 @@ characters, one column wide in every Emacs."
                           (drover-test-session "s3" :engine 'handfake :engine-id "conv-3" :status 'idle))))
       (drover-backend-changed 'fake)
       (drover-changed-now)
-      (drover-items-set (drover-find 'fake "s2") (list (list :title "Only one" :status 'blocked)) nil)
+      (drover-items-set (drover-find 'fake "s2") (list (list :title "Only one" :status 'blocked)))
       ;; The session of the selected window's buffer.
       (drover-items)
-      (should (equal (car (drover-items-test-lines)) "· Session s1"))
-      (should (equal (length (drover-items-test-lines)) 7))
+      (should (equal (drover-items-test-shown) "· Session s1"))
+      (should (equal (length (drover-items-test-lines)) 5))
       ;; Nothing changed: it stays.
       (drover-items--follow)
-      (should (equal (car (drover-items-test-lines)) "· Session s1"))
+      (should (equal (drover-items-test-shown) "· Session s1"))
       ;; In a list of sessions, the session at point.
       (drover-list-side '(4))
       (with-current-buffer (window-buffer (selected-window))
         (goto-char (oref (drover-list--find-session '(fake . "s2")) start))
         (drover-items--follow)
-        (should (equal (drover-items-test-lines) '("◐ Session s2" "= x 1 Only one")))
+        (should (equal (drover-items-test-lines) '("x   1 Only one")))
         ;; A session without a list has one line saying so.
         (goto-char (oref (drover-list--find-session '(fake . "s3")) start))
         (drover-items--follow)
-        (should (equal (drover-items-test-lines) '("· Session s3" "No items"))))
+        (should (equal (drover-items-test-lines) '("No items")))
+        ;; A row, where point is: every line of the side list can be reached.
+        (with-current-buffer (drover-items--buffer)
+          (should (= (point) (point-min)))
+          (should (drover-list--row-start-p (point-min)))
+          (should (eq (oref (drover-items--row-at-point) value) 'none))))
       ;; From a buffer telling no session, it keeps what it shows, whatever
       ;; the session at point in the list shown.
       (select-window origin)
@@ -820,18 +785,18 @@ characters, one column wide in every Emacs."
       (with-current-buffer (window-buffer (drover-list--side-window))
         (set-window-point (drover-list--side-window) (oref (drover-list--find-session '(fake . "s2")) start)))
       (drover-items--follow)
-      (should (equal (car (drover-items-test-lines)) "· Session s3"))
+      (should (equal (drover-items-test-shown) "· Session s3"))
       (drover-list-side)
       (drover-items--follow)
-      (should (equal (car (drover-items-test-lines)) "· Session s3"))
+      (should (equal (drover-items-test-shown) "· Session s3"))
       ;; Back in a session's buffer, that session's.
       (switch-to-buffer drover-handoff-test-buffer)
       (drover-items--follow)
-      (should (equal (car (drover-items-test-lines)) "· Session s1"))
+      (should (equal (drover-items-test-shown) "· Session s1"))
       ;; In the side list itself, the session it shows.
       (select-window (drover-items--side-window))
       (drover-items--follow)
-      (should (equal (car (drover-items-test-lines)) "· Session s1"))
+      (should (equal (drover-items-test-shown) "· Session s1"))
       (should (equal (drover-session-id (drover-session-at-point)) "s1"))
       ;; Commands and windows changing have it follow, once Emacs is idle.
       (select-window origin)
@@ -841,10 +806,10 @@ characters, one column wide in every Emacs."
       (drover-items--follow-soon)
       (should (timerp drover-items--follow-timer))
       (drover-items--follow-now)
-      (should (equal (car (drover-items-test-lines)) "◐ Session s2"))
+      (should (equal (drover-items-test-shown) "◐ Session s2"))
       ;; Its list changing draws it again.
-      (drover-items-set (drover-find 'fake "s2") (list (list :title "Another" :status 'open)) nil)
-      (should (equal (drover-items-test-lines) '("◐ Session s2" "= x 1 Only one" "= o 2 Another")))
+      (drover-items-set (drover-find 'fake "s2") (list (list :title "Another" :status 'open)))
+      (should (equal (drover-items-test-lines) '("x   1 Only one" "o   2 Another")))
       ;; And so does its session changing.
       (setq drover-test-sessions
             (mapcar (lambda (session)
@@ -854,7 +819,7 @@ characters, one column wide in every Emacs."
                     drover-test-sessions))
       (drover-backend-changed 'fake "s2")
       (drover-changed-now)
-      (should (equal (car (drover-items-test-lines)) "✓ Session s2"))
+      (should (equal (drover-items-test-shown) "✓ Session s2"))
       ;; Killed, it follows nothing more.
       (kill-buffer (drover-items--buffer))
       (should-not (memq #'drover-items--follow-soon (default-value 'post-command-hook)))
@@ -877,8 +842,8 @@ for s2 and s3.  The prompt, if BODY shows it, is killed after."
                            (drover-test-session "s3" :engine 'handfake :engine-id "conv-3" :status 'idle))))
        (drover-backend-changed 'fake)
        (drover-changed-now)
-       (drover-items-set (drover-find 'fake "s2") (list (list :title "Of s2" :status 'open)) nil)
-       (drover-items-set (drover-find 'fake "s3") (list (list :title "Of s3" :status 'open)) nil)
+       (drover-items-set (drover-find 'fake "s2") (list (list :title "Of s2" :status 'open)))
+       (drover-items-set (drover-find 'fake "s3") (list (list :title "Of s3" :status 'open)))
        (with-current-buffer other
          (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "s2"))))
        (unwind-protect
@@ -888,10 +853,20 @@ for s2 and s3.  The prompt, if BODY shows it, is killed after."
          (kill-buffer other)
          (kill-buffer notes)))))
 
+(defun drover-items-test-shown ()
+  "Return the session whose list the side list shows, as lists draw it, or nil.
+The glyph of its status, then its title: the side list names it nowhere."
+  (with-current-buffer (drover-items--buffer)
+    (when-let* ((record (drover-items--view-record)))
+      (format "%s %s"
+              (substring-no-properties (opencode-session-status-glyph (drover-session-status record)))
+              (drover-session-display-title record)))))
+
 (defun drover-items-test-followed ()
-  "Have the side list follow the user, and return the first line it shows."
+  "Have the side list follow the user, and return the session it shows.
+As `drover-items-test-shown' tells it."
   (drover-items--follow)
-  (car (drover-items-test-lines)))
+  (drover-items-test-shown))
 
 (defun drover-items-test-sidebar-at (id)
   "Show the sidebar, without selecting it, its point on the fake session ID."
@@ -911,7 +886,7 @@ shows a session in, without being its own, is that session's too."
     ;; Its own buffer.
     (switch-to-buffer other)
     (should (equal (drover-items-test-followed) "◐ Session s2"))
-    (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2")))
+    (should (equal (drover-items-test-lines) '("o   1 Of s2")))
     (switch-to-buffer drover-handoff-test-buffer)
     (should (equal (drover-items-test-followed) "· Session s1"))
     ;; A buffer telling no session of its own, in which a front end shows one,
@@ -960,7 +935,7 @@ the session at point in the sidebar."
         (setq drover-prompt--chosen-session
               (list :key '(fake . "s3") :title "Session s3" :session (drover-find 'fake "s3"))))
       (should (equal (drover-items-test-followed) "· Session s3"))
-      (should (equal (drover-items-test-lines) '("· Session s3" "= o 1 Of s3")))
+      (should (equal (drover-items-test-lines) '("o   1 Of s3")))
       ;; A session shown again comes before the one chosen.
       (with-selected-window main
         (switch-to-buffer other))
@@ -1022,12 +997,12 @@ window shows; and so while it is itself selected, or a minibuffer is."
     (drover-items)
     (should-not (drover-items--side-window))
     (drover-items)
-    (should (equal (car (drover-items-test-lines)) "◐ Session s2"))))
+    (should (equal (drover-items-test-shown) "◐ Session s2"))))
 
 ;;;; A list that changes while it shows
 
 ;; Whatever changes what the side list shows of a list draws it again,
-;; no key pressed: the list kept (a tool, where an item goes, a review),
+;; no key pressed: the list kept (a tool, where an item goes),
 ;; the state of a heading in Org, the sessions serving a heading; and
 ;; the side list goes on following the user.  The same tests run across
 ;; hosts in drover-remote-items-test.el.
@@ -1064,7 +1039,7 @@ Timers run meanwhile, no key is pressed.  Return non-nil when it does."
        (org-todo state)))))
 
 (ert-deftest drover-items-test-shows-the-list-changing ()
-  "The list of a session changing shows in the side list: a tool, where an item goes, a review.
+  "The list of a session changing shows in the side list: a tool, where an item goes.
 And what changed while the side list showed another session, as the
 user comes back."
   (drover-items-test-kept-fresh
@@ -1072,38 +1047,33 @@ user comes back."
            (key (drover-items--key s1)))
       (drover-items)
       (should (equal (drover-items-test-lines)
-                     '("· Session s1" "§ Waits for your review"
-                       "= o 1 Cache key" "  v 2 Old fix" "= x 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+                     '("o   1 Cache key" "v   2 Old fix" "x   3 Vendor" "o   4 Rename" "o   5 Benchmark")))
       ;; Its agent gives an item with the tool.
-      (drover-items-set s1 (list (list :title "Later" :status 'open)) nil)
-      (should (equal (last (drover-items-test-lines)) '("= o 6 Later")))
+      (drover-items-set s1 (list (list :title "Later" :status 'open)))
+      (should (equal (last (drover-items-test-lines)) '("o   6 Later")))
       ;; Where an item goes is said elsewhere, as another host asks.
       (drover-items-set-goes key 1 'session)
-      (should (equal (nth 2 (drover-items-test-lines)) "+ o 1 Cache key"))
-      ;; The review ends, the session told.
+      (should (equal (nth 0 (drover-items-test-lines)) "o + 1 Cache key"))
+      ;; The session told: its line stays, its choice now told.
       (drover-items-tell s1 key)
-      (should-not (member "§ Waits for your review" (drover-items-test-lines)))
-      (should (equal (nth 1 (drover-items-test-lines)) "+ o 1 Cache key"))
-      ;; One is asked again.
-      (drover-items-set s1 (list (list :id 4 :title "Rename" :status 'blocked)) t)
-      (should (equal (seq-take (drover-items-test-lines) 2) '("· Session s1" "§ Waits for your review")))
-      (should (equal (nth 5 (drover-items-test-lines)) "= x 4 Rename"))
+      (should (equal (nth 0 (drover-items-test-lines)) "o + 1 Cache key"))
+      (drover-items-set s1 (list (list :id 4 :title "Rename" :status 'blocked)))
+      (should (equal (nth 3 (drover-items-test-lines)) "x   4 Rename"))
       ;; On another session, as commands and windows changing have it follow.
       (should (memq #'drover-items--follow-soon (default-value 'post-command-hook)))
       (switch-to-buffer other)
       (drover-items--follow-now)
-      (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2")))
+      (should (equal (drover-items-test-lines) '("o   1 Of s2")))
       ;; Meanwhile the list of the first changes: an item, a heading done.
-      (drover-items-set s1 (list (list :title "Meanwhile" :status 'open)) nil)
+      (drover-items-set s1 (list (list :title "Meanwhile" :status 'open)))
       (drover-items-test-todo file "H-WAITING" "DONE")
-      (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2")))
+      (should (equal (drover-items-test-lines) '("o   1 Of s2")))
       ;; Back: as it is now.
       (switch-to-buffer drover-handoff-test-buffer)
       (drover-items--follow-now)
       (should (equal (drover-items-test-lines)
-                     '("· Session s1" "§ Waits for your review"
-                       "+ o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor" "= x 4 Rename" "= o 5 Benchmark"
-                       "= o 6 Later" "= o 7 Meanwhile"))))))
+                     '("o + 1 Cache key" "v   2 Old fix" "v   3 Vendor" "x   4 Rename" "o   5 Benchmark"
+                       "o   6 Later" "o   7 Meanwhile"))))))
 
 (ert-deftest drover-items-test-shows-a-heading-changing-state ()
   "The heading of an item changing state in Org shows in the side list, no key pressed.
@@ -1113,7 +1083,7 @@ seconds, its headings read again only when their buffer changed."
     (let ((reads 0)
           (read (symbol-function 'drover-task-org-read)))
       (drover-items)
-      (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor"))
+      (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor"))
       (cl-letf (((symbol-function 'drover-task-org-read)
                  (lambda (marker) (cl-incf reads) (funcall read marker))))
         ;; Nothing changes: looked at, nothing is read.
@@ -1123,8 +1093,7 @@ seconds, its headings read again only when their buffer changed."
         ;; Its heading waited: done, in its buffer, not saved.
         (drover-items-test-todo file "H-WAITING" "DONE")
         (should (drover-items-test-shows
-                 '("· Session s1" "§ Waits for your review"
-                   "= o 1 Cache key" "  v 2 Old fix" "  v 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+                 '("o   1 Cache key" "v   2 Old fix" "v   3 Vendor" "o   4 Rename" "o   5 Benchmark")))
         ;; Read once, and kept: the list tells it to tools and to other hosts.
         (should (= reads 1))
         (should (eq (plist-get (nth 2 (plist-get (drover-items-list-of (drover-find 'fake "s1")) :items)) :status)
@@ -1134,22 +1103,20 @@ seconds, its headings read again only when their buffer changed."
         ;; To do again, then scheduled.
         (drover-items-test-todo file "H-WAITING" "TODO")
         (should (drover-items-test-shows
-                 '("· Session s1" "§ Waits for your review"
-                   "= o 1 Cache key" "  v 2 Old fix" "= o 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+                 '("o   1 Cache key" "v   2 Old fix" "o   3 Vendor" "o   4 Rename" "o   5 Benchmark")))
         (with-current-buffer (find-buffer-visiting file)
           (goto-char (point-min))
           (re-search-forward "^\\*\\* TODO Hear from the vendor$")
           (insert "\nSCHEDULED: <2026-12-03 Thu>"))
         (should (drover-items-test-shows
-                 '("· Session s1" "§ Waits for your review"
-                   "= o 1 Cache key" "  v 2 Old fix" "= s 3 Vendor" "= o 4 Rename" "= o 5 Benchmark")))
+                 '("o   1 Cache key" "v   2 Old fix" "s   3 Vendor" "o   4 Rename" "o   5 Benchmark")))
         ;; The heading gone from its file: its item keeps the status it had, and is looked for no more.
         (with-current-buffer (find-buffer-visiting file)
           (goto-char (point-min))
           (re-search-forward "^:ID: H-WAITING$")
           (delete-region (line-beginning-position) (line-end-position)))
         (accept-process-output nil 0.3)
-        (should (equal (nth 4 (drover-items-test-lines)) "= s 3 Vendor"))
+        (should (equal (nth 2 (drover-items-test-lines)) "s   3 Vendor"))
         (should-not (drover-task-info-stale-p "H-WAITING"))
         (drover-test-wait-commands)
         ;; Hidden, a list no host follows is looked at no more: the timer stops.
@@ -1167,9 +1134,9 @@ seconds, its headings read again only when their buffer changed."
            (ids '("H-TODO" "H-STARTED" "H-WAITING" "H-SCHEDULED" "H-DONE" "H-CANCELED"))
            (reads nil)
            (read (symbol-function 'drover-task-org-read)))
-      (drover-items-set s1 (mapcar (lambda (id) (list :title id :status 'open :heading id)) ids) nil)
+      (drover-items-set s1 (mapcar (lambda (id) (list :title id :status 'open :heading id)) ids))
       (drover-items)
-      (should (length= (drover-items-test-lines) 13))
+      (should (length= (drover-items-test-lines) 11))
       (when (timerp drover-items--fresh-timer)
         (cancel-timer drover-items--fresh-timer))
       (setq drover-items--fresh-timer nil)
@@ -1220,28 +1187,28 @@ One starting, working, ending, and archived."
                     (drover-backend-changed 'fake id)
                     (drover-changed-now)))
           (drover-items)
-          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor"))
           ;; One starts on the heading.
           (drover-task-note-session '(fake . "s4") "H-WAITING")
           (serve "s4" :status 'working :updated 10.0)
-          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor ◐"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor ◐"))
           ;; It waits for the user, then ends.
           (serve "s4" :status 'waiting :updated 11.0)
-          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor !"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor !"))
           (serve "s4" :status 'done :updated 12.0)
-          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor ✓"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor ✓"))
           (should (= fetched 0))
           ;; Archived: listed no more, the archived sessions are fetched at once.
           (serve "s4")
           (should (= fetched 1))
-          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor"))
           ;; Fetched, it shows as archived.
           (setq archived (list (drover-test-session "s4" :engine 'handfake :engine-id "conv-s4"
                                                     :status 'idle :archived 13.0)))
           (drover--fetched-changed)
           (drover--schedule-changed)
           (drover-changed-now)
-          (should (equal (nth 4 (drover-items-test-lines)) "= x 3 Vendor ▣"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x   3 Vendor ▣"))
           ;; A session of no item going fetches nothing.
           (serve "s3")
           (should (= fetched 1)))))))
@@ -1265,7 +1232,7 @@ another session showing only once it was hidden and shown again."
       (should (followed-p))
       (switch-to-buffer other)
       (drover-items--follow-now)
-      (should (equal (car (drover-items-test-lines)) "◐ Session s2"))
+      (should (equal (drover-items-test-shown) "◐ Session s2"))
       ;; What follows lost, as on that day: a drover loading over it puts it back,
       (drover-items--unwatch t)
       (should-not (followed-p))
@@ -1279,12 +1246,12 @@ another session showing only once it was hidden and shown again."
       ;; and so does drawing it, whatever draws it.
       (drover-items)
       (drover-items--unwatch t)
-      (drover-items-set (drover-find 'fake "s2") (list (list :title "More" :status 'open)) nil)
-      (should (equal (drover-items-test-lines) '("◐ Session s2" "= o 1 Of s2" "= o 2 More")))
+      (drover-items-set (drover-find 'fake "s2") (list (list :title "More" :status 'open)))
+      (should (equal (drover-items-test-lines) '("o   1 Of s2" "o   2 More")))
       (should (followed-p))
       (switch-to-buffer drover-handoff-test-buffer)
       (drover-items--follow-now)
-      (should (equal (car (drover-items-test-lines)) "· Session s1"))
+      (should (equal (drover-items-test-shown) "· Session s1"))
       ;; Killed, it follows nothing more.
       (kill-buffer (drover-items--buffer))
       (should-not (followed-p)))))
@@ -1298,15 +1265,13 @@ another session showing only once it was hidden and shown again."
     (drover-items-test-choose 5 'save)
     (drover-task-note-session '(fake . "s1") "H-WAITING")
     (with-current-buffer (drover-items-test-view)
-      ;; The session, the review asked, then a line per item, no header line.
+      ;; A line per item: no line names the session or tells of a review, and no header line.
       (should (equal (drover-items-test-lines)
-                     '("· Session s1"
-                       "§ Waits for your review"
-                       "= o 1 Cache key"
-                       "  v 2 Old fix"
-                       "+ x 3 Vendor ·"
-                       "= o 4 Rename"
-                       "~ o 5 Benchmark")))
+                     '("o   1 Cache key"
+                       "v   2 Old fix"
+                       "x + 3 Vendor ·"
+                       "o   4 Rename"
+                       "o ~ 5 Benchmark")))
       (should-not header-line-format)
       ;; Point is on the first item, at the start of its row.
       (should (eq (drover-items--id-at-point) 1))
@@ -1314,11 +1279,15 @@ another session showing only once it was hidden and shown again."
       (cl-flet ((face-at (number offset)
                   (get-text-property (+ (oref (drover-items--section number) start) offset) 'face)))
         ;; Where an item goes highlights while the session is still to be told; else it dims.
-        (should (eq (face-at 3 0) 'opencode-setting-chosen))
-        (should (eq (face-at 1 0) 'opencode-setting-inherited))
+        ;; After its status, for an item that leaves alone: one that stays shows nothing there.
+        (should (eq (face-at 3 2) 'opencode-setting-chosen))
+        (should-not (memq (face-at 1 2) '(opencode-setting-chosen opencode-setting-inherited)))
+        (should (equal (buffer-substring-no-properties (+ (oref (drover-items--section 1) start) 1)
+                                                       (+ (oref (drover-items--section 1) start) 4))
+                       "   "))
         ;; The status in its face, the number dimmed, a closed item's title dimmed.
-        (should (eq (face-at 3 2) 'drover-items-blocked))
-        (should (eq (face-at 2 2) 'drover-items-done))
+        (should (eq (face-at 3 0) 'drover-items-blocked))
+        (should (eq (face-at 2 0) 'drover-items-done))
         (should (eq (face-at 1 4) 'drover-dim))
         (should (eq (face-at 2 6) 'drover-dim))
         (should-not (face-at 1 6)))
@@ -1337,15 +1306,14 @@ another session showing only once it was hidden and shown again."
     (let ((drover-list-side-window-width 20))
       (drover-items--hide-side (drover-items--side-window))
       (drover-items-set (drover-find 'fake "s1")
-                        (list (list :id 4 :title "Rename every option of the list to its plain name" :status 'open))
-                        nil)
+                        (list (list :id 4 :title "Rename every option of the list to its plain name" :status 'open)))
       (with-current-buffer (drover-items-test-view)
         (should (= (window-total-width (drover-items--side-window)) 20))
         (let ((lines (drover-items-test-lines))
               (width (drover-list--line-width)))
-          (should (equal (length lines) 7))
-          (should (equal (nth 4 lines) "+ x 3 Vendor ·"))
-          (should (string-match-p "\\`= o 4 Rename .*…\\'" (nth 5 lines)))
+          (should (equal (length lines) 5))
+          (should (equal (nth 2 lines) "x + 3 Vendor ·"))
+          (should (string-match-p "\\`o   4 Rename .*…\\'" (nth 3 lines)))
           (dolist (line lines)
             (should (<= (string-width line) width))))
         ;; An archived session shows the archive's glyph; more than three, how many more.
@@ -1357,9 +1325,113 @@ another session showing only once it was hidden and shown again."
                                 (drover-test-session "c" :status 'idle :archived 1.0)
                                 (drover-test-session "d" :status 'idle))))))
           (revert-buffer)
-          (should (equal (nth 4 (drover-items-test-lines)) "+ x 3 Vendor ◐!▣+1"))
+          (should (equal (nth 2 (drover-items-test-lines)) "x + 3 Vendor ◐!▣+1"))
           (goto-char (oref (drover-items--section 3) start))
-          (should (equal (get-text-property (- (line-end-position) 3) 'help-echo) "Session c: archived")))))))
+          ;; Each glyph tells its session and how it stands; an archived one is dimmed.
+          (let ((archived (- (line-end-position) 3)))
+            (should (equal (buffer-substring-no-properties archived (1+ archived)) "▣"))
+            (should (equal (get-text-property archived 'help-echo) "Session c: archived"))
+            (should (eq (get-text-property archived 'face) 'opencode-session-archived))
+            (should (eq (face-attribute 'opencode-session-archived :inherit) 'shadow))
+            (should (equal (get-text-property (- archived 2) 'help-echo) "Session a: Working")))
+          ;; Its details tell each in words too, an archived one dimmed.
+          (magit-section-toggle (drover-items--section 3))
+          (let ((details (member "x + 3 Vendor ◐!▣+1" (drover-items-test-lines))))
+            ;; In a window too narrow for both, the title goes under how it stands.
+            (should (equal (seq-subseq (member " ◐ working ·" details) 0 2) '(" ◐ working ·" " Session a")))
+            (should (equal (seq-subseq (member " ▣ archived ·" details) 0 2) '(" ▣ archived ·" " Session c")))
+            (search-forward "Session c")
+            (should (eq (get-text-property (match-beginning 0) 'face) 'drover-dim))
+            (search-backward "Session a")
+            (should-not (eq (get-text-property (point) 'face) 'drover-dim))))))))
+
+(ert-deftest drover-items-test-quoted ()
+  "Quoting from the side list quotes items, whole and once, under the link of their session."
+  (drover-items-test-with-view
+    (drover-task-note-session '(fake . "s1") "H-WAITING")
+    (drover-items-test-choose 3 'session)
+    (let ((session (drover-find 'fake "s1")))
+      (with-current-buffer (drover-items-test-view)
+        (should (eq drover-prompt-quote-function #'drover-items--quote-region))
+        (cl-flet ((start (number) (oref (drover-items--section number) start))
+                  (end (number) (oref (drover-items--section number) end)))
+          (let ((first "- Item 1, open: Cache key\n  Link: [[https://example.com/cache][the bug]]\n  Next: Measure it")
+                (third (concat "- Item 3, blocked: Vendor\n  Heading: [[id:H-WAITING][Hear from the vendor]]\n  Goes: new session\n"
+                               "  Sessions: [[agent-session:handfake/conv-1][Session s1]] (idle)"))
+                (fourth "- Item 4, open: Rename")
+                (fifth "- Item 5, open: Benchmark\n  Note: Later on")
+                (header "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"))
+            ;; A region inside one item, its line alone or its details too, quotes that item.
+            (should (equal (drover-items--quote-region (+ (start 1) 2) (+ (start 1) 5))
+                           (concat header first "\n\n")))
+            (magit-section-toggle (drover-items--section 3))
+            (magit-section-toggle (drover-items--section 5))
+            (should (equal (drover-items--quote-region (+ (start 3) 20) (- (end 3) 5))
+                           (concat header third "\n\n")))
+            ;; Across three items, two of them showing their details, ending in the middle of the
+            ;; last: each whole, once, in the list's order, nothing of the lines the window drew.
+            (let ((quote (drover-items--quote-region (start 3) (- (end 5) 4))))
+              (should (equal quote (concat header third "\n" fourth "\n" fifth "\n\n")))
+              (should-not (string-search "Status\n" quote))
+              (should-not (string-search "…" quote)))
+            ;; From the start of a row to the start of another, both, as the rows highlighted.
+            (should (equal (drover-items--quote-region (start 4) (start 5))
+                           (concat header fourth "\n" fifth "\n\n")))
+            ;; As drover's prompt quotes it, the region active or the line at point.
+            (let ((quoted nil))
+              (cl-letf (((symbol-function 'drover-prompt--add)
+                         (lambda (text &rest _) (push text quoted))))
+                (goto-char (start 1))
+                (drover-prompt-add-context)
+                (should (equal (car quoted) (concat header first "\n\n")))
+                (let ((transient-mark-mode t))
+                  (set-mark (start 3))
+                  (goto-char (start 5))
+                  (activate-mark)
+                  (drover-prompt-add-context)
+                  (deactivate-mark))
+                (should (equal (car quoted) (concat header third "\n" fourth "\n" fifth "\n\n")))))
+            ;; The same text as the list's own function writes, for the table of a session's buffer.
+            (let ((list (drover-items-list-of session)))
+              (should (equal (drover-items--quote-region (start 1) (start 1))
+                             (drover-items-quote session list (seq-take (plist-get list :items) 1))))
+              ;; A session gone since is named by the title its list keeps.
+              (should (string-prefix-p "From agent session \"Session s1\":\n- Item 2, done: Old fix\n"
+                                       (drover-items-quote nil list (list (nth 1 (plist-get list :items)))))))))))))
+
+(ert-deftest drover-items-test-turned-from-a-session ()
+  "Where an item goes is turned for a session, wherever its list shows, and the table tells it."
+  (drover-items-test-with-view
+    (let* ((session (drover-find 'fake "s1"))
+           (inhibit-message t))
+      (drover-items-test-view)
+      (should (eq (drover-items-turn session 4 1) 'subagent))
+      (should (eq (alist-get 4 (drover-items-test-goes)) 'subagent))
+      (should (eq (drover-items-turn session 4 -2) 'save))
+      ;; One done goes nowhere; one the list does not hold is refused.
+      (should-not (drover-items-turn session 2 1))
+      (should-not (alist-get 2 (drover-items-test-goes)))
+      (should-error (drover-items-turn session 99 1) :type 'user-error)
+      ;; The side list shows it at once, after the status; the table too, for an item that leaves alone.
+      (should (equal (nth 3 (drover-items-test-lines)) "o ~ 4 Rename"))
+      (let ((rows (split-string (drover-items-table (plist-get (drover-items-list-of session) :items)) "\n")))
+        (should (string-prefix-p "| 4 | o\u2007open\u2007~ | Rename |" (nth 5 rows)))
+        (should (string-prefix-p "| 1 | o\u2007open | " (nth 2 rows)))
+        (should (string-prefix-p "| 2 | v\u2007done | " (nth 3 rows)))))))
+
+(ert-deftest drover-items-test-status-icons ()
+  "The icons of statuses are those of the user's own lists by default, wherever a list shows."
+  (should (equal (eval (car (get 'drover-items-status-icons 'standard-value)) t)
+                 '((open . "\U000F0054") (blocked . "\uf071") (scheduled . "\U000F0954")
+                   (done . "\U000F05E0") (decided . "\U000F05E0"))))
+  ;; Every status has one, a single character.
+  (let ((drover-items-status-icons (eval (car (get 'drover-items-status-icons 'standard-value)) t)))
+    (dolist (status drover-items-statuses)
+      (should (length= (alist-get status drover-items-status-icons) 1)))
+    ;; The table and the side list draw the same.
+    (should (equal (drover-items--table-row (list :id 3 :title "Rotate the keys" :status 'scheduled))
+                   "| 3 | \U000F0954\u2007scheduled | Rotate the keys |  |"))
+    (should (equal (substring-no-properties (drover-items--status-glyph 'blocked)) "\uf071"))))
 
 (ert-deftest drover-items-test-details ()
   "TAB shows the details of an item under its line: what its line cuts or leaves out."
@@ -1372,33 +1444,33 @@ another session showing only once it was hidden and shown again."
     (with-current-buffer (drover-items-test-view)
       (should (eq (keymap-lookup nil "TAB") #'magit-section-toggle))
       ;; Hidden until asked for.
-      (should (equal (length (drover-items-test-lines)) 7))
+      (should (equal (length (drover-items-test-lines)) 5))
       ;; The first item: its status and where it goes in words, its next step, its link.
       (magit-section-toggle (drover-items--section 1))
-      (should (equal (seq-subseq (drover-items-test-lines) 2 13)
-                     '("= o 1 Cache key"
+      (should (equal (seq-subseq (drover-items-test-lines) 0 11)
+                     '("o   1 Cache key"
                        " Status" " open"
                        " Goes" " here"
                        " Next" " Measure it"
                        " Link" " the bug" " https://example.com/cache"
-                       "  v 2 Old fix")))
+                       "v   2 Old fix")))
       ;; Under its title, labels dimmed.
       (goto-char (oref (drover-items--section 1) content))
       (should (equal (get-text-property (1+ (point)) 'display) '(space :align-to (6))))
       (should (eq (get-text-property (+ (point) 2) 'face) 'drover-dim))
       ;; Hidden again.
       (magit-section-toggle (drover-items--section 1))
-      (should (equal (length (drover-items-test-lines)) 7))
+      (should (equal (length (drover-items-test-lines)) 5))
       ;; Its note, on its lines.
       (magit-section-toggle (drover-items--section 5))
       (should (equal (last (drover-items-test-lines) 3) '(" Note" " Later" " on")))
       ;; Its heading, the sessions serving it, and the place of its heading.
       (magit-section-toggle (drover-items--section 3))
-      (should (equal (seq-subseq (member "Y x 3 Vendor ·" (drover-items-test-lines)) 1 11)
+      (should (equal (seq-subseq (member "x Y 3 Vendor ·" (drover-items-test-lines)) 1 11)
                      '(" Status" " blocked"
                        " Goes" " fork, once applied"
                        " Heading" " Hear from the vendor"
-                       " Session" " · Session s1"
+                       " Session" " · idle · Session s1"
                        " Place" " work.org/Projects/Drover")))
       ;; Drawn again, what showed shows still, and point stays on its item.
       (goto-char (oref (drover-items--section 3) start))
@@ -1409,8 +1481,7 @@ another session showing only once it was hidden and shown again."
       (should (oref (drover-items--section 1) hidden))
       ;; A title its line cuts is told whole, wrapped.
       (drover-items-set (drover-find 'fake "s1")
-                        (list (list :id 4 :title "Rename every option of the list to its plain name" :status 'open))
-                        nil)
+                        (list (list :id 4 :title "Rename every option of the list to its plain name" :status 'open)))
       (should-not (member " Title" (drover-items-test-lines)))
       (magit-section-toggle (drover-items--section 4))
       (should (equal (seq-subseq (member " Title" (drover-items-test-lines)) 1 3)
@@ -1506,7 +1577,7 @@ another session showing only once it was hidden and shown again."
                        "Session s1 is told that item 3, Vendor, went to Session s2"))
         ;; The side list shows the session at the end of the item's line.
         (with-current-buffer (drover-items-test-view)
-          (should (member "= x 3 Vendor ·" (drover-items-test-lines))))
+          (should (member "x   3 Vendor ·" (drover-items-test-lines))))
         ;; A piece of an item without a heading: the item records the session, shown alike.
         (setq drover-handoff-test-model "1")
         (drover-handoff-over (list (cons s1 "The cache key ignores the host.")) s2 "Session s2")
@@ -1515,7 +1586,7 @@ another session showing only once it was hidden and shown again."
                         (plist-get (drover-items--find (drover-items-list-of s1) 1) :session))
                        "agent-session:handfake/conv-2"))
         (with-current-buffer (drover-items-test-view)
-          (should (member "= o 1 Cache key ·" (drover-items-test-lines)))
+          (should (member "o   1 Cache key ·" (drover-items-test-lines)))
           (goto-char (oref (drover-items--section 1) start))
           (let ((at (1- (line-end-position))))
             (should (eq (get-text-property at 'face) 'opencode-session-status-idle))
@@ -1523,14 +1594,14 @@ another session showing only once it was hidden and shown again."
           ;; Its details name it.
           (magit-section-toggle (drover-items--section 1))
           (should (equal (seq-subseq (member " Link" (drover-items-test-lines)) 3 5)
-                         '(" Session" " · Session s2"))))
+                         '(" Session" " · idle · Session s2"))))
         ;; Its glyph follows the session's status.
         (setq drover-test-sessions
               (list s1 (drover-test-session "s2" :status 'working :engine 'handfake :engine-id "conv-2")))
         (drover-backend-changed 'fake)
         (drover-changed-now)
         (with-current-buffer (drover-items-test-view)
-          (should (member "= o 1 Cache key ◐" (drover-items-test-lines))))))))
+          (should (member "o   1 Cache key ◐" (drover-items-test-lines))))))))
 
 (ert-deftest drover-items-test-handed-over-model-silent ()
   "A cheap model that never answers holds nothing back: the piece becomes an item, past its time."
@@ -1551,7 +1622,7 @@ another session showing only once it was hidden and shown again."
         (should (equal (plist-get (drover-items--find (drover-items-list-of s1) 6) :session)
                        '(:engine handfake :id "conv-2" :host nil :title "Session s2")))
         ;; A list that is full, none of its items done, keeps no more: said, nothing lost.
-        (drover-items-set s1 (list (list :id 2 :title "Old fix" :status 'open)) nil)
+        (drover-items-set s1 (list (list :id 2 :title "Old fix" :status 'open)))
         (let ((drover-items-limit 6))
           (should (string-match-p "the list holds 6 items at most"
                                   (plist-get (drover-items--handed-over-result s1 s2) :failure))))))))
@@ -1575,7 +1646,14 @@ another session showing only once it was hidden and shown again."
       ;; Past the ends, it stays.
       (drover-items-next 5)
       (should (eq (drover-items--id-at-point) 3))
-      (drover-items-previous 3)
+      (drover-items-previous 4)
+      (should (eq (drover-items--id-at-point) 3))
+      ;; The first line is the first item: no line above it is out of reach.
+      (drover-items-previous 2)
+      (should (eq (drover-items--id-at-point) 1))
+      (should (= (point) (point-min)))
+      (should (drover-list--row-start-p (point)))
+      (drover-items-next 2)
       (should (eq (drover-items--id-at-point) 3))
       ;; From item 4, here: a subagent, a new session, a fork, later, here again.
       (drover-items-next)
@@ -1593,10 +1671,10 @@ another session showing only once it was hidden and shown again."
             (drover-items-goes-previous)
             (should (eq (alist-get 4 (drover-items-test-goes)) goes)))))
       ;; Each place has its icon, the choice kept as it is made.
-      (should (string-prefix-p "+ o 4 Rename" (nth 5 (drover-items-test-lines))))
+      (should (string-prefix-p "o + 4 Rename" (nth 3 (drover-items-test-lines))))
       (drover-items-goes-previous)
-      (should (string-prefix-p "@ o 4 Rename" (nth 5 (drover-items-test-lines))))
-      (should (eq (get-text-property (point) 'face) 'opencode-setting-chosen))
+      (should (string-prefix-p "o @ 4 Rename" (nth 3 (drover-items-test-lines))))
+      (should (eq (get-text-property (+ (point) 2) 'face) 'opencode-setting-chosen))
       ;; Done, it goes nowhere.
       (goto-char (oref (drover-items--section 2) start))
       (let ((messages nil))
@@ -1614,7 +1692,7 @@ another session showing only once it was hidden and shown again."
         (org-todo "CANCELED"))
       (revert-buffer)
       (should-not (alist-get 3 (drover-items-test-goes)))
-      (should (equal (nth 4 (drover-items-test-lines)) "  d 3 Vendor"))
+      (should (equal (nth 2 (drover-items-test-lines)) "d   3 Vendor"))
       ;; Hidden and shown again, and after a restart, the choices are there.
       (drover-items-quit)
       (should-not (drover-items--side-window))
@@ -1638,7 +1716,7 @@ another session showing only once it was hidden and shown again."
       ;; The side list stays, on its session.
       (should (window-live-p (drover-items--side-window)))
       (drover-items--follow)
-      (should (equal (car (drover-items-test-lines)) "· Session s1"))
+      (should (equal (drover-items-test-shown) "· Session s1"))
       ;; Without a heading, its link.
       (cl-letf (((symbol-function 'org-link-open-from-string) (lambda (link &rest _) (push link opened))))
         (with-current-buffer (drover-items-test-view)
@@ -1659,7 +1737,7 @@ another session showing only once it was hidden and shown again."
       (should-not (string-match-p "skill" text))
       (should-not (string-match-p "%[ik]" text))
       (dolist (told '(;; A subagent, which the agent starts and manages itself.
-                      "An item that goes to a subagent:\n\n1. Run the item in a subagent that you start and manage yourself.  Write no Org heading for it.\n2. Brief the subagent so that the brief reads alone.\n3. Answer the questions of the subagent yourself.\n4. Report the result of the subagent in this session.\n5. Update the status of the item with `drover-session-items-set`, `review` false.\n"
+                      "An item that goes to a subagent:\n\n1. Run the item in a subagent that you start and manage yourself.  Write no Org heading for it.\n2. Brief the subagent so that the brief reads alone.\n3. Answer the questions of the subagent yourself.\n4. Report the result of the subagent in this session.\n5. Update the status of the item with `drover-session-items-set`.\n"
                       ;; A new session or a fork starts from a prompt the agent writes, and gets no heading.
                       "An item that goes to a new session or to a fork:\n"
                       "1. Write the first prompt of its session yourself, so that it reads alone for a reader who saw nothing of this conversation: the goal, what is known with paths and links, the decisions already made, the limits, and when it is done.\n"
@@ -1670,9 +1748,9 @@ another session showing only once it was hidden and shown again."
                       ;; An item that has a heading keeps it, and starts from it.
                       "5. Write no Org heading.  An item that has a heading keeps it, and starts from it: for a new session, call `drover-task-start` with the ID of the heading, `repo` or `directory`, and `agent`, instead of `drover-session-create`; for a fork, give the ID of the heading as `task`.\n"
                       "6. Do not ask the session to report back.\n"
-                      "7. Record the session on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, the `key` or the `link` of the session as `session`, and `review` false.\n"
+                      "7. Record the session on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, and the `key` or the `link` of the session as `session`.\n"
                       ;; Saved for later, it gets a heading at the place the user chose.
-                      "An item saved for later:\n\n1. Write its Org heading with `org-add-todo`, with the place given as its `parent_uri`.  The tool gives the heading its ID.\n2. Write the body of the heading as a brief that reads alone, for a reader who saw nothing of this conversation.  The brief holds the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.\n3. Start nothing.\n4. Record the heading on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, its `heading`, and `review` false.\n"
+                      "An item saved for later:\n\n1. Write its Org heading with `org-add-todo`, with the place given as its `parent_uri`.  The tool gives the heading its ID.\n2. Write the body of the heading as a brief that reads alone, for a reader who saw nothing of this conversation.  The brief holds the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.\n3. Start nothing.\n4. Record the heading on its item: call `drover-session-items-set` with the `id`, `title` and `status` of the item, and its `heading`.\n"
                       "Done when each item has its session or its heading, or its subagent ran, and your reply holds the link of each new session, the `link` that the tool returned, and of each heading written, `[[id:ID][title]]`."))
         (ert-info (told :prefix "Told: ")
           (should (string-search told text))))
@@ -1727,14 +1805,12 @@ another session showing only once it was hidden and shown again."
       (should (equal (window-list) windows))
       (should (window-live-p (drover-items--side-window)))
       (should (eq (window-buffer origin) drover-handoff-test-buffer))
-      ;; The items told of are sent; the review is over, and the side list says so no more.
+      ;; The items told of are sent.
       (let ((list (drover-items-list-of (drover-find 'fake "s1"))))
-        (should-not (drover-items-asked list))
         (should (equal (mapcar (lambda (item) (car (plist-get item :sent))) (plist-get list :items))
                        '(session nil fork subagent save))))
-      (should-not (member "§ Waits for your review" (drover-items-test-lines)))
       (with-current-buffer view
-        (should (eq (get-text-property (oref (drover-items--section 4) start) 'face) 'opencode-setting-inherited)))
+        (should (eq (get-text-property (+ (oref (drover-items--section 4) start) 2) 'face) 'opencode-setting-inherited)))
       (should (seq-find (lambda (message) (string-match-p "\\`Session s1 is told where 4 items go\\'" message))
                         drover-handoff-test-messages))
       ;; Applied again, nothing is told anew: nothing is sent.
@@ -1858,13 +1934,13 @@ another session showing only once it was hidden and shown again."
 ;;;; The menu and Anvil
 
 (ert-deftest drover-items-test-menu ()
-  "The menu names the side list, with the open items of the session at point, and the review asked."
+  "The menu names the side list, with the open items of the session at point."
   (drover-items-test-with-view
     (let ((session (drover-find 'fake "s1")))
       (should (drover-items-shown-p session))
       (should-not (drover-items-shown-p (drover-test-session "none")))
       (cl-letf (((symbol-function 'drover-dispatch-session) (lambda (&rest _) session)))
-        (should (equal (substring-no-properties (drover--dispatch-items-description)) "Items 4 review")))
+        (should (equal (substring-no-properties (drover--dispatch-items-description)) "Items 4")))
       (cl-letf (((symbol-function 'drover-dispatch-session) (lambda (&rest _) (drover-test-session "none"))))
         (should (equal (drover--dispatch-items-description) "Items"))))
     (should (eq (keymap-lookup drover-session-map "*") #'drover-items))))
@@ -1916,7 +1992,8 @@ another session showing only once it was hidden and shown again."
                                                                       (review . :json-false)))
                                             drover-anvil-server-id)))))
                              (should (equal (alist-get 'title (car (alist-get 'items answer))) "Through Anvil"))
-                             (should (equal (alist-get 'review answer) "none")))
+                             ;; A review, which older text passes, is taken and ignored.
+                             (should-not (assq 'review answer)))
                            (should (string-match-p "has a type Org does not know, sftp"
                                                    (drover-anvil-test-tool-text
                                                     (anvil-server-process-jsonrpc

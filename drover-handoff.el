@@ -100,7 +100,7 @@
 3. For a fork of this session, call `drover-session-fork` with `agent` and a `prompt` that names the piece.  A fork starts from this whole conversation, so only that prompt tells the fork which piece is its own.  A refused fork ends this hand-off: say so, and start nothing in its place.
 4. Choose `agent` yourself: `build` when the research is done and the prompt says what to build, `plan` when design decisions remain.
 5. Write no Org heading.  But if the item of the piece in your list has a heading already, start the session from that heading instead: for a fresh session, call `drover-task-start` with the ID of the heading, `repo` or `directory`, and `agent`; for a fork, give the ID of the heading as `task`.
-6. Record it on your list with `drover-session-items-set`, `review` false: the `id` of the item when the list holds the piece, else a new item, with the `key` or the `link` of the new session as `session`.
+6. Record it on your list with `drover-session-items-set`: the `id` of the item when the list holds the piece, else a new item, with the `key` or the `link` of the new session as `session`.
 7. Do not ask the new session to report back.
 8. Reply with the link of the new session, the `link` that the tool returned."
   "The instruction a line /handoff of a prompt is replaced with.

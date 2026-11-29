@@ -133,7 +133,7 @@ N Task prompt                              C Compact             =r order [asc|d
 E Edit pending 1                           f Fork                =g group status                                =c clear
 ' Show prompt                              H Clone               -f follow [off|on]
 # Scheduled                                . Last answer
- * Items 4 review
+ * Items 4
  O Open link
 #+end_example
 
@@ -826,32 +826,34 @@ The side list shows what drover holds, with no key pressed:
 
 | What changes                                          | When it shows                                                                                      |
 |-------------------------------------------------------+----------------------------------------------------------------------------------------------------|
-| the list: its agent's tool, where an item goes, a review asked or over | at once                                                                           |
+| the list: its agent's tool, where an item goes                         | at once                                                                           |
 | a session serving the heading of an item: it starts, works, ends | at once                                                                                 |
 | such a session is archived                            | it leaves the line at once, and comes back with the archive's glyph once its backend listed it     |
 | the state of a heading in Org, its schedule, its title | within 3 seconds (=drover-items-fresh-interval=), the buffer saved or not                         |
 
 Drover looks at the headings of the list shown every 3 seconds.  A look reads a heading again only when its Org buffer changed.  A file changed on disk shows once Emacs reverted its buffer.
 
-Its first line names the session, after the glyph of its status.  Then come the items, one line each, cut to the window's width as the sidebar cuts its rows.  There is no header line.
+It shows the items, one line each, cut to the window's width as the sidebar cuts its rows.  No line names the session: the side list shows the list of the session you are on.  There is no header line, and point reaches every line.
 
 | Part of a line       | What it shows                                                                                                      |
 |----------------------+--------------------------------------------------------------------------------------------------------------------|
-| first icon           | where the item goes (=drover-items-destination-icons=); none for an item done or decided, which goes nowhere       |
-| second icon          | its status, in the face of that status (=drover-items-status-icons=)                                               |
+| first icon           | its status, in the face of that status (=drover-items-status-icons=)                                               |
+| second icon          | where the item goes, when it leaves the session: a subagent, a new session, a fork, later (=drover-items-destination-icons=).  Nothing for an item that stays here, or that is done or decided; the numbers and titles stay aligned |
 | number               | its number, dimmed                                                                                                 |
 | title                | its title, cut to the room left; dimmed for an item done or decided                                                |
-| end of the line      | the glyphs of its sessions, the one that took it and those that serve its heading, as lists draw their statuses; the archive's glyph for one archived; three at most, then how many more |
+| end of the line      | the glyphs of its sessions, the one that took it and those that serve its heading, as lists draw their statuses; the archive's glyph, dimmed, for one archived; three at most, then how many more.  The tooltip of each names its session and tells how it stands |
 
 The icon of where an item goes shows highlighted while the session is still to be told, which =C-c C-c= does, and dimmed otherwise.  The default icons are Nerd Font icons:
 
 | Goes        | Icon                         | Status      | Icon                                  |
 |-------------+------------------------------+-------------+---------------------------------------|
-| here        | =nf-md-map_marker_outline=   | =open=      | =nf-md-checkbox_blank_circle_outline= |
-| subagent    | =nf-md-robot_outline=        | =blocked=   | =nf-md-minus_circle_outline=          |
-| new session | =nf-md-chat_plus_outline=    | =scheduled= | =nf-md-calendar_clock=                |
-| fork        | =nf-md-source_fork=          | =done=      | =nf-md-check_circle_outline=          |
-| later       | =nf-md-bookmark_outline=     | =decided=   | =nf-md-gavel=                         |
+| here        | =nf-md-map_marker_outline=   | =open=      | =nf-md-arrow_right= (U+F0054)         |
+| subagent    | =nf-md-robot_outline=        | =blocked=   | =nf-fa-warning= (U+F071)              |
+| new session | =nf-md-chat_plus_outline=    | =scheduled= | =nf-md-clock_outline= (U+F0954)       |
+| fork        | =nf-md-source_fork=          | =done=      | =nf-md-check_circle= (U+F05E0)        |
+| later       | =nf-md-bookmark_outline=     | =decided=   | =nf-md-check_circle= (U+F05E0)        |
+
+The icons of statuses (=drover-items-status-icons=) are the same wherever drover shows a list: the side list, the table in the conversation, the message of Claude Code's hook.  An item done and one decided share an icon; the side list tells them apart by their faces, and the table by the word after the icon.
 
 A tooltip on a line tells the item's title, its status and where it goes in words, and its next step.  A session without a list shows one line, =No items=.  The list of a session of another host shows as one of this host (see [[*The items of another host's sessions][The items of another host's sessions]]).
 
@@ -867,13 +869,27 @@ A tooltip on a line tells the item's title, its status and where it goes in word
 | =g=                   | =revert-buffer=              | read the headings again                                                 |
 | =q=, =*=              | =drover-items-quit=, =drover-items= | hide the side list; the choices stay                             |
 
-The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, its sessions, and the place of its heading.  Drover writes each choice to the file as you make it.
+The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, its sessions, and the place of its heading.  Each session shows its glyph, how it stands in words, such as =archived= or =working=, then its title, dimmed for one archived.  Drover writes each choice to the file as you make it.
 
-The menu shows the key as =* Items= in its Conversation group, with the count of open items of the session at point, and =review= while its list waits for a review.
+The menu shows the key as =* Items= in its Conversation group, with the count of open items of the session at point.
 
-** Reviews
+A list waits for no review.  It did at first: an agent asked for one with the argument =review= of =drover-session-items-set=, which the tool still takes, and ignores, so that text written then keeps working.  You say where items go whenever you like, and =C-c C-c= tells the session.
 
-By default, =drover-session-items-set= asks you to review the list.  A list that waits for a review is no request of its session: the session does not need you for it, does not count in the mode line, and =A= keeps answering its questions and permission requests only.  While the list waits, the session's row shows an icon in drover's lists, after its status (=drover-list-review-icon=, =nf-md-format_list_checks=, in the face =drover-list-review=), and the side list says =Waits for your review= under the session's line.  The review ends when you apply the choices.
+** Quoting items
+
+=C-' "= in the side list quotes items, not the lines of the buffer: each item the region touches, whole and once, whether its details show or not, or the item at point.  The quote begins as a quote of the session's own buffer does, with the link of the session whose list it is, of whatever host.  Each item is an entry of a list: its number, its status and its title, then, on lines of their own, its link, its heading, where it goes when it leaves, its sessions, each a link with its status, its next step and its note.
+
+#+begin_example
+  From agent session [[agent-session:opencode/ses_1][Drover workflow]]:
+  - Item 17, open: Reload the Mac's config for its new .emacs.d commit
+    Goes: later
+    Next: Restart the Mac's Emacs, or reapply the changed block of 73176f7
+  - Item 18, open: Mac SSH drops: cause
+    Sessions: [[agent-session://core/opencode/ses_2][SSH drops]] (working)
+    Note: Seen twice on the VPN
+#+end_example
+
+Rows of the table of an OpenCode buffer quote as the same text (see [[*The list in the conversation][The list in the conversation]]).
 
 ** Applying the choices
 
@@ -892,38 +908,50 @@ The default prompt stands alone: it names no skill, and the agent learns of wher
 | to a fork, with a heading      | gives the heading's ID as =task= of =drover-session-fork=                                                                                                                       |
 | for later                      | writes its Org heading with =org-add-todo= under the place given, its body a brief that reads alone, and starts nothing                                                         |
 
-The first prompt, and the brief of an item saved, hold the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.  The agent chooses =agent= itself: =build= when the research is done and the prompt says what to build, =plan= when design decisions remain.  No session is asked to report back.  The agent records each session on its item, as =session=, and each heading written, with =drover-session-items-set=, =review= false.  It replies with the link of each new session and of each heading written.
+The first prompt, and the brief of an item saved, hold the goal, what is known with paths and links, the decisions already made, the limits, and when the item is done.  The agent chooses =agent= itself: =build= when the research is done and the prompt says what to build, =plan= when design decisions remain.  No session is asked to report back.  The agent records each session on its item, as =session=, and each heading written, with =drover-session-items-set=.  It replies with the link of each new session and of each heading written.
 
-The items told of are marked sent; applying again tells only the items sent nowhere yet, or whose place changed since.  With no item to tell of, applying sends nothing and ends the review.  The side list stays shown.  Drover writes no heading: it writes only the ID of a heading you chose as a place, when that heading has none.
+The items told of are marked sent; applying again tells only the items sent nowhere yet, or whose place changed since.  With no item to tell of, applying sends nothing.  The side list stays shown.  Drover writes no heading: it writes only the ID of a heading you chose as a place, when that heading has none.
 
 ** The list in the conversation
 
-When a session's agent gives drover its list and asks for a review, drover shows the list in the session's own view, as a table.  You read it there and quote a row of it into a prompt.  The agent writes nothing after the call: the table is drover's text, from what drover holds, not the agent's memory of the list.
+When a session's agent gives drover its list as a whole, drover shows the list in the session's own view, as a table.  A call gives the list as a whole when it adds an item, or gives every item the list holds, as =/threads= does.  A call that updates some items of a longer list shows nothing: the table is not printed again after each item an agent works through.  The tool's answer tells which it was (=show=), and holds the table either way; =drover-session-items= returns the table whenever you want it.  You read the table there and quote rows of it into a prompt.  The agent writes nothing after the call: the table is drover's text, from what drover holds, not the agent's memory of the list.
 
 | Column   | What it holds                                                                                                                                              |
 |----------+------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =#=      | the item's number                                                                                                                                          |
-| =Status= | the icon of its status in the side list (=drover-items-status-icons=), then the word; the heading's status for an item with a heading                      |
+| =Status= | the icon of its status in the side list (=drover-items-status-icons=), then the word, such as =󰥔 scheduled=; the heading's status for an item with a heading.  For an item that leaves the session, the icon of where it goes comes after the word, as in the side list |
 | =Item=   | its title; when the item has a link, the title is the link's text, in the form the item holds the link: =[[id:ID][Title]]=                                 |
 | =Next=   | the sessions that took it or serve its heading, each a link, =[[agent-session:…][Title]]=, with its host for a session of another host, followed by its status; then its next step, while it is open or blocked |
 
-Three sessions are named, then how many more; an archived one reads =(archived)=.  The table holds 12,000 characters at most (=drover-items-table-limit=): past that, its last row tells how many items were left out.
+The icon and the word of a status are one word: a figure space (U+2007) joins them, at which no line breaks.  A renderer that fits the table to a window then keeps the =Status= column as wide as its longest cell, and wraps the other columns.  Three sessions are named, then how many more; an archived one reads =(archived)=.  The table holds 12,000 characters at most (=drover-items-table-limit=): past that, its last row tells how many items were left out.
 
 | The session's view              | How the table shows                                                                                                                                              |
 |---------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| an OpenCode buffer              | under the call, open, as a rendered table whose links open; of this host's session or another host's                                                              |
+| an OpenCode buffer              | under the call, open while its turn is the latest, as a rendered table whose links open; of this host's session or another host's                                 |
 | a Claude Code terminal          | as a message of Claude Code to you, which the model does not get, in aligned plain text; it needs a hook in Claude Code's settings (below)                        |
 | agent-shell, Codex, a phone     | not shown: the side list shows the list (=*=)                                                                                                                    |
 
-In an OpenCode buffer, one table shows: under the last call that gave the session's own list and asked for a review.  It is the list as drover holds it now, drawn again as the list changes, and it stays open once you send another prompt; =TAB= on the call's line closes it.  The status of a session named in it is the one it had as the table was last drawn.  The calls before it show as any other call.  It needs an opencode.el that has =opencode-tool-result-functions=; with an older one, the call shows as any other.  =drover-opencode-items-tools= names the tool as OpenCode names it, =anvil-tools_drover-session-items-set= by default: the MCP server's name in OpenCode's configuration, then the tool's.
+In an OpenCode buffer, one table shows: under the last call that gave the session's own list as a whole.  It is the list as drover holds it now, drawn again as the list changes.  The call shows open, its arrow down, with the table as its content; once you send another prompt it closes with its turn, as any other call, and =TAB= on its line shows the table again, the one table.  =TAB= on the open call's line closes it.  The line of the call tells how many items it gave, such as =3 items=, not the items themselves.  The status of a session named in it is the one it had as the table was last drawn.  The calls before it show as any other call.  It needs an opencode.el that has =opencode-tool-result-functions=; with an older one, the call shows as any other.  =drover-opencode-items-tools= names the tool as OpenCode names it, =anvil-tools_drover-session-items-set= by default: the MCP server's name in OpenCode's configuration, then the tool's.
 
-In a Claude Code terminal, a hook shows the table (see [[*The items hook of Claude Code][The items hook of Claude Code]]).  The terminal shows the list as the call kept it, once: it is not drawn again as the list changes.
+With point on the row of an item, the keys of the side list say where the item goes.  They are keys of the table's rows alone: anywhere else in the buffer they are what they were, so =C-c C-c= still interrupts the session there.  A line under the table tells them.
+
+| Key        | Command                               | Action                                                              |
+|------------+---------------------------------------+---------------------------------------------------------------------|
+| =<right>=  | =drover-opencode-items-goes-next=     | the next place: here, subagent, new session, fork, later, here again |
+| =<left>=   | =drover-opencode-items-goes-previous= | the place before                                                    |
+| =C-c C-c=  | =drover-opencode-items-apply=         | apply the choices of the list, as in the side list                  |
+
+The row is drawn again at once, the icon of the place after its status, and point stays on it, so that the key pressed again turns the same item.  The side list shows the same choice at once, and so does another host showing the session; a choice made there shows in the table.  A session of another host shown in a buffer here works the same, through its host.
+
+=C-' "= on rows of the table quotes their items as the side list does (see [[*Quoting items][Quoting items]]): each item whole, whatever the renderer drew of its row, and whatever part of the rows the region holds.
+
+In a Claude Code terminal, a hook shows the table (see [[*The items hook of Claude Code][The items hook of Claude Code]]).  The terminal shows the list as the call kept it, once: it is not drawn again as the list changes.  That table is a message of Claude Code, which takes no key: say where its items go in the side list (=*=), which shows the list of the session you are on, and apply there.
 
 *** The items hook of Claude Code
 
 The hook program =etc/drover-items-hook.mjs= of drover's repository shows the table the call returned, and needs Node.js alone.  Add this entry to =~/.claude/settings.json=, beside the other =PostToolUse= entries; the matcher names the tool after the MCP server of your settings, and the path is an example.
 
-The hook shows nothing for a call that asked no review, for a subagent's call, and for a call drover refused.
+The hook follows the tool's answer: it shows the table when =show= is true, and nothing when it is false, as after a call that updated some items of a longer list.  It shows nothing for a subagent's call, nor for a call drover refused.
 
 #+begin_src json
 {
@@ -950,11 +978,11 @@ The host that runs a session keeps its list.  With =drover-remote-mode= (see [[*
 | =RET=                         | the heading is looked for in the Org files of the host where you are; the item's link opens there                                         |
 | =g=                           | the list is read from the owner again                                                                                                     |
 
-A list that changes on the owner shows on the other hosts without =g=: the owner tells the hosts that follow it, and each reads again the lists it showed.  The icon of a review shows on the session's row on every host.
+A list that changes on the owner shows on the other hosts without =g=: the owner tells the hosts that follow it, and each reads again the lists it showed.
 
 | What changes on the owner                                   | When it shows on the other host                                              |
 |-------------------------------------------------------------+------------------------------------------------------------------------------|
-| the list: its agent's tool, where an item goes, a review    | within a second                                                              |
+| the list: its agent's tool, where an item goes              | within a second                                                              |
 | a session serving the heading of an item, or archived       | within about 2 seconds                                                       |
 | the state of a heading in the owner's Org                   | within about 4 seconds: the owner looks at the headings of the lists that other hosts read, every 3 seconds |
 | anything, the owner's word lost, or the owner on a drover older than 2026-11-28 | within 30 seconds (=drover-remote-items-poll-interval=): the side list reads its list again while it shows |
@@ -1031,7 +1059,7 @@ As the prompt is sent, each such line is replaced with an instruction, made from
 2. Start a fresh session with =drover-session-create= and that prompt, or, for =to fork=, a fork with =drover-session-fork= and a =prompt= that names the piece.  A refused fork ends that hand-off, and nothing starts in its place.
 3. Choose =agent=: =build= when the research is done and the prompt says what to build, =plan= when design decisions remain.
 4. Write no Org heading.  When the piece's item has a heading already, start the session from that heading with =drover-task-start= instead.
-5. Record the session on the list with =drover-session-items-set=, =review= false: on the piece's item, else on a new item.
+5. Record the session on the list with =drover-session-items-set=: on the piece's item, else on a new item.
 6. Do not ask the new session to report back.
 7. Reply with the link of the new session.
 
@@ -1305,7 +1333,7 @@ While a phone is not connected, this host pushes it what needs the user, through
 
 A peer may read what was said in a session, Claude Code's or Codex's, from what its engine records: a page from the end at a time, then what is appended as it comes, as entries a phone draws at its own width.  A peer may read a session's agent, model and effort, and what its engine offers, have others applied to it, alone or before a prompt, and list the directories this host's sessions ran in to start one there, as its access allows: the phone's composer and new sessions.
 
-A peer may read the list of a session's items and the sessions whose lists wait for a review, be told as a list changes, say where an item goes, and apply the choices (see [[*The items of another host's sessions][The items of another host's sessions]]).  A phone reads no place as Org's refile reads one.  It gives the Org ID of one of the headings this host offers it: the heading of the session's task, the places of the list's items, and the places chosen last on this host.  Or it gives no place, and the session's agent writes the heading where the work keeps its tasks.  =doc/remote.org= describes each message (The items of other hosts' sessions, as built).
+A peer may read the list of a session's items, be told as a list changes, say where an item goes, and apply the choices (see [[*The items of another host's sessions][The items of another host's sessions]]).  A phone reads no place as Org's refile reads one.  It gives the Org ID of one of the headings this host offers it: the heading of the session's task, the places of the list's items, and the places chosen last on this host.  Or it gives no place, and the session's agent writes the heading where the work keeps its tasks.  =doc/remote.org= describes each message (The items of other hosts' sessions, as built).
 
 A peer may hand a piece of a session off (see [[*Handing a piece off][Handing a piece off]]).  It asks this host to note that a piece of one of its sessions went to another session (request =handoff=), and this host finds the item, notes the session and gives its session the notice.  A phone, which holds no instruction, asks this host to replace the lines =/handoff= of a prompt it sends (=handoff= of the action =send=).  =doc/remote.org= describes both (Handing a piece off between hosts, as built).
 
@@ -1467,7 +1495,7 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 | =drover-schedule-fire=     | Tells drover an event happened, by name, which sends the prompts waiting for it, or cancels them                                               |
 | =drover-scheduled=         | Lists the scheduled prompts of every host: when each goes, its status, its host and session, and who scheduled it                              |
 | =drover-prompts=           | Returns the prompts you sent over a period, every host's, oldest first (see [[*Prompts][Prompts]])                                                           |
-| =drover-session-items-set= | Keeps the list of a session's items (=items=), the caller's by default (=key=), and asks you to review it unless =review= is false; returns the list as kept (see below) |
+| =drover-session-items-set= | Keeps the list of a session's items (=items=), the caller's by default (=key=); returns the list as kept, and =show=, whether drover shows it in the session's view (see below).  =review= is accepted and ignored |
 | =drover-session-items=     | Returns a session's list (=key=, the caller's by default): each item's number, title, status, link, next step, note, heading, sessions and where you said it goes |
 | =drover-job=               | Returns the answer of a job a tool answered with, for clients that cannot wait                                                                 |
 
@@ -1490,7 +1518,7 @@ The tools that tell of a session tell its =link= beside its key: =drover-session
 | =session=  | the session working on it: its key or its link, as =drover-sessions= tells them                  |
 | =id=       | the number of an item the list holds, to update that item                                        |
 
-An item without =id= is added.  An item with =id= takes the fields it gives, and keeps the others; an empty string clears one.  The items the call does not give stay.  =key= names the session, the caller's by default; =review=, true by default, asks you to review the list (see [[*Reviews][Reviews]]).  An item says nothing of where it goes: that is yours to say, and a field the tool does not know, such as =proposal=, is refused.  The tool answers at once with the list as kept, or once ripgrep looked for the headings that no visited file holds.  The descriptions of both tools, which agents read, say what each does and no more.
+An item without =id= is added.  An item with =id= takes the fields it gives, and keeps the others; an empty string clears one.  The items the call does not give stay.  =key= names the session, the caller's by default.  =review= asked you to review the list once; the tool still takes it, and ignores it.  The answer's =show= is true when the call gave the caller's own list as a whole, which drover then shows in the session's view (see [[*The list in the conversation][The list in the conversation]]).  An item says nothing of where it goes: that is yours to say, and a field the tool does not know, such as =proposal=, is refused.  The tool answers at once with the list as kept, or once ripgrep looked for the headings that no visited file holds.  The descriptions of both tools, which agents read, say what each does and no more.
 
 The tool refuses the whole call, and names each item refused, when a field is wrong or a link cannot be what it says:
 
