@@ -3131,6 +3131,63 @@ answers.  `fetches' collects (KIND DIRECTORY), newest first, and
       (drover-opencode-test-with-catalogs nil
         (should-not (drover-models "/work/drover/"))))))
 
+(ert-deftest drover-opencode-test-model-source-at-once ()
+  "Asked at once, the catalogs come from the cache, and their arrival is told.
+The prompt's target picker waited in every candidate for the catalogs
+of a location that never answered, and showed no candidate."
+  (drover-test-with-engines
+    (drover-opencode--register-engine)
+    (let* ((cached nil)
+           (failed nil)
+           (pending nil)
+           (followers nil)
+           (changed 0)
+           (drover-opencode--awaited (make-hash-table :test #'equal))
+           (drover-models-changed-hook (list (lambda (engine) (when (eq engine 'opencode) (cl-incf changed))))))
+      (cl-letf (((symbol-function 'opencode-catalog-ensure)
+                 (lambda (kind _directory &optional then)
+                   (unless (or (assq kind cached) (memq kind failed)) (cl-pushnew kind pending))
+                   (when (and then (memq kind pending)) (push (cons kind then) followers))
+                   (alist-get kind cached)))
+                ((symbol-function 'opencode-catalog-pending-p) (lambda (kind &optional _) (memq kind pending)))
+                ((symbol-function 'opencode-catalog-fetch) (lambda (&rest _) (ert-fail "Waited for a catalog"))))
+        (cl-flet ((arrive (kind catalog)
+                    (push (cons kind catalog) cached)
+                    (setq pending (delq kind pending))
+                    (dolist (follower (seq-filter (lambda (entry) (eq (car entry) kind)) followers))
+                      (setq followers (delq follower followers))
+                      (funcall (cdr follower)))))
+          (let ((drover-models-at-once t))
+            (should-not (drover-models "/work/drover/"))
+            (should (drover-models-coming-p 'opencode "/work/drover/"))
+            ;; Asked again meanwhile, each fetch is followed once.
+            (should-not (drover-models "/work/drover/"))
+            (should (length= followers 2)))
+          (arrive 'model drover-opencode-fixtures-models)
+          ;; The provider catalog is still on its way.
+          (should (zerop changed))
+          (arrive 'provider drover-opencode-fixtures-providers)
+          (should (= changed 1))
+          (should-not followers)
+          (should-not (drover-models-coming-p 'opencode "/work/drover/"))
+          (let ((drover-models-at-once t))
+            (should (equal (mapcar #'drover-model-label (drover-models "/work/drover/"))
+                           (mapcar #'drover-model-label
+                                   (drover-opencode--catalog-models drover-opencode-fixtures-models
+                                                                    drover-opencode-fixtures-providers))))
+            (should-not (drover-models-coming-p 'opencode "/work/drover/")))
+          ;; A fetch failing settles too: the models are no longer on their way.
+          (setq cached nil changed 0)
+          (let ((drover-models-at-once t))
+            (should-not (drover-models "/work/elsewhere/"))
+            (should (drover-models-coming-p 'opencode "/work/elsewhere/")))
+          (setq pending nil failed '(model provider))
+          (dolist (follower followers) (funcall (cdr follower)))
+          (should (= changed 1))
+          (let ((drover-models-at-once t))
+            (should-not (drover-models "/work/elsewhere/"))
+            (should-not (drover-models-coming-p 'opencode "/work/elsewhere/"))))))))
+
 (ert-deftest drover-opencode-test-catalog-wait ()
   "Waiting for a catalog is bounded, and a failure is reported."
   (let ((drover-opencode-timeout 0.1))

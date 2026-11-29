@@ -684,6 +684,25 @@ Warnings are recorded in `warnings', newest first."
                                         :models))
                      '("gpt-6"))))))
 
+(ert-deftest drover-model-test-changed-at-once ()
+  "Models changing are read at once, and forget where the engine's were coming.
+Sources call `drover-models-changed' from timers and process filters,
+where a source waiting for a catalog froze Emacs."
+  (drover-test-with-engines
+    (let ((asked nil)
+          (drover-models-changed-hook nil))
+      (drover-register-model-source 'opencode (lambda (_) (push (list 'source drover-models-at-once) asked) nil))
+      (add-hook 'drover-models-changed-hook (lambda (_) (push (list 'hook drover-models-at-once) asked)))
+      (drover-models-coming 'opencode "/slow/" t)
+      (drover-models-coming 'codex "/slow/" t)
+      (drover-models-changed 'opencode)
+      (should (equal asked '((hook t) (source t))))
+      (should-not drover-models-at-once)
+      (should-not (drover-models-coming-p 'opencode "/slow/"))
+      (should (drover-models-coming-p 'codex "/slow/"))
+      (drover-models-coming 'codex "/slow/" nil)
+      (should-not (drover-models-coming-p 'codex "/slow/")))))
+
 (ert-deftest drover-model-test-memory-corrupt ()
   "A file that is not remembered models is ignored with one warning, then replaced."
   (dolist (content '("(:version 1 :engines ((claude-code :time"

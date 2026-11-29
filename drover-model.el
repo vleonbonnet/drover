@@ -32,7 +32,9 @@
 ;; (`drover-remember-models'), and answers when no live session does.  A
 ;; source whose models change or arrive late announces them with
 ;; `drover-models-changed', and a model picker open meanwhile offers
-;; them.
+;; them.  Displays and completion predicates ask with
+;; `drover-models-at-once': a source that waits in a command answers
+;; what it holds then, and notes the rest coming (`drover-models-coming').
 ;;
 ;; A model is a `drover-model' record naming the engines able to run it:
 ;; engines taking provider-qualified ids run any model of a provider
@@ -474,7 +476,11 @@ again for ENGINE changes its depth and whether it is live.
 
 FUNCTION must answer at once.  A source whose models take time to come,
 or change, returns those it has, nil at first, and calls
-`drover-models-changed' when they arrive."
+`drover-models-changed' when they arrive.  One that waits for them in a
+command, bounded, must not while `drover-models-at-once' is non-nil:
+it answers what it holds then, has them fetched, notes with
+`drover-models-coming' whether they are on their way, and calls
+`drover-models-changed' once they arrived or will not."
   (drover-unregister-model-source engine function)
   (setq drover--model-sources
         (append drover--model-sources (list (list engine (or depth 0) function (and live t))))))
@@ -495,6 +501,35 @@ reads.")
 (defvar drover--models-kept nil
   "The models made while `drover-keeping-models' runs, by what made them.
 A hash table while it runs, else nil.")
+
+(defvar drover-models-at-once nil
+  "Non-nil while the models asked for must come without waiting.
+What runs at redisplay or for each candidate of a completion binds it,
+such as the prompt's header and its target picker, which Vertico
+filters under `while-no-input', and `drover-models-changed' while it
+runs, from timers and process filters.  A source that waits in a
+command answers what it holds then, see `drover-register-model-source'.")
+
+(defvar drover--models-coming (make-hash-table :test #'equal)
+  "Where the models of an engine are on their way, as (ENGINE . DIRECTORY) to t.
+See `drover-models-coming'.")
+
+(defun drover-models-coming (engine directory coming)
+  "Note whether the models of ENGINE in DIRECTORY are on their way, as COMING.
+A source asked while `drover-models-at-once' is non-nil calls it each
+time: COMING non-nil when it answered without them and has them
+fetched, nil otherwise.  `drover-models-changed' forgets what ENGINE's
+sources noted, to be noted again as they are asked anew."
+  (if coming
+      (puthash (cons engine directory) t drover--models-coming)
+    (remhash (cons engine directory) drover--models-coming)))
+
+(defun drover-models-coming-p (engine directory)
+  "Return non-nil when the models of ENGINE in DIRECTORY are on their way.
+That is when its source last answered without them, while
+`drover-models-at-once' was non-nil (see `drover-models-coming'):
+what it answered may lack a model they hold."
+  (gethash (cons engine directory) drover--models-coming))
 
 (defmacro drover-keeping-models (&rest body)
   "Run BODY, models made once for what they are made from.
@@ -525,18 +560,26 @@ value returned again: callers must not modify it."
   "Note that the models the sources of ENGINE offer changed.
 A source calls it when its models arrive or change, such as when a
 live session starts.  The models `drover-keeping-models' kept are
-forgotten.  What a live source of ENGINE answers now is remembered,
-then `drover-models-changed-hook' runs.  A function of the hook
-failing is reported, and stops neither the others nor the caller."
+forgotten, and where its models were noted on their way (see
+`drover-models-coming').  What a live source of ENGINE answers now is
+remembered, then `drover-models-changed-hook' runs.  A function of the
+hook failing is reported, and stops neither the others nor the caller.
+Sources and the hook's functions are asked for models at once (see
+`drover-models-at-once'): sources call this from timers and process
+filters, where waiting for a catalog froze Emacs."
   (when drover--models-kept
     (clrhash drover--models-kept))
-  (drover-with-reporting "models changed"
-    (drover--engine-models engine default-directory))
-  (run-hook-wrapped 'drover-models-changed-hook
-                    (lambda (function)
-                      (drover-with-reporting "models changed"
-                        (funcall function engine))
-                      nil)))
+  (let ((noted nil))
+    (maphash (lambda (key _) (when (eq (car key) engine) (push key noted))) drover--models-coming)
+    (dolist (key noted) (remhash key drover--models-coming)))
+  (let ((drover-models-at-once t))
+    (drover-with-reporting "models changed"
+      (drover--engine-models engine default-directory))
+    (run-hook-wrapped 'drover-models-changed-hook
+                      (lambda (function)
+                        (drover-with-reporting "models changed"
+                          (funcall function engine))
+                        nil))))
 
 (defun drover-engine-model-sources (engine)
   "Return the functions registered as model sources of ENGINE, lowest depth first."

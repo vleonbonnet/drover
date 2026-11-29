@@ -377,6 +377,7 @@ until BODY reads it."
          (drover--model-memory nil)
          (drover--model-memory-stamp 'unread)
          (drover--model-memory-warned nil)
+         (drover--models-coming (make-hash-table :test #'equal))
          (drover--json-cache (make-hash-table :test #'equal))
          (drover-test-engine-calls nil)
          (drover-test-engine-defaults nil)

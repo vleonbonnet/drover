@@ -107,6 +107,7 @@
 (declare-function opencode-session-last-turn "opencode-session" (id callback))
 (declare-function opencode-session-diff "opencode-session" (id callback &optional whole context))
 (declare-function opencode-agent-display "opencode-display" (id &optional directory))
+(declare-function opencode-catalog-pending-p "opencode-session" (kind &optional directory))
 (declare-function opencode--sync-requests "opencode-requests" (callback))
 (declare-function opencode--form-find "opencode-form" (key value))
 (declare-function opencode--form-resolved "opencode-form" (id))
@@ -327,11 +328,58 @@ is reported, and the caller goes on without it.  Only commands may wait."
   "Return the models of the OpenCode catalogs of DIRECTORY, or nil.
 The model and provider catalogs give names, variants and default
 variants, the local service's.  Nil when the model catalog does not
-arrive in time."
+arrive in time.  While `drover-models-at-once' is non-nil they are the
+catalogs cached, see `drover-opencode--catalog-at-once'."
   (drover-opencode--call-local
    (lambda ()
-     (when-let* ((models (drover-opencode--catalog-wait 'model directory)))
-       (drover-opencode--catalog-models models (drover-opencode--catalog-wait 'provider directory))))))
+     (if drover-models-at-once
+         (drover-opencode--catalog-at-once directory)
+       (when-let* ((models (drover-opencode--catalog-wait 'model directory)))
+         (drover-opencode--catalog-models models (drover-opencode--catalog-wait 'provider directory)))))))
+
+(defvar drover-opencode--awaited (make-hash-table :test #'equal)
+  "Locations whose catalogs the model source awaits, normalized, mapped to t.
+See `drover-opencode--catalog-at-once'.")
+
+(defun drover-opencode--catalog-at-once (directory)
+  "Return the models of the cached OpenCode catalogs of DIRECTORY, or nil.
+The model source answers so while `drover-models-at-once' is non-nil,
+stale catalogs included, as opencode.el's displays do: one location's
+catalog may take long, and the prompt's target picker once waited for
+it in every candidate, Vertico computing them anew at each key.  The
+catalogs missing or stale are fetched in the background; once neither
+is fetched any more, arrived or not, `drover-models-changed' tells the
+pickers open.  Without the model catalog, the models are noted on
+their way (see `drover-models-coming') while it is fetched."
+  (if (not (fboundp 'opencode-catalog-pending-p))
+      ;; An opencode.el telling no fetch's end: what it caches only.
+      (when-let* ((models (opencode-catalog-ensure 'model directory)))
+        (drover-opencode--catalog-models models (opencode-catalog-ensure 'provider directory)))
+    (let* ((location (opencode-normalize-directory directory))
+           (then (unless (gethash location drover-opencode--awaited)
+                   (lambda () (drover-opencode--catalogs-settled location))))
+           (models (opencode-catalog-ensure 'model directory then))
+           (providers (opencode-catalog-ensure 'provider directory then)))
+      (when (and then (drover-opencode--catalogs-pending-p location))
+        (puthash location t drover-opencode--awaited))
+      (drover-models-coming 'opencode directory
+                            (and (null models) (opencode-catalog-pending-p 'model location)))
+      (and models (drover-opencode--catalog-models models providers)))))
+
+(defun drover-opencode--catalogs-pending-p (location)
+  "Return non-nil while a catalog of LOCATION that models need is fetched."
+  (or (opencode-catalog-pending-p 'model location)
+      (opencode-catalog-pending-p 'provider location)))
+
+(defun drover-opencode--catalogs-settled (location)
+  "Tell the pickers the models of LOCATION, once neither catalog is fetched.
+Called as each fetch `drover-opencode--catalog-at-once' awaits settles:
+those settling together tell once."
+  (drover-with-reporting "OpenCode catalog"
+    (when (and (gethash location drover-opencode--awaited)
+               (not (drover-opencode--catalogs-pending-p location)))
+      (remhash location drover-opencode--awaited)
+      (drover-models-changed 'opencode))))
 
 (defun drover-opencode--agents (directory)
   "Return the names of the agents a session in DIRECTORY can run, or nil.

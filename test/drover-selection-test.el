@@ -248,6 +248,57 @@ catalogs; the boundary cases keep normalization from merging editions.")
        (kill-buffer buffer)
        (kill-buffer session-buffer)))))
 
+(ert-deftest drover-selection-test-picker-models-coming ()
+  "The picker reads models at once, keeping a candidate whose models are coming.
+One location's OpenCode catalog never answered: the picker waited for
+it in every candidate and Vertico, filtering under `while-no-input',
+showed none.  Sending reads them in the command, waiting."
+  (drover-selection-test-with
+   (let* ((drover-prompt-buffer-name " *drover selection test*")
+          (buffer (get-buffer-create drover-prompt-buffer-name))
+          (slow (file-name-as-directory (make-temp-file "drover-slow-" t)))
+          (session-buffer (generate-new-buffer "Slow catalog"))
+          (session (drover-test-session "s" :engine 'opencode :directory slow))
+          (asked nil))
+     (setq drover--model-sources nil)
+     (drover-register-model-source 'opencode
+                                   (lambda (directory)
+                                     (push (list directory drover-models-at-once) asked)
+                                     (if (not (equal directory slow))
+                                         (list oc copilot)
+                                       (drover-models-coming 'opencode directory drover-models-at-once)
+                                       (unless drover-models-at-once (list oc copilot)))))
+     (unwind-protect
+         (progn
+           (with-current-buffer buffer
+             (setq-local drover-prompt-picked-model choice
+                         drover-prompt-model-selection t))
+           (let* ((candidates (drover-prompt--candidates (list (cons session session-buffer))
+                                                         '((:backend fake :engine opencode :label "OpenCode session"))))
+                  (predicate (drover-prompt--target-predicate candidates))
+                  (annotate (drover-prompt--annotator candidates)))
+             (should (funcall predicate "Slow catalog"))
+             (should (funcall predicate "[New OpenCode session…]"))
+             (should-not (seq-find (lambda (ask) (null (cadr ask))) asked))
+             (should (string-search "what it runs not told yet" (funcall annotate "Slow catalog")))
+             (should (string-search "GPT-6 Astra" (funcall annotate "[New OpenCode session…]")))
+             ;; Another choice its catalog would refuse is kept too, until it comes.
+             (with-current-buffer buffer (setq drover-prompt-picked-variant 'ultra))
+             (should (funcall predicate "Slow catalog"))
+             (should-not (funcall predicate "[New OpenCode session…]"))
+             (with-current-buffer buffer (setq drover-prompt-picked-variant nil))
+             ;; Once they come, the choice is resolved against them.
+             (drover-models-changed 'opencode)
+             (should-not (drover-models-coming-p 'opencode slow))
+             ;; Sending, in the command, waits for them and resolves.
+             (setq asked nil)
+             (should-not (plist-get (drover-prompt--resolve session nil (drover-prompt-explicit-options buffer) buffer)
+                                    :failure))
+             (should (equal asked (list (list slow nil))))))
+       (kill-buffer buffer)
+       (kill-buffer session-buffer)
+       (delete-directory slow)))))
+
 (ert-deftest drover-selection-test-apply-failure-retains-prompt ()
   "A refused option does not send or consume the prompt, even with a late success callback."
   (drover-selection-test-with

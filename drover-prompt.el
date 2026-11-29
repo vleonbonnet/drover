@@ -571,7 +571,10 @@ and the directory for a new session.  Return the result of
 The engine's models are read only when OPTIONS choose a model, a
 provider or an effort, which `drover-selection-resolve' checks against
 them: the target picker resolves every candidate, and Claude Code's
-models, made from every live shell's, took 30 ms each time."
+models, made from every live shell's, took 30 ms each time.  Read at
+once (see `drover-models-at-once'), they may lack the models still on
+their way to this host (see `drover-models-coming-p'): a failure then
+carries :coming t, as it may not hold once they come."
   (let* ((session (and (drover-session-p target) target))
          (engine (if session (drover-session-engine session) (plist-get target :engine)))
          (host (if session (drover-session-host session) (plist-get target :host)))
@@ -593,6 +596,9 @@ models, made from every live shell's, took 30 ms each time."
                                 (drover-backend-call session :settable) '(:agent :model :variant)))
                      t))
          (resolved (drover-selection-resolve engine options current models settable)))
+    (when (and drover-models-at-once chosen (not host) (plist-get resolved :failure)
+               (drover-models-coming-p engine directory))
+      (setq resolved (plist-put resolved :coming t)))
     (when (and (not session) (not host) (not (plist-get resolved :failure)))
       (let ((native (plist-get resolved :options)))
         (setq resolved (plist-put resolved :effective
@@ -746,9 +752,12 @@ what that session runs once sent it, as its entry in the target picker
 does: its own model and variant, the choices applying to it; its agent
 is the one chosen, else unknown.  Otherwise it shows what a new session
 would run, on another host (`drover-prompt-host') what that host told:
-its :directory is then the host's, named by :host-label."
+its :directory is then the host's, named by :host-label.  The models
+are read at once (see `drover-models-at-once'): the header line and
+the target picker's minibuffer show these at redisplay."
   (with-current-buffer (or buffer (current-buffer))
-    (let* ((session (drover-prompt--chosen-target))
+    (let* ((drover-models-at-once t)
+           (session (drover-prompt--chosen-target))
            (host (and (not session) drover-prompt-host))
            (entry (and session (drover-prompt--chosen-entry-options session (current-buffer))))
            (resolved (cond
@@ -2448,18 +2457,23 @@ An annotation shows the status of a session, after it the archive's
 glyph for an archived one, its backend and engine, the model and
 variant it would run with the prompt's choices, computed anew each time
 so that choices made in the picker show, or that its host has not told
-yet what it offers, its directory and why it has its status."
+yet what it offers, or this host its models, its directory and why it
+has its status.  The models are read at once (see
+`drover-models-at-once'), as the picker annotates at each key."
   (let ((width (apply #'max 0 (mapcar (lambda (candidate) (string-width (car candidate)))
                                       candidates))))
     (lambda (name)
       (when-let* ((entry (cdr (assoc name candidates))))
-        (let* ((target (plist-get entry :target))
+        (let* ((drover-models-at-once t)
+               (target (plist-get entry :target))
                (session (and (drover-session-p target) target))
                (prompt (drover-prompt-buffer))
-               (options (if (drover-prompt--host-untold-p target prompt)
+               (untold (drover-prompt--host-untold-p target prompt))
+               (resolved (unless untold
+                           (drover-prompt--entry-options target (plist-get entry :current) prompt)))
+               (options (if (or untold (plist-get resolved :coming))
                             (propertize "what it runs not told yet" 'face 'drover-dim)
-                          (drover-prompt--options-label
-                           (drover-prompt--entry-options target (plist-get entry :current) prompt))))
+                          (drover-prompt--options-label resolved)))
                (directory (plist-get entry :directory))
                (summary (and session (drover-session-summary session))))
           (concat (make-string (max 0 (- width (string-width name))) ?\s)
@@ -2480,16 +2494,22 @@ yet what it offers, its directory and why it has its status."
   "Return the predicate keeping CANDIDATES that can honor the prompt's choices.
 A new session of another host that has not told yet what it offers is
 kept, as it may (see `drover-prompt--host-untold-p'): sending to it
-waits for what it offers."
+waits for what it offers.  So is a candidate of this host whose models
+are on their way (see `drover-models-coming-p'): the predicate reads
+them at once (see `drover-models-at-once'), since Vertico filters
+under `while-no-input' at each key, and a catalog waited for in one
+candidate left the picker empty; sending waits for them."
   (lambda (candidate)
-    (let* ((name (if (consp candidate) (car candidate) candidate))
+    (let* ((drover-models-at-once t)
+           (name (if (consp candidate) (car candidate) candidate))
            (entry (cdr (assoc name candidates)))
            (target (plist-get entry :target))
            (prompt (drover-prompt-buffer))
            (options (drover-prompt-explicit-options prompt)))
       (or (drover-prompt--host-untold-p target prompt)
-          (not (plist-get (drover-prompt--resolve target (plist-get entry :current) options prompt)
-                          :failure))))))
+          (let ((resolved (drover-prompt--resolve target (plist-get entry :current) options prompt)))
+            (or (not (plist-get resolved :failure))
+                (plist-get resolved :coming)))))))
 
 (defun drover-prompt--setup-picker (keymaps &optional update archived)
   "Set up the minibuffer of the target picker, with KEYMAPS over its own keys.
