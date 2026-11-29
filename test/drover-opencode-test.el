@@ -4586,6 +4586,118 @@ shows nothing, and leaves the table where it is."
               (should (opencode-block-shows-result-p block))
               (should (equal (drover-opencode-test-shown-tables) '("1 From there"))))))))))
 
+(defun drover-opencode-test-threads-program (id)
+  "Write the block of the program ID that gave the list in a /threads turn; return it.
+As the service kept that of ses_dec5d6f72ffeRo3yL2gf2oDZdj: two calls,
+drover-session-items, without input, then drover-session-items-set,
+given every item with its number."
+  (opencode-tool-start id "execute")
+  (opencode-tool-update
+   id :input '((code . "const T = tools[\"anvil-tools\"];\nconst r = await T[\"drover-session-items\"]({});"))
+   :status "completed" :output "{\"count\":3,\"show\":true}"
+   :metadata '((toolCalls ((tool . "anvil-tools.drover-session-items") (status . "completed"))
+                          ((tool . "anvil-tools.drover-session-items-set") (status . "completed")
+                           (input (items ((id . 1) (title . "Review 30 days of sessions") (status . "done"))
+                                         ((id . 2) (title . "Check the web") (status . "done"))
+                                         ((id . 3) (title . "Hand-off commands") (status . "open"))))))
+               (truncated . :false))))
+
+(defun drover-opencode-test-indentation (block)
+  "Return the columns the expansion of BLOCK is indented by, its margin's bar aside."
+  (let ((content (overlay-get block 'opencode-content-overlay)))
+    (should (overlay-buffer content))
+    (string-width (substring-no-properties (overlay-get content 'line-prefix) 1))))
+
+(ert-deftest drover-opencode-test-items-in-a-threads-turn ()
+  "The list given at the end of a /threads turn shows open and unindented, in the session's buffer and in a relay's.
+The call one of two of a code mode program, as agents make it, or made
+directly; the turn has no reply after it."
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let* ((drover-items--table nil)
+             (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+             (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
+             (drover-items-changed-hook (list #'drover-opencode--items-changed))
+             (drover-opencode--items-buffers nil)
+             (drover-remote-items--lists (make-hash-table :test #'equal))
+             (here (drover-opencode-test-session "ses_1"))
+             (key '(remote:reaver opencode . "ses_9"))
+             (there (drover-session-create :backend 'remote:reaver :id '(opencode . "ses_9") :host "reaver"
+                                           :title "There" :status 'idle))
+             (titles '("1 Review 30 days of sessions" "2 Check the web" "3 Hand-off commands"))
+             (inhibit-message t))
+        (dolist (relay '(nil t))
+          (dolist (direct '(nil t))
+            (drover-opencode-test-with-buffers '("")
+              (with-current-buffer (nth 0 buffers)
+                (when relay
+                  ;; As the remote layer tells the session of a buffer of that host's service.
+                  (setq-local drover-session-at-point-function (lambda () there)))
+                ;; The list, as its host holds it once the call gave it whole.
+                (if relay
+                    (puthash key
+                             (list :read 1.0
+                                   :list (list :key key :host "reaver" :whole 3
+                                               :items (mapcar (lambda (item)
+                                                                (append item (list :there (list :found nil :sessions nil))))
+                                                              (list (list :id 1 :title "Review 30 days of sessions" :status 'done)
+                                                                    (list :id 2 :title "Check the web" :status 'done)
+                                                                    (list :id 3 :title "Hand-off commands" :status 'open)))))
+                             drover-remote-items--lists)
+                  ;; Afresh: the list of the turn before is not this one's.
+                  (when (file-exists-p (drover-items-file))
+                    (delete-file (drover-items-file)))
+                  (setq drover-items--table nil)
+                  (drover-items-set here (list (list :title "Review 30 days of sessions" :status 'done)
+                                               (list :title "Check the web" :status 'done)
+                                               (list :title "Hand-off commands" :status 'open))
+                                    t))
+                (let* ((block (if direct
+                                  (drover-opencode-test-items-call
+                                   "call_1" '((items ((id . 1) (title . "Review 30 days of sessions") (status . "done"))
+                                                     ((id . 2) (title . "Check the web") (status . "done"))
+                                                     ((id . 3) (title . "Hand-off commands") (status . "open")))))
+                                (drover-opencode-test-threads-program "call_1")))
+                       (session (drover-buffer-session (current-buffer))))
+                  (should (equal (drover-session-key session) (if relay key '(opencode . "ses_1"))))
+                  ;; A call of the tool completing has its buffer drawn again: nothing more is written after it.
+                  (should (memq (nth 0 buffers) drover-opencode--items-buffers))
+                  (drover-opencode--items-redraw)
+                  (setq block (opencode-block "call_1"))
+                  ;; Open, the table under the call that gave the list.
+                  (should (overlay-get block 'opencode-expanded))
+                  (should (equal (opencode-block-shows-result-p block) (if direct t '(1))))
+                  (should (equal (drover-opencode--items-calls session) (list (cons "call_1" (if direct nil 1)))))
+                  (should (equal (drover-opencode-test-shown-tables) titles))
+                  (let ((call (if direct block (nth 1 (overlay-get block 'opencode-children)))))
+                    (should (overlay-get call 'opencode-expanded))
+                    ;; Not indented under a program's call: a table as wide as the window fits it.
+                    (should (eql (drover-opencode-test-indentation call) 0))
+                    (unless direct
+                      (should-not (overlay-get (car (overlay-get block 'opencode-children)) 'opencode-expanded))
+                      (should (string-suffix-p "  3 items"
+                                               (buffer-substring-no-properties (overlay-start call)
+                                                                               (1- (overlay-end call)))))))
+                  ;; Its rows take the table's keys, in a relay as in the session's own buffer.
+                  (goto-char (drover-opencode-test-row 3))
+                  (should (eq (key-binding (kbd "<right>")) #'drover-opencode-items-goes-next))
+                  (if relay
+                      (let ((asked nil))
+                        (cl-letf (((symbol-function 'drover-remote-items-set-goes)
+                                   (lambda (session number goes)
+                                     (push (list (drover-session-key session) number goes) asked))))
+                          (call-interactively #'drover-opencode-items-goes-next))
+                        (should (equal asked (list (list key 3 'subagent)))))
+                    (call-interactively #'drover-opencode-items-goes-next)
+                    (should (equal (drover-opencode-test-status 3) "o\u2007open\u2007@"))
+                    (should (eql (drover-opencode--items-row-at (point)) 3))
+                    (should (eql (drover-opencode-test-indentation
+                                  (if direct
+                                      (opencode-block "call_1")
+                                    (nth 1 (overlay-get (opencode-block "call_1") 'opencode-children))))
+                                 0))))))))))))
+
 (ert-deftest drover-opencode-test-items-summary ()
   "A call of the items tool is described by how many items it gave."
   (should (equal (drover-opencode--items-summary '((items ((id . 1) (title . "A"))))) "1 item"))
