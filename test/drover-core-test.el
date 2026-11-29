@@ -4405,8 +4405,9 @@ The fake backend takes prompts through :send and :submit, each noted in
        (let ((drover-test-submit-refusal nil)
              (a (car drover-test-sessions)))
          (apply #'drover-register-backend 'fake
-                :submit (lambda (session text then else)
-                          (push (list :submit (drover-session-id session) text) drover-test-calls)
+                :submit (lambda (session text then else &rest attachments)
+                          (push (append (list :submit (drover-session-id session) text) attachments)
+                                drover-test-calls)
                           (if drover-test-submit-refusal
                               (funcall else drover-test-submit-refusal t)
                             (funcall then)))
@@ -4557,6 +4558,11 @@ OPTION-KEYS), and one submitted calls its :then."
       (should (equal (car drover-test-calls) (list :send "a" text nil)))
       (drover-backend-call a :submit text #'ignore #'ignore)
       (should (equal (car drover-test-calls) (list :submit "a" text))))
+    ;; Attachments, as another host's prompt carries files, go to :submit, and to a command.
+    (drover-backend-call a :submit "Read it" #'ignore #'ignore '(file))
+    (should (equal (car drover-test-calls) '(:submit "a" "Read it" (file))))
+    (drover-backend-call a :submit "/review HEAD" #'ignore #'ignore '(file))
+    (should (equal (car drover-test-calls) '(:command "a" "review" "HEAD" (:then :else :attachments))))
     ;; The operations registered are told still.
     (should-not (eq (drover-notice-carried (drover-backend-property 'fake :send))
                     (drover-backend-property 'fake :send)))))

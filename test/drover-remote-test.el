@@ -2843,6 +2843,93 @@ what is no command there is a prompt there."
       (should (equal (drover-remote-test-calls "send") '(("send" "s1" "/nosuch thing"))))
       (should (length= (drover-remote-test-calls "command") 2)))))
 
+(ert-deftest drover-remote-test-send-attachments ()
+  "The files of a prompt's attachments go to another host's session, kept there.
+Named in the text for a backend taking none, its own attachments for
+one taking them; an attachment of no file of this host goes as text,
+said so, and files of no proper name are refused there."
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir)
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-command "change" :ids ["s0" "s1"] :status "idle" :now t)
+    (drover-remote-test-synced 2 (lambda (session) (eq (drover-session-status session) 'idle)))
+    (let* ((notes (expand-file-name "notes.txt" dir))
+           (session (drover-remote-test-session "s1"))
+           (warned nil)
+           (attachments (list (cons 'clip (list :file notes))
+                              (cons 'clip (list :name "a/b:c.bin" :data (unibyte-string 0 255 10)))
+                              (cons 'clip (list :agent "explore")))))
+      (write-region "Capybaras swim\n" nil notes nil 'silent)
+      (drover-test-register-simple 'clip nil
+                                   :attachment-file (lambda (data)
+                                                      (cond ((plist-get data :file)
+                                                             (list :name "notes.txt" :file (plist-get data :file)))
+                                                            ((plist-get data :data) data))))
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest args) (push (apply #'format format-string args) warned))))
+        (should (drover-prompt--deliver session nil "Read these" nil attachments))
+        (drover-remote-test-wait (lambda () (drover-remote-test-calls "send")))
+        ;; The one of no file went as text, told once.
+        (should (equal warned '("1 attachment went to Session s1 as text only: no file of this host, or past 16 files or 8 MB"))))
+      (pcase-let ((`(,_ ,_ ,text) (car (drover-remote-test-calls "send"))))
+        (should (string-prefix-p "Read these\n\nFiles attached to this prompt:\n" text))
+        (let ((files (let ((start 0) (found nil))
+                       (while (string-match "^- `\\(.*\\)`$" text start)
+                         (push (match-string 1 text) found)
+                         (setq start (match-end 0)))
+                       (nreverse found))))
+          (should (equal (mapcar #'file-name-nondirectory files) '("notes.txt" "b_c.bin")))
+          (should (string-search "remote-attachments/viewer/" (car files)))
+          (should (equal (with-temp-buffer (insert-file-contents (car files)) (buffer-string)) "Capybaras swim\n"))
+          (should (equal (with-temp-buffer
+                           (set-buffer-multibyte nil)
+                           (insert-file-contents-literally (cadr files))
+                           (buffer-string))
+                         (unibyte-string 0 255 10)))))
+      ;; A backend taking files has them as its own attachments, the text as written.
+      (drover-remote-test-command "attaching" :on t)
+      (drover-prompt--deliver session nil "Again" nil (list (car attachments)))
+      (drover-remote-test-wait (lambda () (length= (drover-remote-test-calls "send") 2)))
+      (pcase-let ((`(,_ ,_ ,text ,files) (cadr (drover-remote-test-calls "send"))))
+        (should (equal text "Again"))
+        (should (equal (mapcar #'file-name-nondirectory (append files nil)) '("notes.txt"))))
+      ;; What does not name a file of one component is refused there.
+      (let ((outcome nil))
+        (drover-remote--act "agent" "send" session (list :text "Bad" :files [["../up.txt" "eA=="]])
+                            (lambda (&rest _) (setq outcome t)) (lambda (why) (setq outcome why)))
+        (drover-remote-test-wait (lambda () outcome))
+        (should (equal outcome "agent: a file of no name, or of a name taken")))
+      ;; A host whose drover takes no file: all go as text, said so.
+      (let ((peer (drover-remote--peer "agent"))
+            (warned nil))
+        (setf (drover-remote--peer-caps peer) (remove "attach" (drover-remote--peer-caps peer)))
+        (cl-letf (((symbol-function 'drover-warn)
+                   (lambda (format-string &rest args) (push (apply #'format format-string args) warned))))
+          (drover-prompt--deliver session nil "Older" nil (list (car attachments))))
+        (should (equal warned '("1 attachment went to Session s1 as text only: agent runs an older drover, which takes no file")))))))
+
+(ert-deftest drover-remote-test-new-with-attachments ()
+  "A session started on another host with a prompt gets the files of its attachments there."
+  (skip-unless (drover-remote-test--ptys-p))
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir)
+    (let* ((notes (expand-file-name "notes.txt" dir))
+           (work (drover-remote-test-mkdir "work"))
+           (target (drover-remote-test-target 'fake)))
+      (write-region "Capybaras dive\n" nil notes nil 'silent)
+      (drover-test-register-simple 'clip nil
+                                   :attachment-file (lambda (data) (list :name "notes.txt" :file (plist-get data :file))))
+      (should (plist-get (drover-remote-start "agent" target work "Start here"
+                                              (list :attachments (list (cons 'clip (list :file notes))))
+                                              #'ignore)
+                         :key))
+      (drover-remote-test-wait (lambda () (drover-remote-test-calls "prompt")))
+      (pcase-let ((`(,_ ,_ ,text) (car (drover-remote-test-calls "prompt"))))
+        (should (string-prefix-p "Start here\n\nFiles attached to this prompt:\n- `" text))
+        (should (string-match "- `\\(.*\\)`" text))
+        (should (equal (with-temp-buffer (insert-file-contents (match-string 1 text)) (buffer-string))
+                       "Capybaras dive\n"))))))
+
 (ert-deftest drover-remote-test-new-with-a-command ()
   "A session started on another host with a prompt that begins with a command runs it there first."
   (skip-unless (drover-remote-test--ptys-p))
