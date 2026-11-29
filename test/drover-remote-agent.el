@@ -1229,6 +1229,10 @@ A batch Emacs waiting longer does not wake for timers armed meanwhile."
           drover-transcript-engines (append (and (getenv "DROVER_AGENT_CLAUDE") '(claude-code))
                                             (and (getenv "DROVER_AGENT_CODEX") '(codex)))
           drover-refresh-delay 0.02
+          ;; It starts what its registered backends start, and nothing a
+          ;; library on its load path would: opencode.el is there, and a
+          ;; new OpenCode session offered would be the user's service's.
+          drover-prompt-new-targets nil
           ;; What changes with no word to it, a heading in Org, a session
           ;; serving one, is looked at often, a test waiting for it.
           drover-items-fresh-interval 0.3
