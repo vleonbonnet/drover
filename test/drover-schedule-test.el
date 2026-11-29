@@ -1381,20 +1381,57 @@ One that cannot be restored is sent nothing and fails, saying why."
       (should (equal (plist-get job :error) "Could not restore it from the archive")))))
 
 (ert-deftest drover-schedule-test-delivery-refused ()
-  "A conversation of another host, of a missing directory or a backend not delivering, fails at once."
+  "A conversation of a missing directory or a backend not delivering fails at once."
   (drover-schedule-test-state
-    (let ((remote (drover-schedule-add (plist-put (drover-schedule-test-target) :link
-                                                  "agent-session://aiur/claude-code/x")
-                                       (time-add (current-time) 3600) "check")))
-      (drover-schedule--run (plist-get remote :id))
-      (should (eq (plist-get remote :status) 'failed))
-      (should (string-match-p "other hosts" (plist-get remote :error))))
     (let ((gone (drover-schedule-add (plist-put (drover-schedule-test-target) :directory "/nonexistent/dir/")
                                      (time-add (current-time) 3600) "check")))
       (drover-schedule--run (plist-get gone :id))
       (should (eq (plist-get gone :status) 'failed))
       (should (string-match-p "unavailable" (plist-get gone :error))))
     (should (= 0 (hash-table-count (drover-schedule--active))))))
+
+(ert-deftest drover-schedule-test-delivery-there ()
+  "A prompt of this queue naming another host's conversation goes through that host once it takes prompts."
+  (drover-schedule-test-state
+    (let* ((target (plist-put (drover-schedule-test-target) :link "agent-session://aiur/claude-code/x"))
+           (late (drover-schedule-add target (time-add (current-time) 3600) "never there"))
+           (job (drover-schedule-add (plist-put (copy-sequence target) :options '(:agent "plan"))
+                                     (time-add (current-time) 3600) "over there"))
+           (applied nil))
+      (should (equal (drover-schedule--key job) '("aiur" claude-code . "x")))
+      ;; Its host not connected: it waits, nothing shown here, then times out.
+      (drover-schedule--run (plist-get late :id))
+      (should (eq (plist-get late :status) 'waiting))
+      (let ((run (gethash (plist-get late :id) (drover-schedule--active))))
+        (should (plist-get run :there))
+        (drover-schedule--poll late run)
+        (should (eq (plist-get late :status) 'waiting))
+        (setf (plist-get run :deadline) (1- (float-time)))
+        (drover-schedule--poll late run))
+      (should (eq (plist-get late :status) 'failed))
+      (should (string-match-p "aiur was not connected" (plist-get late :error)))
+      ;; Connected, its session listed: submitted there, its options applied first.
+      (setq drover-test-sessions (list (drover-test-session "far" :host "aiur" :engine 'claude-code :engine-id "x")))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (cl-letf (((symbol-function 'drover-prompt-apply-options)
+                 (lambda (session options then &rest _)
+                   (push (list (drover-session-host session) options) applied)
+                   (funcall then))))
+        (drover-schedule--run (plist-get job :id))
+        (drover-schedule--poll job (gethash (plist-get job :id) (drover-schedule--active))))
+      (should (equal applied '(("aiur" (:agent "plan")))))
+      (pcase-let ((`(,id ,text ,then ,_else) (car drover-schedule-test-submitted)))
+        (should (equal id "far"))
+        (should (equal text "over there"))
+        (funcall then))
+      (should (eq (plist-get job :status) 'sent))
+      ;; Its turn is the session's there; one its host does not list waits.
+      (let ((turn (drover-schedule--new-job target "after" nil :turn t)))
+        (should-not (drover-schedule--turn-over-p turn nil))
+        (should (drover-schedule--turn-over-p turn (drover-schedule--sessions)))
+        (setf (drover-session-status (car drover-test-sessions)) 'working)
+        (should-not (drover-schedule--turn-over-p turn drover-test-sessions))))))
 
 (ert-deftest drover-schedule-test-one-at-a-time ()
   "Two prompts due for one conversation go one after the other."
@@ -2091,6 +2128,20 @@ and it answers with a prompt it keeps."
         (drover-schedule-enqueue (list :host "core" :session session :title "Far" :options '(:agent "plan"))
                                  (drover-schedule-when "in 1h") "Plan it")
         (should (equal (nth 3 (car sent)) '(:agent "plan")))))))
+
+(ert-deftest drover-schedule-test-session-input-there ()
+  "An OpenCode buffer of another host's session, relayed here, schedules its input there, with that host's events."
+  (drover-schedule-test-there
+    (drover-schedule-test-opencode "  check there\n"
+      (setq-local drover-session-at-point-function (lambda () session))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt table &rest _)
+                   (should (member "after Core restart" (all-completions "" table)))
+                   "after Core restart")))
+        (call-interactively #'drover-schedule-prompt))
+      (should (equal (buffer-string) "transcript\n> "))
+      (should (equal (car sent) '("after the next Core restart" "check there" nil nil)))
+      (should-not (drover-schedule--jobs)))))
 
 (defun drover-schedule-test-goto (id)
   "Move to the row of ID in the list of scheduled prompts."

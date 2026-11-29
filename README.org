@@ -1194,7 +1194,7 @@ A session of another host gets its prompts from that host's queue, which deliver
 
 =C-' #= lists the queue of each connected host beside this host's, with a Host column. From then on, each host tells its queue as it changes, so the list stays current. It includes the prompts a host queued because its session could not take them yet, such as those you sent while a draft was in its input. =k= and =r= on such a row cancel or retry the prompt on its host, which answers before the command returns. A host that is not connected keeps its rows as it told them last, its Host cell dimmed with the time since it was last heard from, and =k= and =r= on them say it is not connected. =g= asks every host for its queue again.
 
-A prompt you send to a session of another host is offered to wait for what it names, as for a session of this host. The offer is not made when that host told it waits for that event already.
+A prompt you send to a session of another host is offered to wait for what it names, as for a session of this host. The offer is not made when that host told it waits for that event already. An OpenCode buffer relayed from another host schedules its input there too. A prompt this host's queue kept for another host's session, from an older drover, goes through that host when it falls due, once that host is connected.
 
 A peer telling it may schedule prompts for this host's sessions in the same way, as the Android client does (=drover-remote.el=, see =doc/remote.org=, The phone, as built): this queue keeps them and delivers them out of every window, and the peer follows the queue, cancels and retries its prompts.
 ** Recurring prompts

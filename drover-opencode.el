@@ -146,7 +146,8 @@
 
 ;; Scheduling is drover's, loaded as the user schedules.
 (declare-function drover-schedule-load "drover-schedule" ())
-(declare-function drover-schedule-target "drover-schedule" (&optional buffer))
+(declare-function drover-schedule-buffer-target "drover-schedule" (&optional buffer))
+(declare-function drover-schedule-with-events-of "drover-schedule" (target function))
 (declare-function drover-schedule-read-when "drover-schedule" (&optional turn))
 (declare-function drover-schedule-read-prompt "drover-schedule" ())
 (declare-function drover-schedule-enqueue "drover-schedule" (target chosen text))
@@ -2062,31 +2063,36 @@ opencode.el, which shows it in the buffer, where it can still be edited
 or withdrawn, outside drover's queue.  At another time, the input is
 the prompt, cleared once scheduled; with nothing typed, the prompt is
 read.  Input attaching files cannot be scheduled.  The prompt action
-`schedule' of OpenCode session buffers."
+`schedule' of OpenCode session buffers.  In the buffer of another
+host's session, relayed here, that host's queue keeps the prompt, the
+events offered being its own (see `drover-schedule-buffer-target')."
   (interactive)
   (require 'drover-schedule)
   (drover-schedule-load)
-  (let* ((target (drover-schedule-target))
+  (let* ((target (drover-schedule-buffer-target))
          (input (and (get-buffer-process (current-buffer))
                      (buffer-substring-no-properties (opencode-pmark) (point-max))))
-         (typed (and input (not (string-blank-p input))))
-         (chosen (drover-schedule-read-when (eq opencode-session-status 'busy))))
-    (cond
-     ((eq (car chosen) 'turn-end)
-      (unless typed
-        (let ((text (drover-schedule-read-prompt)))
-          (delete-region (opencode-pmark) (point-max))
-          (goto-char (point-max))
-          (insert text)))
-      (goto-char (point-max))
-      (opencode-queue-input))
-     ((and typed opencode--attachments)
-      (user-error "The input attaches files, which a scheduled prompt cannot carry"))
-     (t
-      (drover-schedule-enqueue target chosen
-                               (if typed (string-trim input) (drover-schedule-read-prompt)))
-      (when typed
-        (delete-region (opencode-pmark) (point-max)))))))
+         (typed (and input (not (string-blank-p input)))))
+    (drover-schedule-with-events-of
+     target
+     (lambda ()
+       (let ((chosen (drover-schedule-read-when (eq opencode-session-status 'busy))))
+         (cond
+          ((eq (car chosen) 'turn-end)
+           (unless typed
+             (let ((text (drover-schedule-read-prompt)))
+               (delete-region (opencode-pmark) (point-max))
+               (goto-char (point-max))
+               (insert text)))
+           (goto-char (point-max))
+           (opencode-queue-input))
+          ((and typed opencode--attachments)
+           (user-error "The input attaches files, which a scheduled prompt cannot carry"))
+          (t
+           (drover-schedule-enqueue target chosen
+                                    (if typed (string-trim input) (drover-schedule-read-prompt)))
+           (when typed
+             (delete-region (opencode-pmark) (point-max))))))))))
 
 (defun drover-opencode--new-session-model (defaults agent model variant)
   "Return the model reference a new session starts on, or nil.
