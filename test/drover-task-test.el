@@ -198,6 +198,26 @@ Windows reads as a directory under the drive's root."
   (let ((system-type 'darwin))
     (should (equal (drover-task--native-name "/c/Users/") "/c/Users/"))))
 
+(ert-deftest drover-task-test-same-place-through-a-link ()
+  "A directory named through a link is the place Git names by its real path.
+As macOS's temporary directory, /var/... to drover, /private/var/... to
+Git: told apart by name, one place with the link resolved."
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "drover-task-link" t))))
+         (real (expand-file-name "real/" root))
+         (link (expand-file-name "link" root)))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "work" real) t)
+          (skip-unless (ignore-errors (make-symbolic-link (directory-file-name real) link) t))
+          (should-not (drover-task-same-file-p (expand-file-name "link/work/" root) (expand-file-name "work/" real)))
+          (should (drover-task-same-place-p (expand-file-name "link/work/" root) (expand-file-name "work/" real)))
+          (should (equal (drover-task-real-name (expand-file-name "link/work/" root)) (expand-file-name "work/" real)))
+          ;; Missing, it keeps its name.
+          (should (equal (drover-task-real-name (expand-file-name "link/gone/" root))
+                         (expand-file-name "link/gone/" root)))
+          (should-not (drover-task-same-place-p (expand-file-name "link/work/" root) (expand-file-name "link/gone/" root))))
+      (delete-directory root t))))
+
 (ert-deftest drover-task-test-repository-names ()
   "A repository's name from its remote: OWNER/NAME on a forge, its base name else."
   (should (equal (drover-task-git-repository-name "git@github.com:10gen/secateur.git") "10gen/secateur"))

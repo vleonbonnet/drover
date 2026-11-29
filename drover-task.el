@@ -2649,15 +2649,20 @@ The link is kept in `drover-state-directory'."
 ;; is, from the headings it reads, and asks.
 
 (defun drover-task--sweep-repositories ()
-  "Return the main checkouts of this host whose worktrees a sweep lists."
+  "Return the main checkouts of this host whose worktrees a sweep lists.
+By their real names, as Git names their worktrees, so that one named
+through a link and as Git names it is listed once (see
+`drover-task-real-name'): each name resolved once."
   (seq-uniq
-   (delq nil
-         (append (mapcar #'drover-task-checkout drover-task-repositories)
-                 (mapcar (lambda (session)
-                           (when-let* ((directory (drover-session-local-directory session))
-                                       ((drover-git-directory-cached directory)))
-                             (drover-task-git-main-checkout directory)))
-                         (seq-take (drover-sessions) 500))))
+   (mapcar #'drover-task-real-name
+           (delete-dups
+            (delq nil
+                  (append (mapcar #'drover-task-checkout drover-task-repositories)
+                          (mapcar (lambda (session)
+                                    (when-let* ((directory (drover-session-local-directory session))
+                                                ((drover-git-directory-cached directory)))
+                                      (drover-task-git-main-checkout directory)))
+                                  (seq-take (drover-sessions) 500))))))
    #'drover-task-same-file-p))
 
 (defun drover-task--sweep-candidate (worktree)
@@ -2719,15 +2724,16 @@ it first.  CALLBACK gets a plist: :dirty, the uncommitted files, when
 there are some and HOW does not discard them, nothing done; else
 :note, what was done, :removed, non-nil once it went, and :failure,
 why it stopped.  A CHECKOUT no sweep of this host lists, or a PATH no
-linked worktree of it, is a :failure, nothing done."
-  (let ((main (seq-find (lambda (repository) (drover-task-same-file-p repository checkout))
+linked worktree of it, is a :failure, nothing done.  Names are compared
+with their links resolved, Git naming worktrees by their real paths."
+  (let ((main (seq-find (lambda (repository) (drover-task-same-place-p repository checkout))
                         (drover-task--sweep-checkouts))))
     (if (not main)
         (funcall callback (list :failure (format "%s is no repository this host sweeps" checkout)))
       (drover-task--sweep-worktrees
        main
        (lambda (worktrees)
-         (let ((worktree (seq-find (lambda (worktree) (drover-task-same-file-p (plist-get worktree :path) path))
+         (let ((worktree (seq-find (lambda (worktree) (drover-task-same-place-p (plist-get worktree :path) path))
                                    worktrees)))
            (cond
             ((not worktree)

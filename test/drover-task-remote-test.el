@@ -279,9 +279,11 @@ once this host says so; its list shows them with the others."
              (repos (pcase-let ((`(,reply ,error) (drover-task-remote-test-ask (list :kind "sweep"))))
                       (should-not error)
                       (drover-task--sweep-unwire (plist-get reply :repos))))
-             (listed (seq-find (lambda (candidate) (drover-task-same-file-p (plist-get candidate :path) worktree))
-                               (cdr (seq-find (lambda (repo) (drover-task-same-file-p (car repo) checkout)) repos))))
-             (request (list :kind "sweep-remove" :checkout (car (seq-find (lambda (repo) (drover-task-same-file-p (car repo) checkout)) repos))
+             ;; Named as Git names them, their links resolved: the
+             ;; temporary directory of macOS is /private/var/... to it.
+             (listed (seq-find (lambda (candidate) (drover-task-same-place-p (plist-get candidate :path) worktree))
+                               (cdr (seq-find (lambda (repo) (drover-task-same-place-p (car repo) checkout)) repos))))
+             (request (list :kind "sweep-remove" :checkout (car (seq-find (lambda (repo) (drover-task-same-place-p (car repo) checkout)) repos))
                             :worktree (plist-get listed :path) :discard :false :teardown-commands :false)))
         (should listed)
         (should (equal (plist-get listed :task) "T1-SWEEP"))

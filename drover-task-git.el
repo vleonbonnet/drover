@@ -97,10 +97,30 @@ directory keeps its trailing slash, or lack of it."
       file)))
 
 (defun drover-task-same-file-p (a b)
-  "Return non-nil when A and B name the same file or directory on this host."
+  "Return non-nil when A and B name the same file or directory on this host.
+By their names, links kept: see `drover-task-same-place-p'."
   (and a b
        (equal (directory-file-name (drover-task-canonical a))
               (directory-file-name (drover-task-canonical b)))))
+
+(defun drover-task-real-name (file)
+  "Return the canonical name of FILE, a file or a directory, its links resolved.
+As Git names worktrees: by their real paths, such as /private/var/...
+for a macOS temporary directory named /var/..., which
+`drover-task-canonical' keeps.  A FILE missing keeps its canonical name."
+  (when-let* ((name (drover-task-canonical file)))
+    (if (file-exists-p name)
+        (drover-task-canonical (file-truename name))
+      name)))
+
+(defun drover-task-same-place-p (a b)
+  "Return non-nil when A and B name the same file or directory, links resolved.
+For a name Git told and one named otherwise, as a peer's or the user's,
+which `drover-task-same-file-p' tells apart through a link."
+  (and a b
+       (or (drover-task-same-file-p a b)
+           (equal (directory-file-name (drover-task-real-name a))
+                  (directory-file-name (drover-task-real-name b))))))
 
 ;;;; Running commands
 
