@@ -558,11 +558,11 @@ frame made for the session is deleted, but the last one."
         (should (equal (window-list nil 'nomini) (list window)))
         (should-not (eq (window-buffer window) idle))))))
 
-(ert-deftest drover-keys-test-bury-local-quiet-only ()
-  "Only this host's sessions are buried, and none needing you.
-Not a session of another host, nor a buffer a session needing you
-shows too, nor one of a conversation another backend tells needs you.
-B applies while a quiet session has a buffer."
+(ert-deftest drover-keys-test-bury-quiet-only ()
+  "Quiet sessions are buried, of this host and others, and none needing you.
+Not a buffer a session needing you shows too, nor one of a
+conversation another backend tells needs you.  B applies while a quiet
+session has a buffer."
   (drover-keys-test-burying (list (drover-test-session "idle" :status 'idle)
                                   (drover-test-session "remote" :status 'idle :host "core")
                                   (drover-test-session "shared" :status 'idle)
@@ -576,22 +576,67 @@ B applies while a quiet session has a buffer."
                   (alist-get 'fake drover--backends)))
     (drover-test-register-simple 'other (list (drover-session-create :backend 'other :id "o" :status 'waiting
                                                                      :engine 'fake :engine-id "x")))
-    (should (equal (drover--quiet-buffers) (list (drover-keys-test-buffer "idle"))))
+    (should (equal (drover--quiet-buffers) (list (drover-keys-test-buffer "idle") (drover-keys-test-buffer "remote"))))
     (should (drover--quiet-buffers t))
     (with-temp-buffer
       (should (member "B" (drover-keys-test-apt 'drover-dispatch))))
     (call-interactively #'drover-bury-quiet-sessions)
-    (should (equal drover-keys-test-said '("Buried 1 session (0 windows restored)")))
+    (should (equal drover-keys-test-said '("Buried 2 sessions (0 windows restored)")))
     ;; Nothing quiet left with a buffer: B does not apply.
-    (setq drover-test-sessions (seq-remove (lambda (session) (equal (drover-session-id session) "idle"))
+    (setq drover-test-sessions (seq-remove (lambda (session) (member (drover-session-id session) '("idle" "remote")))
                                            drover-test-sessions))
     ;; Gone as its backend reports it: the index holds what was reported.
     (drover-backend-changed 'fake "idle")
+    (drover-backend-changed 'fake "remote")
     (should-not (drover--quiet-buffers))
     (should-not (drover--quiet-buffers t))
     (with-temp-buffer
       (should-not (member "B" (drover-keys-test-apt 'drover-dispatch))))
     (should-error (call-interactively #'drover-bury-quiet-sessions) :type 'user-error)))
+
+(ert-deftest drover-keys-test-bury-buffers-at-once ()
+  "A backend telling the buffers of its sessions at once is asked once, not by session.
+As the proxy of another host tells its mirrors and OpenCode buffers;
+those of its sessions needing you are spared."
+  (drover-keys-test-burying (list (drover-test-session "idle" :status 'idle)
+                                  (drover-test-session "mirrored" :status 'idle)
+                                  (drover-test-session "asking" :status 'waiting))
+    (let ((asked 0))
+      (drover-test-register-simple
+       'peer (list (drover-session-create :backend 'peer :id "mirrored" :host "core" :status 'idle)
+                   (drover-session-create :backend 'peer :id "asking" :host "core" :status 'waiting)
+                   (drover-session-create :backend 'peer :id "unshown" :host "core" :status 'idle))
+       :remote "core"
+       :buffer (lambda (_session) (error "Asked by session"))
+       :buffers (lambda ()
+                  (cl-incf asked)
+                  (list (cons "mirrored" (drover-keys-test-buffer "mirrored"))
+                        (cons "asking" (drover-keys-test-buffer "asking")))))
+      (setf (alist-get 'fake drover--backends)
+            (append (list :buffer (lambda (session)
+                                    (and (equal (drover-session-id session) "idle") (drover-keys-test-buffer "idle"))))
+                    (alist-get 'fake drover--backends)))
+      (should (equal (sort (mapcar #'buffer-name (drover--quiet-buffers)) #'string<) '("*idle*" "*mirrored*")))
+      (should (= asked 1)))))
+
+(ert-deftest drover-keys-test-goal-of-other-hosts ()
+  "G applies to a session of another host running goals for this one, connected.
+That host runs the session's goal, as `drover-goal' asks it."
+  (drover-keys-test-with (list (drover-test-session "here")
+                               (drover-test-session "there" :host "core"))
+    (let ((capable nil)
+          (asked nil))
+      (cl-letf (((symbol-function 'drover-remote-host-capable-p)
+                 (lambda (name capability) (push (list name capability) asked) capable)))
+        (drover-keys-test-in 'view "here"
+          (should (member "G" (drover-keys-test-apt 'drover-dispatch))))
+        (should-not asked)
+        (drover-keys-test-in 'view "there"
+          (should-not (member "G" (drover-keys-test-apt 'drover-dispatch))))
+        (should (member '("core" "goals") asked))
+        (setq capable t)
+        (drover-keys-test-in 'view "there"
+          (should (member "G" (drover-keys-test-apt 'drover-dispatch))))))))
 
 (ert-deftest drover-keys-test-has-subagents-from-the-index ()
   "Whether a session has subagents, its own backend's, is read from the index.
@@ -616,8 +661,7 @@ which lists show too."
 
 (ert-deftest drover-keys-test-new-session ()
   (drover-keys-test-with (list (drover-test-session "s" :directory "/work/s/")
-                               (drover-test-session "nowhere")
-                               (drover-test-session "remote" :directory "/on/core/" :host "core"))
+                               (drover-test-session "nowhere"))
     (drover-keys-test-in 'view "s"
       (call-interactively #'drover-new-session))
     (drover-keys-test-in 'view "nowhere"
@@ -626,27 +670,36 @@ which lists show too."
     (drover-keys-test-in 'view nil
       (let ((default-directory "/work/empty/"))
         (call-interactively #'drover-new-session)))
-    ;; Another host's directory is not this host's to start in.
-    (drover-keys-test-in 'view "remote"
-      (let ((default-directory "/work/here/"))
-        (call-interactively #'drover-new-session)))
     (should (equal (reverse drover-test-calls)
-                   '((:new "/work/s/") (:new "/work/list/") (:new "/work/empty/") (:new "/work/here/"))))))
+                   '((:new "/work/s/") (:new "/work/list/") (:new "/work/empty/"))))))
 
 (ert-deftest drover-keys-test-new-session-elsewhere ()
-  "With a prefix argument, a new session's host is chosen, through the remote layer."
+  "A session of another host starts one there like it; a prefix argument chooses the host.
+Both through the remote layer, never in this host's directory."
   (drover-keys-test-with (list (drover-test-session "remote" :directory "/on/core/" :host "core"))
     (let ((asked nil))
       (let ((drover-new-session-elsewhere-function nil)
             (current-prefix-arg '(4)))
         (should (string-match-p "drover-remote-mode"
                                 (cadr (should-error (call-interactively #'drover-new-session) :type 'user-error)))))
-      (let ((drover-new-session-elsewhere-function (lambda (session) (setq asked (list session)))))
+      (let ((drover-new-session-elsewhere-function nil))
+        (drover-keys-test-in 'view "remote"
+          (should (string-match-p "drover-remote-mode"
+                                  (cadr (should-error (call-interactively #'drover-new-session)
+                                                      :type 'user-error))))))
+      (let ((drover-new-session-elsewhere-function (lambda (session like) (push (list session like) asked))))
         (drover-keys-test-in 'view "remote"
           (let ((current-prefix-arg '(4)))
+            (call-interactively #'drover-new-session))
+          (let ((default-directory "/work/here/"))
             (call-interactively #'drover-new-session))))
-      (should (equal (drover-session-id (car asked)) "remote"))
-      (should-not drover-test-calls))))
+      (should (equal (mapcar (lambda (call) (list (drover-session-id (car call)) (cadr call))) (reverse asked))
+                     '(("remote" nil) ("remote" t))))
+      (should-not drover-test-calls)
+      ;; This host chosen for it: here, never in its host's directory.
+      (let ((default-directory "/work/here/"))
+        (drover-new-session-here (drover-find 'fake "remote")))
+      (should (equal drover-test-calls '((:new "/work/here/")))))))
 
 (ert-deftest drover-keys-test-new-session-backend-choice ()
   (drover-keys-test-with nil

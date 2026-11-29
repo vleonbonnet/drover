@@ -340,13 +340,14 @@ and the event naming it."
 
 ;;;; Sessions and turns
 
-(defun drover-fake-opencode-add (id title)
-  "Make the session ID, of TITLE, idle, with a turn already."
+(defun drover-fake-opencode-add (id title &optional directory)
+  "Make the session ID, of TITLE, idle, with a turn already.
+It runs in DIRECTORY, by default `drover-fake-opencode-directory'."
   (let ((now (drover-fake-opencode--now)))
     (unless (gethash id drover-fake-opencode--sessions)
       (setq drover-fake-opencode--order (append drover-fake-opencode--order (list id))))
     (puthash id `((id . ,id) (title . ,title) (agent . "build")
-                  (location (directory . ,drover-fake-opencode-directory))
+                  (location (directory . ,(or directory drover-fake-opencode-directory)))
                   (time (created . ,now) (updated . ,now)))
              drover-fake-opencode--sessions)
     (puthash id (list `((id . ,(drover-fake-opencode--id "msg")) (time (created . ,now))

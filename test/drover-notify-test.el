@@ -253,21 +253,125 @@ Its notification goes once it no longer does."
     (drover-notify-mode -1)
     (should (equal drover-notify-test--removed '("drover:fake:b" "drover:fake:a")))))
 
+(defvar drover-notify-test--peer nil
+  "The sessions of the fake proxy of the host \"core\".")
+
+(defun drover-notify-test--peer (&rest records)
+  "Make RECORDS, plists of `drover-session-create', the sessions of core's proxy, and follow."
+  (setq drover-notify-test--peer
+        (mapcar (lambda (properties) (apply #'drover-session-create :backend 'peer :host "core" properties))
+                records))
+  (drover-backend-changed 'peer)
+  (drover-notify-test--settle))
+
+(defmacro drover-notify-test-with-peer (&rest body)
+  "Run BODY as `drover-notify-test-with' does, the host core's proxy registered, serving nothing yet."
+  (declare (indent 0) (debug t))
+  `(drover-notify-test-with nil
+     (let ((drover-notify-test--peer nil))
+       (drover-test-register-simple 'peer (lambda () drover-notify-test--peer) :remote "core")
+       ,@body)))
+
 (ert-deftest drover-notify-test-other-hosts ()
-  "The sessions of another host are told by their owner, not here."
-  (drover-notify-test-with nil
-    (drover-test-register-simple 'peer (list (drover-session-create :backend 'peer :id "x" :host "core"
-                                                                    :status 'working :notify t))
-                                 :remote t)
-    (drover-notify-test--change nil)
-    (drover-test-register-simple 'peer (list (drover-session-create :backend 'peer :id "x" :host "core"
-                                                                    :status 'done :since (float-time)
-                                                                    :notify t))
-                                 :remote t)
-    (drover-backend-changed 'peer)
-    (drover-notify-test--settle)
-    (should (drover-notify-p (drover-index-session '(peer . "x"))))
-    (should-not drover-notify-test--told)))
+  "A session of another host is told here as its owner chose, its host named.
+Its owner tells its own desktop: this one tells as it would of its own,
+once, and not of one its owner did not choose."
+  (drover-notify-test-with-peer
+    (drover-notify-test--peer '(:id "x" :title "Fix" :status working :notify t)
+                              '(:id "y" :status working))
+    (should-not drover-notify-test--told)
+    (drover-notify-test--peer `(:id "x" :title "Fix" :status waiting :notify t :since ,(float-time)
+                                    :requests ((:kind permission :summary "git push")))
+                              `(:id "y" :status done :since ,(float-time)))
+    (should (equal (drover-notify-test--told-ids) '("x")))
+    (let ((told (car drover-notify-test--told)))
+      (should (equal (plist-get told :title) "Fix · core"))
+      (should (equal (plist-get told :host) "core"))
+      (should (equal (plist-get told :body) "Permission: git push"))
+      (should (equal (plist-get told :form) '(drover-notify-visit '(peer . "x")))))
+    ;; Its owner sends it again, unchanged: nothing more.
+    (drover-notify-test--peer '(:id "x" :title "Fix" :status waiting :notify t
+                                    :requests ((:kind permission :summary "git push"))))
+    (should (length= drover-notify-test--told 1))
+    ;; Answered there: removed here.
+    (drover-notify-test--peer '(:id "x" :title "Fix" :status working :notify t))
+    (should (equal drover-notify-test--removed '("drover:peer:x")))))
+
+(ert-deftest drover-notify-test-other-host-unheard ()
+  "A host not heard from for a while leaves what was told of it as it stood.
+Back with its session needing the user as before, nothing is told
+again; what needed the user while it was unheard, untold, is told once
+it is back."
+  (drover-notify-test-with-peer
+    (drover-notify-test--peer '(:id "x" :status working :notify t))
+    (drover-notify-test--peer `(:id "x" :status done :since ,(float-time) :notify t))
+    (should (equal (drover-notify-test--told-ids) '("x")))
+    ;; Unheard: the notification stays.
+    (drover-notify-test--peer `(:id "x" :status done :since ,(float-time) :notify t :stale ,(float-time)))
+    (should-not drover-notify-test--removed)
+    ;; Back, as it was: not told again.
+    (drover-notify-test--peer `(:id "x" :status done :since ,(float-time) :notify t))
+    (should (length= drover-notify-test--told 1))
+    (should-not drover-notify-test--removed)
+    ;; Its host went unheard before its notification was due: told once back.
+    (let ((drover-notify-delay 0.2))
+      (drover-notify-test--peer `(:id "x" :status failed :since ,(float-time) :notify t))
+      (drover-notify-test--peer `(:id "x" :status failed :since ,(float-time) :notify t :stale ,(float-time)))
+      (sleep-for 0.3)
+      (drover-notify-test--settle)
+      (should (length= drover-notify-test--told 1))
+      (drover-notify-test--peer `(:id "x" :status failed :since ,(float-time) :notify t))
+      (sleep-for 0.3)
+      (drover-notify-test--settle)
+      (should (length= drover-notify-test--told 2))
+      (should (eq (plist-get (car drover-notify-test--told) :status) 'failed)))))
+
+(ert-deftest drover-notify-test-backend-back ()
+  "A backend registered anew, as another host's proxy once the remote layer restarts, tells nothing again.
+One not back within `drover-notify-unheard-wait' has its notifications removed."
+  (drover-notify-test-with-peer
+    (drover-notify-test--peer '(:id "x" :status working :notify t))
+    (drover-notify-test--peer `(:id "x" :status done :since ,(float-time) :notify t))
+    (should (equal (drover-notify-test--told-ids) '("x")))
+    (let ((register (lambda ()
+                      (drover-test-register-simple 'peer (lambda () drover-notify-test--peer) :remote "core")
+                      (drover-backend-changed 'peer)
+                      (drover-notify-test--settle))))
+      ;; Gone, then back with the session as it was: nothing told nor removed.
+      (drover-unregister-backend 'peer)
+      (drover-notify-test--settle)
+      (should-not drover-notify-test--removed)
+      (funcall register)
+      (should (length= drover-notify-test--told 1))
+      (should-not drover-notify-test--removed)
+      ;; Gone for good: removed once the wait is over.
+      (let ((drover-notify-unheard-wait 0.1))
+        (drover-unregister-backend 'peer)
+        (drover-notify-test--settle)
+        (should-not drover-notify-test--removed)
+        (sleep-for 0.2)
+        (drover-notify-test--settle)
+        (should (equal drover-notify-test--removed '("drover:peer:x")))))))
+
+(ert-deftest drover-notify-test-needing-shared ()
+  "The desktop and the phones tell the same sessions needing the user.
+A subagent whose turn ended needs nothing, its parent listed or not;
+one waiting does, and so does the top of a tree; another host's alike."
+  (drover-test-with-backend (list (drover-test-session "top" :status 'done)
+                                  (drover-test-session "ended" :status 'done :parent "gone")
+                                  (drover-test-session "asking" :status 'waiting :parent "gone")
+                                  (drover-test-session "working" :status 'working))
+    (drover-test-with-state
+     (drover-test-register-simple 'peer (list (drover-session-create :backend 'peer :id "x" :host "core"
+                                                                     :status 'waiting)
+                                              (drover-session-create :backend 'peer :id "y" :host "core"
+                                                                     :status 'waiting :stale 1.0))
+                                  :remote "core")
+     (drover-index)
+     (should (equal (seq-filter (lambda (key) (drover-index-needing key))
+                                '((fake . "top") (fake . "ended") (fake . "asking") (fake . "working")
+                                  (peer . "x") (peer . "y")))
+                    '((fake . "top") (fake . "asking") (peer . "x")))))))
 
 (provide 'drover-notify-test)
 ;;; drover-notify-test.el ends here

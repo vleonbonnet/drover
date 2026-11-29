@@ -350,7 +350,8 @@ that a peer running an older drover keeps working without it.")
 (defconst drover-remote-capabilities
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
-    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff")
+    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
+    "task-of" "sweep")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -436,7 +437,13 @@ was handed over (request `handoff', see `drover-remote-handoff'),
 replaces the lines /handoff of a prompt a peer asks it to (:handoff of
 an action `send'), keeps the session an item is given with (:session of
 `items-set'), and tells the status of a session's turn when its status
-shows another (:turn of a record).")
+shows another (:turn of a record); \"task-of\": a record tells the Org
+ID of the task its session serves, as this host finds it from its
+worktree and first prompt (:task, see `drover-task-id-of'), sent again
+when it changes; \"sweep\": it lists the worktrees of its repositories
+that may go for its peers of full access (a request `task' of :kind
+`sweep'), and removes one they name (:kind `sweep-remove'), as
+finishing a task cleans its place up (see `drover-task-sweep').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -597,7 +604,11 @@ asked, as (LINK . NAME), LINK their connection's `drover-link', and
           :documentation "The archived sessions this host last sent its peers, by source.
 Each source, \"drover\" or a backend's name, holds a hash table of its
 records by key, those its last answer to a fetch held (see
-`drover-remote--served-archived')."))
+`drover-remote--served-archived').")
+  (task-ids (make-hash-table :test #'equal)
+            :documentation "The task each session served was last noted serving, its Org ID, by key.
+A session's task changes though its record does not: see `drover-remote--note'.")
+  (task-timer nil :documentation "Timer noting anew the sessions served once their tasks may have changed."))
 
 (drover-note-layout 'drover-remote--peer 'drover-remote--sub 'drover-remote--state)
 
@@ -852,6 +863,8 @@ identifier cannot travel."
         (put :background-work (and (drover-session-background-work record) t))
         ;; What its turn tells, when that choice shows another status.
         (put :turn (and (drover-session-turn record) (symbol-name (drover-session-turn record))))
+        ;; Found here, from its worktree and first prompt (see `drover-task').
+        (put :task (drover-remote--task-of record))
         (put :ops (drover-remote--record-ops record))
         (put :set (drover-remote--record-settable record)))
       (nreverse out))))
@@ -994,6 +1007,18 @@ Its tooltips, strings, are kept too, bounded to `drover-text-lines' lines."
 A duration may be a float: OpenCode's prompt caches live 3600.0."
   (and (drover-remote--number value) (> value 0) value))
 
+(defconst drover-remote-task-id-limit 200
+  "Characters at most of the Org ID of the task a record received tells.")
+
+(defun drover-remote--task-id (value)
+  "Return VALUE, the Org ID of a task received, or nil when it cannot be one.
+A string of one line, `drover-remote-task-id-limit' characters at
+most: an ID cut short would name another heading, or none."
+  (and (stringp value) (not (string-empty-p value))
+       (<= (length value) drover-remote-task-id-limit)
+       (not (string-match-p "[[:cntrl:]]" value))
+       (substring-no-properties value)))
+
 (defun drover-remote-decode-record (data peer-name backend offset)
   "Return the record DATA, received from the host PEER-NAME, or nil.
 DATA is a plist as `drover-remote-encode-record' makes it, parsed as
@@ -1064,6 +1089,7 @@ minus this host's.  Nil when DATA names no session."
         :notify (eq (plist-get data :notify) t)
         :background-work (eq (plist-get data :background-work) t)
         :turn (and (stringp (plist-get data :turn)) (drover-remote--status (plist-get data :turn)))
+        :task-id (drover-remote--task-id (plist-get data :task))
         :brief-session (let ((story (plist-get data :brief-session)))
                          (and (stringp story)
                               (drover-bound-text story drover-brief-recap-lines drover-brief-session-limit))))))))
@@ -1109,12 +1135,16 @@ listed alone is served (see `drover-index-listed-p')."
   "Note in STATE what session KEY is now, giving it a revision if it changed.
 Return non-nil when it changed: every subscribed peer then has it to
 send.  A record changed is one not `eq' to the one noted, unless equal
-to it, as a record copied when the index is made anew."
+to it, as a record copied when the index is made anew, or one serving
+another task than noted (see `drover-remote--task-of'), which its
+record does not tell."
   (let* ((now (drover-remote--served key))
          (sent (gethash key (drover-remote--state-sent state)))
+         (task (and now (drover-remote--task-of (car now))))
          (same (and now sent (equal (cdr now) (cdr sent))
                     (or (eq (car now) (car sent))
-                        (equal-including-properties (car now) (car sent))))))
+                        (equal-including-properties (car now) (car sent)))
+                    (equal task (gethash key (drover-remote--state-task-ids state))))))
     (cond
      (same (puthash key now (drover-remote--state-sent state)) nil)
      ((and (null now) (null sent)) nil)
@@ -1123,9 +1153,13 @@ to it, as a record copied when the index is made anew."
         (if now
             (progn (puthash key now (drover-remote--state-sent state))
                    (puthash key rev (drover-remote--state-revs state))
+                   (if task
+                       (puthash key task (drover-remote--state-task-ids state))
+                     (remhash key (drover-remote--state-task-ids state)))
                    (remhash key (drover-remote--state-tombs state)))
           (remhash key (drover-remote--state-sent state))
           (remhash key (drover-remote--state-revs state))
+          (remhash key (drover-remote--state-task-ids state))
           (drover-remote--tomb state key rev))
         (maphash (lambda (_connection sub) (puthash key t (drover-remote--sub-dirty sub)))
                  (drover-remote--state-subs state))
@@ -1158,19 +1192,55 @@ to it, as a record copied when the index is made anew."
               (puthash other t seen)
               (drover-remote--note state other))))))))
 
+(defun drover-remote--owner-sync (state changed)
+  "Note in STATE the sessions CHANGED, t for all, and send them to the peers.
+Unless no peer is subscribed: they are noted once one is."
+  (if (zerop (hash-table-count (drover-remote--state-subs state)))
+      (setf (drover-remote--state-unsynced state) t)
+    (if (or (eq changed t) (drover-remote--state-unsynced state))
+        (drover-remote--sync-all state)
+      (drover-remote--sync-keys state changed))
+    (maphash (lambda (_connection sub) (drover-remote--schedule-flush sub))
+             (drover-remote--state-subs state))))
+
 (defun drover-remote--owner-changed ()
   "Follow the changes of this host's sessions, for the peers subscribed.
 For `drover-changed-hook'."
   (drover-with-reporting "remote sessions"
     (when-let* ((state (drover-remote--current)))
-      (if (zerop (hash-table-count (drover-remote--state-subs state)))
-          (setf (drover-remote--state-unsynced state) t)
-        (let ((changed drover-changed-sessions))
-          (if (or (eq changed t) (drover-remote--state-unsynced state))
-              (drover-remote--sync-all state)
-            (drover-remote--sync-keys state changed)))
-        (maphash (lambda (_connection sub) (drover-remote--schedule-flush sub))
-                 (drover-remote--state-subs state))))))
+      (drover-remote--owner-sync state drover-changed-sessions))))
+
+(declare-function drover-task-id-of "drover-task" (session))
+
+(defun drover-remote--task-of (record)
+  "Return the Org ID of the task RECORD, a session of this host, serves, or nil.
+As `drover-task-id-of' finds it, known of each record until what tells
+tasks changes, once `drover-task' is loaded: no task is known before."
+  (when (fboundp 'drover-task-id-of)
+    (drover-with-reporting "remote task"
+      (drover-remote--plain (drover-task-id-of record)))))
+
+(defconst drover-remote-task-delay 0.5
+  "Seconds sessions served wait to be noted anew, their tasks perhaps changed.
+Changes coming meanwhile, as first prompts read in a batch, are noted
+once.")
+
+(defun drover-remote--tasks-changed ()
+  "Note anew the sessions served, soon, their tasks perhaps changed.
+For `drover-task-changed-hook': the task of a session changes though its
+record does not, as a session is linked to a task by hand."
+  (drover-with-reporting "remote tasks"
+    (when-let* ((state (drover-remote--current))
+                ((not (drover-remote--state-task-timer state))))
+      (setf (drover-remote--state-task-timer state)
+            (run-at-time drover-remote-task-delay nil
+                         (let ((link (drover-link state)))
+                           (lambda ()
+                             (drover-with-reporting "remote tasks"
+                               (let ((state (drover-linked link)))
+                                 (setf (drover-remote--state-task-timer state) nil)
+                                 (when (eq state (drover-remote--current))
+                                   (drover-remote--owner-sync state t)))))))))))
 
 (defun drover-remote--subscribe (state connection peer message)
   "Serve this host's sessions to PEER, subscribed on CONNECTION with MESSAGE.
@@ -5505,6 +5575,7 @@ For `drover-clone-function'."
 (declare-function drover-new-session "drover-keys" (directory backend &optional elsewhere))
 (defvar drover-prompt-remote-functions)
 (defvar drover-new-session-elsewhere-function)
+(declare-function drover-new-session-here "drover-keys" (&optional session))
 
 (defcustom drover-remote-new-timeout 60
   "Seconds a session started on another host may take to start there.
@@ -6639,43 +6710,88 @@ stopping the asking, after which CALLBACK is not called."
         (drover-warn "%s did not start: %s" title why)
       (drover-message "%s started: %s" title (or (plist-get result :title) "")))))
 
-(defun drover-remote-new-session (&optional session)
+(defun drover-remote-new-session (&optional session like)
   "Start a session, without a prompt, on a host chosen among this one and peers.
 The peers are those starting sessions for this host; the host of
 SESSION, the session at point, comes first.  On this host, as
 `drover-new-session' does; on a peer, of a harness it starts, in a
 directory read there (see `drover-remote-read-directory'), SESSION's
-when of that peer, opened here once started.  For
+when of that peer, opened here once started.  With LIKE, SESSION being
+a peer's, nothing is asked: the session starts on SESSION's host, in
+its directory, of the harness its host starts for its engine, as
+`drover-remote--like-target' finds it.  For
 `drover-new-session-elsewhere-function'."
   (interactive (list (drover-session-at-point t)))
-  (let* ((hosts (drover-remote--prompt-hosts))
-         (here (format "%s (this host)" drover-host))
-         (candidates (append (mapcar (lambda (host) (cons (cdr host) (car host))) hosts)
-                             (list (cons here nil))))
-         (session-host (and session (drover-session-host session) (assoc (drover-session-host session) hosts)))
-         (default (if session-host (cdr session-host) here))
-         (choice (completing-read (format-prompt "Start a session on" default)
-                                  (mapcar #'car candidates) nil t nil nil default))
-         (name (cdr (assoc choice candidates))))
-    (if (not name)
-        (let ((current-prefix-arg nil))
-          (call-interactively #'drover-new-session))
-      (let* ((label (drover-remote--prompt-label name))
-             (targets (or (plist-get (drover-remote-catalog name nil nil drover-remote-open-timeout) :targets)
-                          (user-error "%s tells no session it starts" label)))
-             (labels (mapcar (lambda (target) (cons (plist-get target :label) target)) targets))
-             (target (cdr (assoc (completing-read (format "New session on %s: " label) labels nil t)
-                                 labels)))
-             (directory (drover-remote-read-directory
-                         name (format "Directory on %s: " label)
-                         (if (and session (equal (drover-session-host session) name)
-                                  (drover-session-directory session))
-                             (file-name-as-directory (drover-session-directory session))
-                           (drover-remote-default-directory name default-directory drover-remote-open-timeout))))
-             (what (format "%s on %s" (plist-get target :label) label))
-             (result (drover-remote-start name target directory nil nil (drover-remote--report-later what))))
-        (when result
-          (drover-remote-open-started name result))))))
+  (if like
+      (drover-remote--new-like session)
+    (let* ((hosts (drover-remote--prompt-hosts))
+           (here (format "%s (this host)" drover-host))
+           (candidates (append (mapcar (lambda (host) (cons (cdr host) (car host))) hosts)
+                               (list (cons here nil))))
+           (session-host (and session (drover-session-host session) (assoc (drover-session-host session) hosts)))
+           (default (if session-host (cdr session-host) here))
+           (choice (completing-read (format-prompt "Start a session on" default)
+                                    (mapcar #'car candidates) nil t nil nil default))
+           (name (alist-get choice candidates nil nil #'equal)))
+      (if (not name)
+          (drover-new-session-here session)
+        (let* ((label (drover-remote--prompt-label name))
+               (targets (drover-remote--new-targets name))
+               (labels (mapcar (lambda (target) (cons (plist-get target :label) target)) targets))
+               (target (alist-get (completing-read (format "New session on %s: " label) labels nil t)
+                                  labels nil nil #'equal))
+               (directory (drover-remote-read-directory
+                           name (format "Directory on %s: " label)
+                           (if (and session (equal (drover-session-host session) name)
+                                    (drover-session-directory session))
+                               (file-name-as-directory (drover-session-directory session))
+                             (drover-remote-default-directory name default-directory drover-remote-open-timeout)))))
+          (drover-remote--start-and-open name target directory))))))
+
+(defun drover-remote--new-targets (name)
+  "Return the new sessions the peer NAME starts, waited for, or signal.
+Plists (:backend :engine :label), as `drover-remote-catalog' tells."
+  (or (plist-get (drover-remote-catalog name nil nil drover-remote-open-timeout) :targets)
+      (user-error "%s tells no session it starts" (drover-remote--prompt-label name))))
+
+(defun drover-remote--like-target (targets session)
+  "Return the entry of TARGETS starting a session like SESSION there, or nil.
+One running SESSION's engine, its own front end first (its origin),
+else the first its host offers, the order of TARGETS being its host's
+preference."
+  (let ((engine (drover-session-engine session)))
+    (and engine
+         (or (seq-find (lambda (target)
+                         (and (eq (plist-get target :engine) engine)
+                              (eq (plist-get target :backend) (drover-session-origin session))))
+                       targets)
+             (seq-find (lambda (target) (eq (plist-get target :engine) engine)) targets)))))
+
+(defun drover-remote--new-like (session)
+  "Start a session like SESSION, of a peer, on its host, and open it here.
+In SESSION's directory there, of the harness its host starts for its
+engine (see `drover-remote--like-target'), without a prompt."
+  (let* ((name (or (drover-session-host session) (user-error "That session is this host's")))
+         (label (drover-remote--prompt-label name))
+         (target (or (drover-remote--like-target (drover-remote--new-targets name) session)
+                     (user-error "%s starts no session of the harness of %s: %s chooses among those it starts"
+                                 label (drover-session-display-title session)
+                                 (substitute-command-keys "\\[universal-argument] \\[drover-new-session]"))))
+         (directory (if-let* ((directory (drover-session-directory session)))
+                        (drover-remote--peer-directory-name directory)
+                      (drover-remote-read-directory
+                       name (format "Directory on %s: " label)
+                       (drover-remote-default-directory name default-directory drover-remote-open-timeout)))))
+    (drover-remote--start-and-open name target directory)))
+
+(defun drover-remote--start-and-open (name target directory)
+  "Start on the peer NAME the session TARGET tells, in DIRECTORY, and open it.
+Without a prompt, as `drover-remote-start' does, waited for; opened
+here once listed, or told once started when the wait was stopped."
+  (let* ((what (format "%s on %s" (plist-get target :label) (drover-remote--prompt-label name)))
+         (result (drover-remote-start name target directory nil nil (drover-remote--report-later what))))
+    (when result
+      (drover-remote-open-started name result))))
 
 ;;;; Messages
 
@@ -6911,11 +7027,14 @@ This host starts and finishes its own tasks (see
 
 (defun drover-remote-ask-task (name request callback &optional seconds)
   "Ask the peer NAME REQUEST about one of its tasks, for CALLBACK.
-REQUEST is a plist, its :kind \"start\" or \"finish\" (see
-`drover-task-remote-answer'); CALLBACK gets (REPLY ERROR) once, within
-SECONDS, by default `drover-remote-request-timeout'.  It is asked once,
-not again after a stream dropped: a task is not started twice.  A
-REQUEST naming an :agent is not asked of a peer that would not read it."
+REQUEST is a plist, its :kind \"start\", \"session\", \"finish\",
+\"sweep\" or \"sweep-remove\" (see `drover-task-remote-answer');
+CALLBACK gets (REPLY ERROR) once, within SECONDS, by default
+`drover-remote-request-timeout'.  It is asked once, not again after a
+stream dropped: a task is not started twice.  A REQUEST naming an
+:agent is not asked of a peer that would not read it, nor a sweep of a
+peer that does not sweep for others, or grants this host less than full
+access."
   (let ((peer (drover-remote--peer name)))
     (cond
      ((not peer) (funcall callback nil (format "%s is not a peer" name)))
@@ -6928,6 +7047,14 @@ REQUEST naming an :agent is not asked of a peer that would not read it."
      ((and (stringp (plist-get request :agent)) (not (drover-remote--capable-p peer "task-agent")))
       (funcall callback nil (format "%s runs an older drover, whose tasks run its own agent: leave agent out, or update it there"
                                     (drover-remote--label peer))))
+     ((and (member (plist-get request :kind) '("sweep" "sweep-remove"))
+           (not (drover-remote--capable-p peer "sweep")))
+      (funcall callback nil (format "%s runs an older drover, which sweeps nothing for other hosts: update it there"
+                                    (drover-remote--label peer))))
+     ((and (member (plist-get request :kind) '("sweep" "sweep-remove"))
+           (not (eq (drover-remote--peer-granted peer) 'full)))
+      (funcall callback nil (format "%s grants this host %s access: sweeping its worktrees takes full"
+                                    (drover-remote--label peer) (or (drover-remote--peer-granted peer) "read"))))
      (t (drover-remote--request peer (append (list :op "task") request) callback
                                 (+ (float-time) (or seconds drover-remote-request-timeout)) t)))))
 
@@ -6987,6 +7114,13 @@ This host reads its own ledger (see `drover-permissions-remote-answer')."
                                             (funcall reply value error))))
     (error (funcall reply nil (drover-error-message err)))))
 
+(defun drover-remote--capable-state (peer capability)
+  "Return how PEER stands for CAPABILITY: `ready', `old' or `offline'.
+See `drover-remote-capable-hosts'."
+  (cond ((not (eq (drover-remote--peer-state peer) 'open)) 'offline)
+        ((drover-remote--capable-p peer capability) 'ready)
+        (t 'old)))
+
 (defun drover-remote-capable-hosts (capability)
   "Return the peers owning sessions, as (NAME LABEL STATE), in order.
 STATE is `ready' for a peer connected whose drover has CAPABILITY,
@@ -6994,10 +7128,14 @@ such as \"prompts\", `old' for one whose drover has not, `offline' for
 one not connected."
   (mapcar (lambda (peer)
             (list (drover-remote--peer-name peer) (drover-remote--label peer)
-                  (cond ((not (eq (drover-remote--peer-state peer) 'open)) 'offline)
-                        ((drover-remote--capable-p peer capability) 'ready)
-                        (t 'old))))
+                  (drover-remote--capable-state peer capability)))
           (seq-remove #'drover-remote--viewer-p (drover-remote--peers))))
+
+(defun drover-remote-host-capable-p (name capability)
+  "Return non-nil when the peer NAME is connected and tells CAPABILITY.
+Such as \"goals\", for what this host asks of NAME about its sessions."
+  (when-let* ((peer (drover-remote--peer name)))
+    (eq (drover-remote--capable-state peer capability) 'ready)))
 
 (defun drover-remote-prompts-hosts ()
   "Return the peers, as `drover-remote-capable-hosts' tells them for prompts."
@@ -7061,6 +7199,10 @@ See `drover-remote-ask'."
                (when-let* ((peer (drover-remote--peer name)))
                  (or (drover-remote--mirror-buffer peer (drover-session-id session))
                      (drover-remote--oc-buffer name (drover-session-id session)))))
+     ;; Those of all its sessions, in one look through the buffers.
+     :buffers (lambda ()
+                (when-let* ((peer (drover-remote--peer name)))
+                  (drover-remote--session-buffers peer)))
      :recap (lambda (session callback)
               (if-let* ((peer (drover-remote--peer name)))
                   (drover-remote--recap peer session callback)
@@ -7685,6 +7827,36 @@ drover whose structures changed makes it, knows none of them."
                 (and (drover-remote--mirror-p buffer)
                      (equal (buffer-local-value 'drover-remote--shown buffer) (cons name key))))
               (buffer-list)))
+
+(defvar drover-remote--oc-buffers)
+
+(defun drover-remote--session-buffers (peer)
+  "Return the buffers showing PEER's sessions here, an alist (KEY . BUFFER).
+KEY is a session's identifier here, its owner's key.  As the proxy's
+:buffer tells each, its terminal mirrored first, the one PEER holds,
+else a live mirror, else another, then its OpenCode buffer: in one look
+through `buffer-list', for what looks at the buffers of every session."
+  (let ((name (drover-remote--peer-name peer))
+        (found (make-hash-table :test #'equal))
+        (buffers nil))
+    (maphash (lambda (key buffer) (when (buffer-live-p buffer) (puthash key buffer found)))
+             (drover-remote--peer-mirrors peer))
+    (dolist (buffer (buffer-list))
+      (when (drover-remote--mirror-p buffer)
+        (pcase (buffer-local-value 'drover-remote--shown buffer)
+          (`(,(pred (equal name)) . ,key)
+           (let ((had (gethash key found)))
+             (when (or (null had)
+                       (and (not (gethash key (drover-remote--peer-mirrors peer)))
+                            (eq (spyglass-mirror-state had) 'closed)
+                            (not (eq (spyglass-mirror-state buffer) 'closed))))
+               (puthash key buffer found)))))))
+    (maphash (lambda (shown buffer)
+               (when (and (equal (car shown) name) (buffer-live-p buffer) (not (gethash (cdr shown) found)))
+                 (puthash (cdr shown) buffer found)))
+             drover-remote--oc-buffers)
+    (maphash (lambda (key buffer) (push (cons key buffer) buffers)) found)
+    buffers))
 
 (defun drover-remote--mirror-buffer (peer key)
   "Return the live buffer mirroring the terminal of PEER's session KEY, or nil.
@@ -8853,6 +9025,7 @@ are then told what changed while it was stopped (see
     ;; made anew as drover reloads, stay shared: their mirrors resume.
     (drover-remote--adopt-shares state)
     (add-hook 'drover-changed-hook #'drover-remote--owner-changed)
+    (add-hook 'drover-task-changed-hook #'drover-remote--tasks-changed)
     (require 'drover-remote-push)
     (drover-remote-push-start restart)
     (add-hook 'spyglass-error-functions #'drover-remote--spyglass-error)
@@ -8907,6 +9080,8 @@ starts again at once: its peers keep this host's sessions meanwhile."
         (cancel-timer (drover-remote--state-runner state)))
       (when (drover-remote--state-watch state)
         (cancel-timer (drover-remote--state-watch state)))
+      (when (drover-remote--state-task-timer state)
+        (cancel-timer (drover-remote--state-task-timer state)))
       ;; Restarting, the terminals stay shared for the layer to come.
       (if (equal kind "restart")
           (maphash (lambda (_id entry)
@@ -8937,6 +9112,7 @@ starts again at once: its peers keep this host's sessions meanwhile."
   (when (fboundp 'spyglass-unregister-channel)
     (spyglass-unregister-channel drover-remote-channel))
   (remove-hook 'drover-changed-hook #'drover-remote--owner-changed)
+  (remove-hook 'drover-task-changed-hook #'drover-remote--tasks-changed)
   (when (featurep 'drover-remote-push)
     (drover-remote-push-stop))
   (remove-hook 'spyglass-error-functions #'drover-remote--spyglass-error)

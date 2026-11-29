@@ -768,7 +768,11 @@ a session of another host carries its owner's choice.")
 A choice of what a session shows, as that its work left running keeps
 it working, changes STATUS alone: this keeps what its turn tells, for
 what waits for the turn (see `drover-session-turn-status'); a session
-of another host carries its owner's."))
+of another host carries its owner's.")
+  (task-id nil :documentation "The Org ID of the task a session of another host serves, or nil.
+As its owner tells it (see `drover-task-id-of'), which reads the
+session's worktree and first prompt there: a session of this host's
+leaves it nil, its task found here."))
 
 (drover-note-layout 'drover-session)
 
@@ -882,7 +886,8 @@ notifications (see `drover--with-notify') or of its work left running
         (line drover-session-branch)
         (line drover-session-host)
         (line drover-session-default-branch)
-        (line drover-session-brief))
+        (line drover-session-brief)
+        (line drover-session-task-id))
       ;; Named alike, whatever its backend.
       (let ((model (drover-session-model (or copy whole))))
         (when (and (stringp model) (string-prefix-p "Claude " model))
@@ -1962,6 +1967,11 @@ PROPERTIES is a plist of:
              looking through `buffer-list', read a buffer's mode
              before its variables, as reading a variable not local
              to a buffer searches every variable local there.
+ :buffers    Function of no argument returning the live buffers
+             showing the backend's sessions, as :buffer tells each,
+             an alist (ID . BUFFER), for a backend whose :buffer looks
+             through `buffer-list': what looks at the buffers of all
+             sessions asks it once (see `drover-backends-buffers').
  :close      Function of a session closing its buffer, if it has one,
              without asking: archiving closes the buffer of the session
              archived (see `drover-archive-session').  What the buffer
@@ -2345,6 +2355,31 @@ Backends without a :buffer function never report one."
               (buffer (drover-with-reporting "backend buffer"
                         (funcall function session))))
     (and (bufferp buffer) (buffer-live-p buffer) buffer)))
+
+(defun drover-backends-buffers ()
+  "Return the buffers showing the sessions of the backends telling them at once.
+A hash table of live buffers by the keys of their sessions, of each
+backend with a :buffers function (see `drover-register-backend'):
+looking at the buffers of all their sessions then costs a look through
+`buffer-list' a backend, not one a session."
+  (let ((buffers (make-hash-table :test #'equal)))
+    (dolist (backend (drover-backends))
+      (when-let* ((function (drover-backend-property backend :buffers))
+                  ((functionp function)))
+        (pcase-dolist (`(,id . ,buffer) (drover-with-reporting "backend buffers"
+                                          (funcall function)))
+          (when (and (bufferp buffer) (buffer-live-p buffer))
+            (puthash (cons backend id) buffer buffers)))))
+    buffers))
+
+(defun drover-session-buffer-among (session buffers)
+  "Return the live buffer showing SESSION, as BUFFERS tells it, or nil.
+BUFFERS is what `drover-backends-buffers' returned: the buffer of a
+session of a backend telling them at once is found there, another's
+asked of its backend (see `drover-session-buffer')."
+  (if (functionp (drover-backend-property session :buffers))
+      (gethash (drover-session-key session) buffers)
+    (drover-session-buffer session)))
 
 (defun drover-unregister-backend (name)
   "Forget backend NAME."
@@ -3926,6 +3961,21 @@ of that record alone, rather than once per front end."
           (or (null (cdr keys))
               (eq (car key)
                   (drover--preferred-backend (seq-keep #'drover-index-session keys))))))))
+
+(defun drover-index-needing (key)
+  "Return the record of the session KEY when it needs you, else nil.
+The record listed of its conversation (see `drover-index-listed-p'),
+its host heard from now (see `drover-session-stale'), whose status
+needs you, at the top of its tree or waiting itself (see
+`drover-session-attention-p').  What the desktop is told of (see
+`drover-notify-mode') and the phones are pushed (see
+`drover-remote-push'), whatever host owns the session: each tells of
+the sessions it chose among these."
+  (when-let* ((record (drover-index-session key))
+              ((not (drover-session-stale record)))
+              ((drover-index-listed-p key record))
+              ((drover-session-attention-p record)))
+    record))
 
 (defun drover-index-conversation (engine-key)
   "Return the key of the session listed for the conversation ENGINE-KEY, or nil.
@@ -7414,8 +7464,9 @@ another host tells its owner's choice (see `drover-session-notify')."
   "Return non-nil when SESSION notifies the user as it comes to need the user.
 That is when the user chose so for the top of its tree, a subagent
 going with its parent (see `drover-toggle-notify'): none does by
-default.  It is this host's desktop that tells (`drover-notify-mode'),
-and the phones it pushes to (`drover-remote-push')."
+default.  The desktop of each host listing it tells
+\(`drover-notify-mode'), and the phones its owner pushes to
+\(`drover-remote-push')."
   (drover-notify-chosen-p (drover--notify-root session)))
 
 (defcustom drover-prompt-new-targets

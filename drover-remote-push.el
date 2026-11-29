@@ -300,15 +300,12 @@ Its status, and the kinds and summaries of its requests (see
 
 (defun drover-remote-push--needing (key)
   "Return the record of this host's session KEY when it needs the user, else nil.
-A session of this host's own backends, served to peers, whose status
-needs the user, at the top of its tree or waiting itself, and notifying
-the user, as the user chose for its tree (see `drover-notify-p')."
-  (when-let* ((served (drover-remote--served key))
-              (record (car served))
-              ((not (drover-session-stale record)))
-              ((memq (drover-session-status record) drover-attention-statuses))
-              ((or (eq (drover-session-status record) 'waiting)
-                   (and (null (drover-session-parent record)) (null (cdr served)))))
+A session needing the user, as the desktop is told (see
+`drover-index-needing'), of this host's own backends, those it serves
+to peers, and notifying the user, as the user chose for its tree (see
+`drover-notify-p').  A session of another host is its owner's to push."
+  (when-let* ((record (drover-index-needing key))
+              ((drover-own-session-p record))
               ((drover-notify-p record)))
     record))
 

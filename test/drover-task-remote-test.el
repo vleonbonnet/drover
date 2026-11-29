@@ -265,5 +265,81 @@ process still uses."
       (should-not reply)
       (should (string-match-p "older drover, which has no tasks" error)))))
 
+(ert-deftest drover-task-remote-test-sweep ()
+  "Another host lists its worktrees that may go, and removes one as this one asks, of full access.
+Uncommitted changes are told back, and lost, kept in a snapshot, only
+once this host says so; its list shows them with the others."
+  (drover-remote-test-with nil
+    (drover-task-remote-test-with-repo
+      (let ((process-environment (append (list "DROVER_AGENT_ACCESS=full" (concat "DROVER_AGENT_TASKS=" checkout))
+                                         process-environment)))
+        (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+      (drover-remote-test-wait (lambda () (eq (drover-remote--peer-granted (drover-remote--peer "agent")) 'full)))
+      (let* ((worktree (plist-get (drover-task-remote-test-start "t1-sweep") :worktree))
+             (repos (pcase-let ((`(,reply ,error) (drover-task-remote-test-ask (list :kind "sweep"))))
+                      (should-not error)
+                      (drover-task--sweep-unwire (plist-get reply :repos))))
+             (listed (seq-find (lambda (candidate) (drover-task-same-file-p (plist-get candidate :path) worktree))
+                               (cdr (seq-find (lambda (repo) (drover-task-same-file-p (car repo) checkout)) repos))))
+             (request (list :kind "sweep-remove" :checkout (car (seq-find (lambda (repo) (drover-task-same-file-p (car repo) checkout)) repos))
+                            :worktree (plist-get listed :path) :discard :false :teardown-commands :false)))
+        (should listed)
+        (should (equal (plist-get listed :task) "T1-SWEEP"))
+        (should (equal (plist-get listed :branch) "t1-sweep"))
+        (drover-test-write (expand-file-name "draft.txt" worktree) "draft\n")
+        (pcase-let ((`(,reply ,error) (drover-task-remote-test-ask request)))
+          (should-not error)
+          (should (equal (plist-get reply :dirty) "draft.txt"))
+          (should (file-exists-p (expand-file-name "draft.txt" worktree))))
+        ;; This host's list shows the agent's, and removes it there once agreed.
+        (let ((asked nil))
+          (cl-letf (((symbol-function 'display-buffer) #'ignore)
+                    ((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) t)))
+            (drover-task-sweep)
+            (with-current-buffer drover-task--sweep-buffer
+              (unwind-protect
+                  (progn
+                    (drover-task-test-wait (lambda () (plist-get (alist-get "agent" drover-task--sweep-hosts nil nil #'equal)
+                                                                 :found))
+                                           60)
+                    (goto-char (point-min))
+                    (should (re-search-forward "^agent$" nil t))
+                    (should (search-forward "t1-sweep" nil t))
+                    (should (equal (car (get-text-property (point) 'drover-task-sweep)) "agent"))
+                    (let ((inhibit-message t))
+                      (drover-task-sweep-remove-at-point))
+                    (drover-task-test-wait (lambda () (not (file-exists-p worktree))) 60)
+                    (should-not (file-exists-p worktree))
+                    ;; Asked first, then told its changes there, and asked again.
+                    (should (length= asked 2))
+                    (should (string-match-p "uncommitted changes on agent: draft.txt" (car asked))))
+                (kill-buffer)))))
+        (should (equal (drover-task-test-git checkout "show" "refs/drover/snapshots/t1-sweep:draft.txt") "draft")))
+      ;; Never the main checkout.
+      (pcase-let ((`(,reply ,_) (drover-task-remote-test-ask (list :kind "sweep-remove" :checkout checkout
+                                                                   :worktree checkout :discard t))))
+        (should (string-match-p "is no worktree of" (plist-get reply :failure))))
+      (should (file-directory-p checkout)))))
+
+(ert-deftest drover-task-remote-test-sweep-takes-full-access ()
+  "A peer of act access has its worktrees swept by nobody else: asked, it refuses, and this host does not ask."
+  (drover-remote-test-with nil
+    (drover-task-remote-test-with-repo
+      (let ((process-environment (append (list "DROVER_AGENT_ACCESS=act" (concat "DROVER_AGENT_TASKS=" checkout))
+                                         process-environment)))
+        (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+      (drover-remote-test-wait (lambda () (eq (drover-remote--peer-granted (drover-remote--peer "agent")) 'act)))
+      (pcase-let ((`(,reply ,error) (drover-task-remote-test-ask (list :kind "sweep"))))
+        (should-not reply)
+        (should (string-match-p "act access: sweeping its worktrees takes full" error)))
+      ;; Asked regardless, as an older viewer would: the owner refuses.
+      (let ((answer nil))
+        (drover-remote--request (drover-remote--peer "agent") (list :op "task" :kind "sweep")
+                                (lambda (reply error) (setq answer (list reply error)))
+                                (+ (float-time) 30) t)
+        (drover-remote-test-wait (lambda () answer) 30)
+        (should-not (car answer))
+        (should (string-match-p "act access, which sweeps no worktree" (cadr answer)))))))
+
 (provide 'drover-task-remote-test)
 ;;; drover-task-remote-test.el ends here
