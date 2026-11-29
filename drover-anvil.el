@@ -2246,7 +2246,7 @@ MCP Parameters:
 (declare-function drover-items-goes "drover-items" (item))
 (declare-function drover-items-chosen-by "drover-items" (item))
 (declare-function drover-items-link-text "drover-items" (item))
-(declare-function drover-items-table "drover-items" (items))
+(declare-function drover-items-table "drover-items" (items &optional faces))
 (defvar drover-items-limit)
 (defvar drover-items--serving)
 

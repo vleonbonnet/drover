@@ -391,14 +391,14 @@ blocked."
           (should (equal (split-string table "\n")
                          '("| # | Status | Item | Next |"
                            "|---|---|---|---|"
-                           "| 1 | o\u2007open | [[https://example.com/cache][Cache key]] | Measure it |"
-                           "| 2 | x\u2007blocked | Vendor \\| terms | Ask again |"
-                           "| 3 | s\u2007scheduled | Rotate the keys |  |"
-                           "| 4 | v\u2007done | Old fix |  |"
-                           "| 5 | d\u2007decided | Drop the cache |  |"
-                           "| 6 | o\u2007open | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
-                           "| 7 | o\u2007open | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
-                           "| 8 | x\u2007blocked | [[id:H-WAITING][Hear (back)]] |  |")))
+                           "| 1 | o open | [[https://example.com/cache][Cache key]] | Measure it |"
+                           "| 2 | x blocked | Vendor \\| terms | Ask again |"
+                           "| 3 | s scheduled | Rotate the keys |  |"
+                           "| 4 | v done | Old fix |  |"
+                           "| 5 | d decided | Drop the cache |  |"
+                           "| 6 | o open | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
+                           "| 7 | o open | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
+                           "| 8 | x blocked | [[id:H-WAITING][Hear (back)]] |  |")))
           ;; The same from the tool that reads, as drover holds the list then.
           (should (equal (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))) table))
           (should (equal (drover-items-table (plist-get (drover-items-list-of (drover-index-session '(fake . "me")))
@@ -421,12 +421,12 @@ blocked."
                                                      '(((id . 2) (title . "Vendor terms") (status . "open")))
                                                      nil :json-false))
                                   "\n")))
-          (should (equal (nth 3 rows) "| 2 | o\u2007open | Vendor terms | Ask again |"))
+          (should (equal (nth 3 rows) "| 2 | o open | Vendor terms | Ask again |"))
           (should (equal (nth 7 rows)
-                         "| 6 | o\u2007open | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
+                         "| 6 | o open | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
           ;; Two sessions: both serve the heading, the latest first.
           (should (equal (nth 9 rows)
-                         (concat "| 8 | v\u2007done | [[id:H-WAITING][Hear (back)]] | "
+                         (concat "| 8 | v done | [[id:H-WAITING][Hear (back)]] | "
                                  "[[agent-session:fake/conv-other][Session other]] (working); "
                                  "[[agent-session:fake/conv-me][Session me]] (working) |"))))
         ;; A session of another host names its host; one no link names shows its title;
@@ -444,18 +444,17 @@ blocked."
                                 (drover-test-session "e" :status 'idle))))))
           (should (equal (nth 2 (split-string (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))
                                               "\n"))
-                         (concat "| 1 | o\u2007open | [[https://example.com/cache][Cache key]] | "
+                         (concat "| 1 | o open | [[https://example.com/cache][Cache key]] | "
                                  "[[agent-session://core/fake/conv-there][There]] (waiting); "
                                  "Session b (working); "
                                  "[[agent-session:fake/conv-c][Session c]] (archived); +2 more"
                                  " · Measure it |"))))
-        ;; The status is one word with its icon: a renderer narrowing the columns
-        ;; breaks a cell at a blank, and a column is as wide as its longest word.
-        (dolist (row (nthcdr 2 (split-string (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))
-                                             "\n")))
-          (let ((status (string-trim (nth 2 (split-string row "|")))))
-            (should (string-match-p "\\`[a-z]\u2007[a-z]+\\'" status))
-            (should-not (string-match-p "[ \t\u00a0]" status))))
+        ;; The status is plain text, its icon, a space, its word: no character that
+        ;; shows otherwise than a space, as a figure space or a no-break space does in Emacs.
+        (let ((table (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))))
+          (should-not (string-match-p (format "[%c%c%c]" #x2007 #xa0 #x202f) table))
+          (dolist (row (nthcdr 2 (split-string table "\n")))
+            (should (string-match-p "\\`[a-z] [a-z]+\\'" (string-trim (nth 2 (split-string row "|")))))))
         ;; An icon that is none leaves the word alone.
         (let ((drover-items-status-icons nil))
           (should (string-search "| 4 | done | Old fix |"
@@ -1288,6 +1287,7 @@ another session showing only once it was hidden and shown again."
         ;; The status in its face, the number dimmed, a closed item's title dimmed.
         (should (eq (face-at 3 0) 'drover-items-blocked))
         (should (eq (face-at 2 0) 'drover-items-done))
+        (should (eq (face-at 1 0) 'drover-items-open))
         (should (eq (face-at 1 4) 'drover-dim))
         (should (eq (face-at 2 6) 'drover-dim))
         (should-not (face-at 1 6)))
@@ -1415,9 +1415,9 @@ another session showing only once it was hidden and shown again."
       ;; The side list shows it at once, after the status; the table too, for an item that leaves alone.
       (should (equal (nth 3 (drover-items-test-lines)) "o ~ 4 Rename"))
       (let ((rows (split-string (drover-items-table (plist-get (drover-items-list-of session) :items)) "\n")))
-        (should (string-prefix-p "| 4 | o\u2007open\u2007~ | Rename |" (nth 5 rows)))
-        (should (string-prefix-p "| 1 | o\u2007open | " (nth 2 rows)))
-        (should (string-prefix-p "| 2 | v\u2007done | " (nth 3 rows)))))))
+        (should (string-prefix-p "| 4 | o open ~ | Rename |" (nth 5 rows)))
+        (should (string-prefix-p "| 1 | o open | " (nth 2 rows)))
+        (should (string-prefix-p "| 2 | v done | " (nth 3 rows)))))))
 
 (ert-deftest drover-items-test-status-icons ()
   "The icons of statuses are those of the user's own lists by default, wherever a list shows."
@@ -1430,8 +1430,42 @@ another session showing only once it was hidden and shown again."
       (should (length= (alist-get status drover-items-status-icons) 1)))
     ;; The table and the side list draw the same.
     (should (equal (drover-items--table-row (list :id 3 :title "Rotate the keys" :status 'scheduled))
-                   "| 3 | \U000F0954\u2007scheduled | Rotate the keys |  |"))
+                   "| 3 | \U000F0954 scheduled | Rotate the keys |  |"))
     (should (equal (substring-no-properties (drover-items--status-glyph 'blocked)) "\uf071"))))
+
+(ert-deftest drover-items-test-status-faces ()
+  "Each status has a face of its own, of the theme's colours, on its icon wherever Emacs draws it."
+  (let ((faces '((open drover-items-open warning) (blocked drover-items-blocked error)
+                 (scheduled drover-items-scheduled success) (done drover-items-done success)
+                 (decided drover-items-decided success))))
+    (should (equal (mapcar #'car faces) drover-items-statuses))
+    (pcase-dolist (`(,status ,face ,theme) faces)
+      (should (facep face))
+      (should (eq (face-attribute face :inherit) theme))
+      (should (eq (drover-items--status-face status) face))
+      ;; In the side list, on the icon.
+      (should (eq (get-text-property 0 'face (drover-items--status-glyph status)) face)))
+    ;; In the table shown in Emacs, on the icon alone, which opencode.el keeps over Markdown's
+    ;; face of a cell; the table a tool answers, and a terminal prints, is plain.
+    (let* ((drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+           (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
+           (drover-items--serving (make-hash-table :test #'equal))
+           (items (seq-map-indexed (lambda (status index)
+                                     (list :id (1+ index) :title (format "Item %s" status) :status status
+                                           :goes (and (eq status 'open) 'fork)))
+                                   drover-items-statuses))
+           (plain (drover-items-table items))
+           (table (drover-items-table items t)))
+      (should (equal (substring-no-properties table) plain))
+      (should-not (text-property-not-all 0 (length plain) 'face nil plain))
+      (pcase-dolist (`(,status ,face ,_theme) faces)
+        (let ((at (string-search (format "| %s %s" (alist-get status drover-items-status-icons) status) table)))
+          (should at)
+          (dolist (property '(face font-lock-face opencode-face))
+            (should (eq (get-text-property (+ at 2) property table) face))
+            ;; The word after it, and the icon of where it goes, are the cell's own.
+            (should-not (get-text-property (+ at 4) property table)))))
+      (should (string-search "| 1 | o open Y |" plain)))))
 
 (ert-deftest drover-items-test-details ()
   "TAB shows the details of an item under its line: what its line cuts or leaves out."
@@ -1454,6 +1488,11 @@ another session showing only once it was hidden and shown again."
                        " Next" " Measure it"
                        " Link" " the bug" " https://example.com/cache"
                        "v   2 Old fix")))
+      ;; Its status in words is in the face of its status, as its icon.
+      (save-excursion
+        (goto-char (oref (drover-items--section 1) content))
+        (search-forward " open")
+        (should (eq (get-text-property (1- (point)) 'face) 'drover-items-open)))
       ;; Under its title, labels dimmed.
       (goto-char (oref (drover-items--section 1) content))
       (should (equal (get-text-property (1+ (point)) 'display) '(space :align-to (6))))

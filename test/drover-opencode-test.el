@@ -4374,7 +4374,7 @@ shows nothing, and leaves the table where it is."
               (should-not (opencode-block-shows-result-p (opencode-block "call_2")))
               (should-not (opencode-block-shows-result-p (opencode-block "call_3")))
               (should (equal (drover-opencode--items-calls session) '(("call_1"))))
-              (should (equal (drover-opencode-test-status 1) "x\u2007blocked"))
+              (should (equal (drover-opencode-test-status 1) "x blocked"))
               ;; A later one from a code mode program, naming the session itself and giving every item,
               ;; takes it: one table shows.  Its other call updates one item, and shows nothing.
               (drover-items-set session (list (list :id 1 :title "Cache key" :status 'open)
@@ -4501,20 +4501,20 @@ shows nothing, and leaves the table where it is."
               (should (eq (key-binding (kbd "<left>")) #'drover-opencode-items-goes-previous))
               (should (eq (key-binding (kbd "C-c C-c")) #'drover-opencode-items-apply)))
             ;; An item that stays shows its status alone; turned, the icon of where it goes after it.
-            (should (equal (drover-opencode-test-status 3) "x\u2007blocked"))
+            (should (equal (drover-opencode-test-status 3) "x blocked"))
             (call-interactively #'drover-opencode-items-goes-next)
             (should (eq (drover-items-goes (drover-items--find (drover-items-list-of session) 3)) 'subagent))
             ;; Drawn at once, point still on its row: the next key turns the same item.
-            (should (equal (drover-opencode-test-status 3) "x\u2007blocked\u2007@"))
+            (should (equal (drover-opencode-test-status 3) "x blocked @"))
             (should (eql (drover-opencode--items-row-at (point)) 3))
             (should (= (point) (+ (drover-opencode-test-row 3) 4)))
             (call-interactively #'drover-opencode-items-goes-next)
-            (should (equal (drover-opencode-test-status 3) "x\u2007blocked\u2007+"))
+            (should (equal (drover-opencode-test-status 3) "x blocked +"))
             (call-interactively #'drover-opencode-items-goes-previous)
             (call-interactively #'drover-opencode-items-goes-previous)
-            (should (equal (drover-opencode-test-status 3) "x\u2007blocked"))
+            (should (equal (drover-opencode-test-status 3) "x blocked"))
             (call-interactively #'drover-opencode-items-goes-previous)
-            (should (equal (drover-opencode-test-status 3) "x\u2007blocked\u2007~"))
+            (should (equal (drover-opencode-test-status 3) "x blocked ~"))
             (should (eql (drover-opencode--items-row-at (point)) 3))
             ;; One table, and the side list's own choice: the list holds it.
             (should (length= (drover-opencode-test-shown-tables) 3))
@@ -4523,12 +4523,12 @@ shows nothing, and leaves the table where it is."
             (goto-char (drover-opencode-test-row 1))
             (drover-items-set-goes (drover-items--key session) 1 'fork)
             (drover-opencode--items-redraw)
-            (should (equal (drover-opencode-test-status 1) "o\u2007open\u2007Y"))
+            (should (equal (drover-opencode-test-status 1) "o open Y"))
             (should (= (point) (drover-opencode-test-row 1)))
             ;; An item done goes nowhere.
             (goto-char (drover-opencode-test-row 2))
             (call-interactively #'drover-opencode-items-goes-next)
-            (should (equal (drover-opencode-test-status 2) "v\u2007done"))
+            (should (equal (drover-opencode-test-status 2) "v done"))
             ;; C-c C-c applies the choices of the session's list.
             (let ((applied nil))
               (cl-letf (((symbol-function 'drover-items-apply-session)
@@ -4690,13 +4690,62 @@ directly; the turn has no reply after it."
                           (call-interactively #'drover-opencode-items-goes-next))
                         (should (equal asked (list (list key 3 'subagent)))))
                     (call-interactively #'drover-opencode-items-goes-next)
-                    (should (equal (drover-opencode-test-status 3) "o\u2007open\u2007@"))
+                    (should (equal (drover-opencode-test-status 3) "o open @"))
                     (should (eql (drover-opencode--items-row-at (point)) 3))
                     (should (eql (drover-opencode-test-indentation
                                   (if direct
                                       (opencode-block "call_1")
                                     (nth 1 (overlay-get (opencode-block "call_1") 'opencode-children))))
                                  0))))))))))))
+
+(ert-deftest drover-opencode-test-items-status-faces ()
+  "In the table of a session's buffer, the icon of each status is in the face of its status."
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let ((drover-items--table nil)
+            (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+            (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
+            (drover-items-changed-hook (list #'drover-opencode--items-changed))
+            (drover-opencode--items-buffers nil)
+            (session (drover-opencode-test-session "ses_1"))
+            (inhibit-message t))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            (drover-opencode-test-items-call
+             "call_1" '((items ((title . "One") (status . "open")) ((title . "Two") (status . "blocked"))
+                               ((title . "Three") (status . "scheduled")) ((title . "Four") (status . "done"))
+                               ((title . "Five") (status . "decided")))))
+            (drover-items-set session
+                              (mapcar (lambda (status) (list :title (format "Item %s" status) :status status))
+                                      drover-items-statuses)
+                              t)
+            (drover-opencode--items-redraw)
+            (cl-flet ((icon (number)
+                        (save-excursion
+                          (goto-char (drover-opencode-test-row number))
+                          (search-forward "|" nil nil 2)
+                          (skip-chars-forward " ")
+                          (point))))
+              (dotimes (pass 2)
+                (font-lock-ensure)
+                (seq-do-indexed
+                 (lambda (status index)
+                   (let ((at (icon (1+ index)))
+                         (face (drover-items--status-face status)))
+                     (should (equal (buffer-substring-no-properties at (1+ at))
+                                    (alist-get status drover-items-status-icons)))
+                     ;; Over the face Markdown gives a cell, and on the icon alone.
+                     (should (eq (car (ensure-list (get-text-property at 'face))) face))
+                     (should-not (memq face (ensure-list (get-text-property (+ at 2) 'face))))))
+                 drover-items-statuses)
+                ;; So once where an item goes changed, the table drawn again.
+                (when (zerop pass)
+                  (goto-char (drover-opencode-test-row 1))
+                  (call-interactively #'drover-opencode-items-goes-next)
+                  (should (equal (drover-opencode-test-status 1) "o open @")))))
+            ;; Nothing the buffer holds shows otherwise than a space between an icon and its word.
+            (should-not (string-match-p (format "[%c%c%c]" #x2007 #xa0 #x202f) (buffer-string)))))))))
 
 (ert-deftest drover-opencode-test-items-summary ()
   "A call of the items tool is described by how many items it gave."

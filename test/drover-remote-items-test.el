@@ -397,7 +397,7 @@ once it settled; a job that failed signals its message."
           (should (drover-remote-test-wait
                    (lambda () (equal (nth 3 (car (drover-remote-items-test-there))) "fork"))))
           (drover-remote-items-test-settled)
-          (should (string-prefix-p "| 1 | o\u2007open\u2007Y | Cache key |"
+          (should (string-prefix-p "| 1 | o open Y | Cache key |"
                                    (nth 2 (split-string (drover-items-table
                                                          (plist-get (drover-remote-items-test-list) :items))
                                                         "\n"))))
@@ -1254,9 +1254,9 @@ told again, the user asking nothing."
                                      "\n")
                        '("| # | Status | Item | Next |"
                          "|---|---|---|---|"
-                         "| 1 | o\u2007open | Cache key |  |"
-                         "| 2 | v\u2007done | Old fix |  |"
-                         "| 3 | x\u2007blocked | Vendor | [[agent-session://agent/fake/s1][Session s1]] (idle) |")))))
+                         "| 1 | o open | Cache key |  |"
+                         "| 2 | v done | Old fix |  |"
+                         "| 3 | x blocked | Vendor | [[agent-session://agent/fake/s1][Session s1]] (idle) |")))))
     ;; Given there: one added, one updated, the others kept.
     (let* ((answer (drover-remote-items-test-tool
                     #'drover-anvil--tool-items-set

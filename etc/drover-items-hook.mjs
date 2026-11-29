@@ -80,12 +80,9 @@ function findAnswer(value, depth = 0) {
 }
 
 // Return the cells of LINE, a row of a Markdown table, or null for a
-// line that is none.  A bar written \| is a cell's own.  A figure
-// space, which drover writes between the icon of a status and its word
-// so that no renderer breaks the cell there, is a space here: a
-// terminal lays nothing out again.
+// line that is none.  A bar written \| is a cell's own.
 function cells(line) {
-  const text = line.trim().replace(/\u2007/g, ' ');
+  const text = line.trim();
   if (!text.startsWith('|')) return null;
   const parts = [];
   let cell = '';

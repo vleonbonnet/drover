@@ -141,7 +141,7 @@
 (declare-function opencode-execute-container-p "opencode-blocks" (data))
 (declare-function opencode-execute-calls "opencode-blocks" (metadata))
 (declare-function opencode-execute-call-name "opencode-blocks" (path))
-(declare-function drover-items-table "drover-items" (items))
+(declare-function drover-items-table "drover-items" (items &optional faces))
 (declare-function drover-items-list-of "drover-items" (session))
 (declare-function drover-items-call-whole-p "drover-items" (list ids))
 (declare-function drover-items-turn "drover-items" (session number step))
@@ -2806,7 +2806,7 @@ told."
       (when (and (null list) (drover-session-host session)
                  (featurep 'drover-remote) (require 'drover-remote-items nil t))
         (drover-remote-items-want (drover-session-key session)))
-      (when-let* ((table (drover-items-table (plist-get list :items))))
+      (when-let* ((table (drover-items-table (plist-get list :items) t)))
         (concat table "\n\n" drover-opencode--items-hint)))))
 
 (defun drover-opencode--items-summary (input)

@@ -114,6 +114,9 @@ MORE are other members, as an alist, which replace those of the same name."
                 (drover-items-hook-test-input
                  (vector `((type . "text") (text . ,(drover-items-hook-test-answer))))))))
     (should (eql status 0))
+    ;; Plain text, as drover wrote it: no figure space between an icon and its word.
+    (should-not (string-search (string #x2007) (drover-items-hook-test-table)))
+    (should-not (string-search (string #x2007) output))
     (should (equal (drover-items-hook-test-message output) drover-items-hook-test-lines)))
   ;; As text alone, as an object holding the content, and as the answer itself.
   (dolist (response (list (drover-items-hook-test-answer)

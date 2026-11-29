@@ -164,29 +164,41 @@ default; any short strings will do."
     (decided . "\U000F05E0"))           ; nf-md-check_circle
   "Icon of each status of an item of a session's list.
 An alist (STATUS . ICON), STATUS one of `drover-items-statuses'.  The
-side list of items shows it after where the item goes, in the face of
-the status, and the table of a list before the status in a word (see
-`drover-items-table'), wherever the table shows.  An item done and one
-decided share an icon: their faces tell them apart in the side list,
-and their words in the table.  Nerd Font icons by default; any short
-strings will do."
+side list of items shows it first on a line, in the face of the status
+\(`drover-items-open', `drover-items-blocked', `drover-items-scheduled',
+`drover-items-done', `drover-items-decided'), and the table of a list
+before the status in a word (see `drover-items-table'), wherever the
+table shows, in that face where Emacs draws it.  An item done and one
+decided share an icon and, by default, a colour: the word in the table,
+and the details in the side list, tell them apart.  Nerd Font icons by
+default; any short strings will do."
   :type '(alist :key-type symbol :value-type string)
   :group 'drover)
 
-(defface drover-items-blocked '((t :inherit warning :weight normal))
-  "Face of the status of an item blocked."
+(defface drover-items-open '((t :inherit warning :weight normal))
+  "Face of the status of an item open: the theme's colour of a warning.
+Of its icon wherever drover draws it in Emacs, the side list of items
+and the table of a session's buffer, and of its word in the details."
   :group 'drover-faces)
 
-(defface drover-items-scheduled '((t :inherit font-lock-constant-face))
-  "Face of the status of an item scheduled."
+(defface drover-items-blocked '((t :inherit error :weight normal))
+  "Face of the status of an item blocked: the theme's colour of an error.
+See `drover-items-open'."
+  :group 'drover-faces)
+
+(defface drover-items-scheduled '((t :inherit success :weight normal))
+  "Face of the status of an item scheduled: the theme's colour of a success.
+See `drover-items-open'."
   :group 'drover-faces)
 
 (defface drover-items-done '((t :inherit success :weight normal))
-  "Face of the status of an item done."
+  "Face of the status of an item done: the theme's colour of a success.
+See `drover-items-open'."
   :group 'drover-faces)
 
-(defface drover-items-decided '((t :inherit drover-dim))
-  "Face of the status of an item decided."
+(defface drover-items-decided '((t :inherit success :weight normal))
+  "Face of the status of an item decided: the theme's colour of a success.
+See `drover-items-open'."
   :group 'drover-faces)
 
 (defconst drover-items-statuses '(open blocked scheduled done decided)
@@ -938,14 +950,6 @@ rows, and for a hundred short ones.")
 (defconst drover-items--table-header "| # | Status | Item | Next |\n|---|---|---|---|"
   "The first two lines of the table of a list of items.")
 
-(defconst drover-items--table-glue "\u2007"
-  "What stands between the icon of a status and its word in the table.
-A figure space, at which no line breaks: a renderer that fits a table
-to a window narrows a column down to its longest word, and broke the
-cell between the icon and the word, on two lines.  As one word, the
-cell keeps its column as wide as it is, and the other columns wrap.
-Emacs draws it as a space, unlike a no-break space, which it underlines.")
-
 (defconst drover-items--table-sessions 3
   "The sessions of an item named in its row of the table at most.")
 
@@ -980,13 +984,16 @@ it.  Then its status, an archived one told so."
               "archived"
             (or (drover-session-status session) 'idle))))
 
-(defun drover-items--table-row (item)
+(defun drover-items--table-row (item &optional faces)
   "Return the row of ITEM, of a list, in the table of its list.
 Its number; the icon of its status, as the side list shows it (see
-`drover-items-status-icons'), then the status in a word, one word with
-the icon (see `drover-items--table-glue'), then, for an item that
-leaves its session, the icon of where it goes, as the side list shows
-it (see `drover-items-destination-icons'); its title, the
+`drover-items-status-icons'), then the status in a word, then, for an
+item that leaves its session, the icon of where it goes, as the side
+list shows it (see `drover-items-destination-icons'), a space between
+each: the cell is plain text, and a renderer that narrows a column
+below its widest cell breaks it there.  With FACES, the icon of the
+status is in the face of the status, for a table shown in Emacs (see
+`drover-items--status-face'); its title, the
 text of its link when it has one, in the form the item holds the link;
 then the sessions that took it or serve its heading, each a link to the
 session followed by its status, the first `drover-items--table-sessions'
@@ -1001,13 +1008,19 @@ named, and its next step, while it is open or blocked."
          (next (and (memq status '(open blocked)) (drover-bound-line (plist-get item :next) 300))))
     (format "| %d | %s | %s | %s |"
             (plist-get item :id)
-            (drover-items--table-cell
-             (concat (if (and (stringp icon) (not (string-blank-p icon)))
-                         (format "%s%s%s" icon drover-items--table-glue status)
-                       (symbol-name status))
-                     (if (and (stringp goes) (not (string-blank-p goes)))
-                         (concat drover-items--table-glue goes)
-                       "")))
+            (let* ((shown (and (stringp icon) (not (string-blank-p icon))))
+                   (cell (drover-items--table-cell
+                          (concat (if shown (format "%s %s" icon status) (symbol-name status))
+                                  (if (and (stringp goes) (not (string-blank-p goes)))
+                                      (concat " " goes)
+                                    "")))))
+              (when (and faces shown (string-prefix-p icon cell))
+                (let ((face (drover-items--status-face status)))
+                  ;; `opencode-face': the face opencode.el keeps over Markdown's own, of a table's cell.
+                  (add-text-properties 0 (length icon)
+                                       (list 'face face 'font-lock-face face 'opencode-face face)
+                                       cell)))
+              cell)
             (drover-items--table-cell (drover-items--table-link (car (plist-get item :link)) (plist-get item :title)))
             (drover-items--table-cell
              (string-join
@@ -1017,10 +1030,13 @@ named, and its next step, while it is open or blocked."
                               next))
               " · ")))))
 
-(defun drover-items-table (items)
+(defun drover-items-table (items &optional faces)
   "Return ITEMS, of a list, as a Markdown table, or nil for none.
 The list as drover holds it, a row an item in the list's order (see
 `drover-items--table-row'): what the user reads in the conversation.
+With FACES, the icon of each status is in the face of its status, for a
+table shown in a buffer of Emacs; without, the table is plain text, as
+a tool answers it and a terminal prints it.
 It holds `drover-items-table-limit' characters at most: the items past
 them are left out, and its last row tells how many."
   (when items
@@ -1029,7 +1045,7 @@ them are left out, and its last row tells how many."
            (or drover-items--serving
                (and (seq-some (lambda (item) (not (drover-items--there item))) items)
                     (drover-items--serving-table)))))
-      (let* ((rows (mapcar #'drover-items--table-row items))
+      (let* ((rows (mapcar (lambda (item) (drover-items--table-row item faces)) items))
              (left-out (lambda (count)
                          (format "| … | | %d more item%s, left out of this table | |"
                                  count (if (= count 1) "" "s"))))
@@ -1723,6 +1739,7 @@ The value of `drover-session-at-point-function' in the side list."
 (defun drover-items--status-face (status)
   "Return the face of STATUS, an item's."
   (pcase status
+    ('open 'drover-items-open)
     ('blocked 'drover-items-blocked)
     ('scheduled 'drover-items-scheduled)
     ('done 'drover-items-done)

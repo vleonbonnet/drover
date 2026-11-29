@@ -853,7 +853,19 @@ The icon of where an item goes shows highlighted while the session is still to b
 | fork        | =nf-md-source_fork=          | =done=      | =nf-md-check_circle= (U+F05E0)        |
 | later       | =nf-md-bookmark_outline=     | =decided=   | =nf-md-check_circle= (U+F05E0)        |
 
-The icons of statuses (=drover-items-status-icons=) are the same wherever drover shows a list: the side list, the table in the conversation, the message of Claude Code's hook.  An item done and one decided share an icon; the side list tells them apart by their faces, and the table by the word after the icon.
+The icons of statuses (=drover-items-status-icons=) are the same wherever drover shows a list: the side list, the table in the conversation, the message of Claude Code's hook.  An item done and one decided share an icon; the table tells them apart by the word after the icon, and the side list in the details of an item (=TAB=).
+
+Each status has a face of its own, which colours its icon in the side list and in the table of an OpenCode buffer, and its word in the details of an item.  They inherit the theme's faces, so they follow your theme; customize one to change one status.
+
+| Status      | Face                     | Inherits  |
+|-------------+--------------------------+-----------|
+| =open=      | =drover-items-open=      | =warning= |
+| =blocked=   | =drover-items-blocked=   | =error=   |
+| =scheduled= | =drover-items-scheduled= | =success= |
+| =done=      | =drover-items-done=      | =success= |
+| =decided=   | =drover-items-decided=   | =success= |
+
+In the table, the colour needs an opencode.el that has =opencode-keep-face=, or a table renderer that keeps the faces of the text it is given; without either, the icons show in the face of the cell.  The message of Claude Code's hook and the phone's view are plain text, and take no face of Emacs.
 
 A tooltip on a line tells the item's title, its status and where it goes in words, and its next step.  A session without a list shows one line, =No items=.  The list of a session of another host shows as one of this host (see [[*The items of another host's sessions][The items of another host's sessions]]).
 
@@ -923,7 +935,7 @@ When a session's agent gives drover its list as a whole, drover shows the list i
 | =Item=   | its title; when the item has a link, the title is the link's text, in the form the item holds the link: =[[id:ID][Title]]=                                 |
 | =Next=   | the sessions that took it or serve its heading, each a link, =[[agent-session:…][Title]]=, with its host for a session of another host, followed by its status; then its next step, while it is open or blocked |
 
-The icon and the word of a status are one word: a figure space (U+2007) joins them, at which no line breaks.  A renderer that fits the table to a window then keeps the =Status= column as wide as its longest cell, and wraps the other columns.  Three sessions are named, then how many more; an archived one reads =(archived)=.  The table holds 12,000 characters at most (=drover-items-table-limit=): past that, its last row tells how many items were left out.
+The cell of a status is plain text: its icon, a space, its word, and no character that shows otherwise than a space.  A renderer that fits the table to a window must not narrow a column of such short cells below its widest cell, or it breaks the cell between the icon and the word.  Three sessions are named, then how many more; an archived one reads =(archived)=.  The table holds 12,000 characters at most (=drover-items-table-limit=): past that, its last row tells how many items were left out.
 
 | The session's view              | How the table shows                                                                                                                                              |
 |---------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------|
