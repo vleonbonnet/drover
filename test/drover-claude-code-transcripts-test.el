@@ -1096,7 +1096,8 @@ for each start (see `drover-command-shell')."
               ;; The runner's start takes its second, untimed.
               (drover-command-run "warming" (list "/bin/echo") #'ignore)
               (should (drover-test-wait-commands))
-              (should (< (drover-test-lag #'ask) 0.05)))))
+              ;; The time Emacs ran in a gap: a busy machine keeps it waiting.
+              (should (< (drover-test-lag #'ask t) 0.05)))))
         (should (equal (with-temp-buffer (insert-file-contents count) (buffer-string)) "run\n"))
         (drover-changed-now)
         (should (eq (drover-session-status (drover-find 'claude-code "b1")) 'waiting))))))

@@ -193,13 +193,15 @@ the runner, started once, starts them."
       (drover-test-with-slow-starts
         ;; The runner's start takes its second, untimed.
         (drover-command-test-run (list "/bin/echo" "ready"))
+        ;; The time Emacs ran in a gap: a busy machine keeps it waiting.
         (let ((lag (drover-test-lag
                     (lambda ()
                       (setq start (float-time))
                       (dotimes (i 3)
                         (drover-command-run "test" (list script (number-to-string i))
                                             (lambda (result) (push (plist-get result :output) answers))))
-                      (should (drover-test-wait-commands))))))
+                      (should (drover-test-wait-commands)))
+                    t)))
           (should (< lag 0.05))))
       (should (< (- (float-time) start) 3.5))
       (should (equal (sort answers #'string<) '("0\n" "1\n" "2\n"))))))
