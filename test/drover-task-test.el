@@ -37,8 +37,8 @@
 (defvar drover-opencode-database)
 
 ;; Never the user's ID locations: neither read, nor written as this Emacs ends.
-(setq org-id-locations-file (make-temp-file "drover-task-test-ids")
-      org-id-locations (make-hash-table :test #'equal))
+(setopt org-id-locations-file (drover-test-temporary-file "drover-task-test-ids"))
+(setq org-id-locations (make-hash-table :test #'equal))
 (remove-hook 'kill-emacs-hook #'org-id-locations-save)
 
 ;;;; Helpers

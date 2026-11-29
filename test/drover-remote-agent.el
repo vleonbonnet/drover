@@ -25,7 +25,10 @@
 ;; there too, and takes commands as requests on the channel
 ;; "drover-test" of any connection: make, change and remove sessions,
 ;; break streams, stop answering a while, dial back, tell what it holds,
-;; restart its remote layer.
+;; restart its remote layer.  It quits as told so, or once a file
+;; DROVER_AGENT_DIR/quit appears, which it deletes, for a test whose
+;; link to it is gone: on any system, it then exits as Emacs does, its
+;; temporary files deleted.
 ;; Its backend performs actions, noting each, its confirmations held on
 ;; command.  With DROVER_AGENT_STRICT set, it refuses hosts it does not
 ;; know; DROVER_AGENT_ACCESS is the access it grants the others, `read' by
@@ -1410,10 +1413,17 @@ A batch Emacs waiting longer does not wake for timers armed meanwhile."
     (spyglass-register-channel "drover-test" #'ignore :request #'drover-remote-agent--command)
     (drover-remote-mode 1)
     (drover-remote-agent--say "READY %s %s" drover-host spyglass-registration-file)
-    (let ((checked 0))
+    (let ((checked 0)
+          (quit (expand-file-name "quit" dir))
+          (polled 0))
       (while (and (not drover-remote-agent--quit)
                   (< (- (float-time) drover-remote-agent--last-command) 600))
         (drover-remote-agent--step)
+        (when (> (- (float-time) polled) 0.1)
+          (setq polled (float-time))
+          (when (file-exists-p quit)
+            (delete-file quit)
+            (setq drover-remote-agent--quit t)))
         (when (> (- (float-time) checked) 2)
           (setq checked (float-time))
           (let ((rss (cdr (assq 'rss (process-attributes (emacs-pid))))))
