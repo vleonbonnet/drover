@@ -588,13 +588,29 @@ The failing lines first, then the end of the output, within
 
 ;;;; The worktree
 
+(defvar drover-goal--indexes nil
+  "The temporary indexes of the trees being written, file names.")
+
+(defun drover-goal--delete-indexes ()
+  "Delete the indexes of the trees being written, as Emacs exits.
+On Windows, Emacs ends their shells without letting them remove them.
+An error is reported, and lets Emacs exit."
+  (drover-with-reporting "goal tree"
+    (dolist (index drover-goal--indexes)
+      (dolist (file (list index (concat index ".lock")))
+        (when (file-exists-p file)
+          (ignore-errors (delete-file file)))))))
+
 (defun drover-goal--tree (directory callback)
   "Call CALLBACK with the hash of the tree of what DIRECTORY holds, or nil.
 Its files as they are, tracked or not but ignored ones, written through
 a temporary index, so that the worktree's own index is not touched.
-The shell removes that index as it ends, stopped or not."
+The shell removes that index as it ends, stopped or not, and Emacs as
+it exits before the shell ended."
   (let ((index (make-temp-name (expand-file-name "drover-goal-index-" temporary-file-directory)))
         (drover-command-environment drover-task-git-environment))
+    (push index drover-goal--indexes)
+    (add-hook 'kill-emacs-hook #'drover-goal--delete-indexes)
     (condition-case err
         (drover-command-run
          "goal tree"
@@ -604,11 +620,13 @@ The shell removes that index as it ends, stopped or not."
                        drover-task-git-program))
          (lambda (result)
            (drover-with-reporting "goal tree"
+             (setq drover-goal--indexes (delete index drover-goal--indexes))
              (funcall callback (and (eql (plist-get result :exit) 0)
                                     (let ((line (string-trim (or (plist-get result :output) ""))))
                                       (and (string-match-p "\\`[0-9a-f]\\{40,64\\}\\'" line) line))))))
          directory)
-      (error (drover-warn "Goal: %s" (drover-error-message err))
+      (error (setq drover-goal--indexes (delete index drover-goal--indexes))
+             (drover-warn "Goal: %s" (drover-error-message err))
              (funcall callback nil)))))
 
 (defun drover-goal--glob-regexp (glob)
