@@ -591,14 +591,15 @@ The failing lines first, then the end of the output, within
 (defun drover-goal--tree (directory callback)
   "Call CALLBACK with the hash of the tree of what DIRECTORY holds, or nil.
 Its files as they are, tracked or not but ignored ones, written through
-a temporary index, so that the worktree's own index is not touched."
+a temporary index, so that the worktree's own index is not touched.
+The shell removes that index as it ends, stopped or not."
   (let ((index (make-temp-name (expand-file-name "drover-goal-index-" temporary-file-directory)))
         (drover-command-environment drover-task-git-environment))
     (condition-case err
         (drover-command-run
          "goal tree"
          (list drover-goal-shell "-c"
-               (format "GIT_INDEX_FILE=%s; export GIT_INDEX_FILE; %s read-tree HEAD && %s add -A && %s write-tree; status=$?; rm -f \"$GIT_INDEX_FILE\"; exit $status"
+               (format "GIT_INDEX_FILE=%s; export GIT_INDEX_FILE; trap 'rm -f \"$GIT_INDEX_FILE\" \"$GIT_INDEX_FILE.lock\"' EXIT; trap 'exit 143' HUP INT TERM; %s read-tree HEAD && %s add -A && %s write-tree"
                        (shell-quote-argument index) drover-task-git-program drover-task-git-program
                        drover-task-git-program))
          (lambda (result)
