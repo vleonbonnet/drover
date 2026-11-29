@@ -217,7 +217,13 @@ SESSION is the tests' by default.  Return the file."
       (should (equal (native "C:\\Users\\val\\notices" "win32") "C:\\Users\\val\\notices"))
       (should (equal (native "/Users/val/notices" "darwin") "/Users/val/notices"))
       (should (equal (native "/c/notices" "darwin") "/c/notices"))
-      (should (equal (native "~/notices" "darwin") (concat (directory-file-name (expand-file-name "~")) "/notices"))))))
+      ;; The home node knows, which on Windows Emacs writes otherwise, as c:/Users/….
+      (should (equal (native "~/notices" "darwin")
+                     (with-temp-buffer
+                       (should (eql (call-process "node" nil t nil "-e"
+                                                  "process.stdout.write(require('node:os').homedir() + '/notices')")
+                                    0))
+                       (buffer-string)))))))
 
 (ert-deftest drover-notice-hook-test-with-drover ()
   "A notice drover gives a Claude Code session reaches the hook once, and leaves drover's store."
