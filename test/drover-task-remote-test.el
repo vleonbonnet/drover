@@ -359,6 +359,7 @@ That host makes the worktrees and starts the sessions, in no window;
 what it may write on the heading is the place of the attempts it runs,
 nothing else; a goal takes full access."
   (require 'drover-fanout)
+  (require 'drover-remote-fanout)
   (drover-remote-test-with nil
     (drover-test-with-state
       (drover-task-remote-test-with-repo
@@ -402,9 +403,11 @@ nothing else; a goal takes full access."
               (should (string-match-p "may not write on the heading of task T6-FAN" (car warned)))
               (should-not (org-entry-get (drover-task-org-marker "T6-FAN") "DROVER_HOST_3"))
               (should-not (string-search "Moved" (buffer-string))))
-            ;; & now says that host compares them.
-            (should (string-match-p "run on agent, which compares and keeps them"
-                                    (cadr (should-error (drover-fanout) :type 'user-error)))))
+            ;; Keeping one removes worktrees there, which act access does not.
+            (should (string-match-p "act access, which does not keep a fan-out"
+                                    (cadr (should-error (drover-remote-fanout--wait "agent" "T6-FAN" "keep"
+                                                                                    (list :n 2 :discard :false))
+                                                        :type 'user-error)))))
           ;; Not twice there; a goal takes full access.
           (pcase-let ((`(,reply ,error)
                        (drover-task-remote-test-ask
@@ -418,6 +421,104 @@ nothing else; a goal takes full access."
                        (drover-task-remote-test-ask (list :kind "fanout" :task "T6-FAN" :goal t))))
             (should-not reply)
             (should (string-match-p "act access: a goal runs its checks here, which takes full" error))))))))
+
+(ert-deftest drover-task-remote-test-fanout-fresh-compare-keep ()
+  "A task not started yet fans out on another host chosen here, and is compared, added to and kept from here.
+That host makes its first worktree as a task's, draws the comparison,
+which this host shows, shows how two attempts differ, takes more
+attempts, and keeps one, the others going, telling the heading here."
+  (require 'drover-fanout)
+  (require 'drover-remote-fanout)
+  (drover-remote-test-with nil
+    (drover-test-with-state
+      (drover-task-remote-test-with-repo
+        (with-environment-variables (("DROVER_AGENT_ACCESS" "full") ("DROVER_AGENT_TASKS" checkout))
+          (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+        (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "fanout"))))
+        (should (drover-remote-test-wait (lambda () (drover-prompt--host-targets "agent"))))
+        (let ((drover-fanout--table (drover-fanout--table-make))
+              (drover-fanout-mode t)
+              (adds 0))
+          (drover-task-test-with-org
+              "* TODO Task t7 fresh\n:PROPERTIES:\n:ID: T7-FRESH\n:DROVER_REPO: test/repo\n:END:\nDo it.\n"
+            (goto-char (point-min))
+            ;; C-u &: asked its host, then two attempts side by side, of that host's harness.
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (prompt collection &optional _predicate _require _initial _history default &rest _)
+                         (cond
+                          ((string-match-p "\\`Host: " prompt)
+                           (seq-find (lambda (label) (not (string-search "this host" label)))
+                                     (all-completions "" collection)))
+                          ((string-match-p "\\`Attempts: " prompt) "Side by side: every attempt at once")
+                          ((string-match-p "\\`Side by side, " prompt)
+                           (if (< adds 2) (progn (cl-incf adds) "Add an attempt") "Start"))
+                          ((string-match-p "\\`Goal: " prompt) "No goal: the checks run as turns end")
+                          (default (if (consp default) (car default) default))
+                          (t (car (all-completions "" collection))))))
+                      ((symbol-function 'y-or-n-p) #'ignore))
+              (drover-fanout '(4)))
+            (let ((marker (drover-task-org-marker "T7-FRESH")))
+              (should (drover-remote-test-wait (lambda () (org-entry-get marker "DROVER_WORKTREE_2")) 60))
+              (should (equal (org-entry-get marker "DROVER_HOST") "agent"))
+              (should (equal (org-entry-get marker "DROVER_HOST_2") "agent"))
+              (should (string-match-p "Fan-out, side by side: attempt 1 Fake.*, attempt 2 Fake" (buffer-string))))
+            ;; & compares them, as that host draws them.
+            (let ((buffer (save-window-excursion
+                            (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+                              (drover-fanout))
+                            (drover-remote-fanout--buffer "agent" "T7-FRESH"))))
+              (unwind-protect
+                  (with-current-buffer buffer
+                    (should (derived-mode-p 'drover-remote-attempts-mode))
+                    (should (drover-remote-test-wait (lambda () (string-search "#2 " (buffer-string))) 60))
+                    (should (string-search "Attempts at Task t7 fresh" (buffer-string)))
+                    (goto-char (point-min))
+                    (search-forward "#2 ")
+                    (should (eql (drover-attempts--number-at-point) 2))
+                    (should (drover-remote-test-wait #'drover-remote-fanout--session-at-point 30))
+                    (should (equal (drover-session-host (drover-remote-fanout--session-at-point)) "agent"))
+                    ;; How #1 differs from #2: both as made, from one base.
+                    (cl-letf (((symbol-function 'completing-read)
+                               (lambda (_prompt collection &rest _) (car (all-completions "" collection))))
+                              ((symbol-function 'display-buffer) #'ignore))
+                      (drover-remote-fanout-diff))
+                    (should (drover-remote-test-wait (lambda () (get-buffer "*drover attempts diff: Task t7 fresh #2→#1 on agent*")) 30))
+                    (with-current-buffer "*drover attempts diff: Task t7 fresh #2→#1 on agent*"
+                      (should (string-search "# No difference." (buffer-string)))
+                      (kill-buffer))
+                    ;; Two more join, the attempts chosen last, chosen here.
+                    (setq adds 2)
+                    (cl-letf (((symbol-function 'completing-read)
+                               (lambda (prompt collection &optional _predicate _require _initial _history default &rest _)
+                                 (cond
+                                  ((string-match-p "\\`Side by side, " prompt)
+                                   (if (< adds 2) (progn (cl-incf adds) "Add an attempt") "Start"))
+                                  (default (if (consp default) (car default) default))
+                                  (t (car (all-completions "" collection)))))))
+                      (drover-remote-fanout-add-here))
+                    (should (drover-remote-test-wait
+                             (lambda () (org-entry-get (drover-task-org-marker "T7-FRESH") "DROVER_WORKTREE_3"))
+                             60))
+                    ;; #2 kept: the others go there, the heading tells it here.
+                    (drover-remote-fanout-refresh)
+                    (should (drover-remote-test-wait (lambda () (string-search "#3 " (buffer-string))) 60))
+                    (goto-char (point-min))
+                    (search-forward "#2 ")
+                    (let ((first (expand-file-name (org-entry-get (drover-task-org-marker "T7-FRESH") "DROVER_WORKTREE")))
+                          (second (org-entry-get (drover-task-org-marker "T7-FRESH") "DROVER_WORKTREE_2")))
+                      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                                ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                        (drover-remote-fanout-keep))
+                      (let ((marker (drover-task-org-marker "T7-FRESH")))
+                        (should (drover-remote-test-wait
+                                 (lambda () (with-current-buffer (marker-buffer marker)
+                                              (string-match-p "Kept attempt 2" (buffer-string))))
+                                 90))
+                        (should (equal (org-entry-get marker "DROVER_WORKTREE") second))
+                        (should-not (org-entry-get marker "DROVER_WORKTREE_2"))
+                        (should-not (org-entry-get marker "DROVER_WORKTREE_3"))
+                        (should-not (file-directory-p first)))))
+                (kill-buffer buffer)))))))))
 
 (provide 'drover-task-remote-test)
 ;;; drover-task-remote-test.el ends here

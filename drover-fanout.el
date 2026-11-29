@@ -87,8 +87,13 @@
 (declare-function drover-prompt--host-targets "drover-prompt" (host &optional wait))
 (declare-function drover-prompt--host-engines "drover-prompt" (host directory &optional wait))
 (declare-function drover-remote-ask-task "drover-remote" (name request callback &optional seconds))
-(declare-function drover-remote-tell-task "drover-remote" (name task properties note))
+(declare-function drover-remote-writes-tell "drover-remote-writes" (name task properties note))
 (declare-function drover-remote--startable "drover-remote" ())
+(declare-function drover-remote--faced "drover-remote" (value))
+(declare-function drover-remote--wire-id "drover-remote" (id))
+(declare-function drover-remote-fanout-compare "drover-remote-fanout" (host task title))
+(declare-function drover-remote-fanout-add "drover-remote-fanout" (host task title))
+(defvar drover-remote-file-limit)
 (defvar drover-prompt-host-timeout)
 (defvar drover-attempts--task)
 
@@ -653,17 +658,19 @@ number, set up as the repository says, in no window."
           :hidden t :commands-title (format "%s #%d" title number)
           :body (plist-get fanout :prompt))))
 
-(defun drover-fanout--plan (marker info)
+(defun drover-fanout--plan (marker info &optional ask)
   "Return the plan of the task INFO at MARKER, its first attempt's place.
 Where it works already, as :existing, else as `drover-task-start'
-plans it, asking what is left to decide.  A fan-out needs worktrees.
+plans it, asking what is left to decide, with ASK its host, kind and
+base too, as \\[universal-argument] \\[drover-task-start] asks them.  A fan-out
+needs worktrees.
 A task working on another host is planned as that host names its
 place, :host telling it: that host fans it out (see
 `drover-fanout--start-there')."
   (let ((title (plist-get info :title))
         (attempt (car (plist-get info :attempts))))
     (if (not attempt)
-        (let ((plan (drover-task--plan-for marker nil)))
+        (let ((plan (drover-task--plan-for marker ask)))
           (unless (eq (plist-get plan :kind) 'worktree)
             (user-error "Task %s works %s: attempts need worktrees" title (plist-get plan :kind)))
           plan)
@@ -711,19 +718,36 @@ agent, the picker holding those chosen last; every attempt gets the
 same prompt, the task's or drover's prompt, in a worktree of its own
 from the same base, under a goal of the repository's checks if you
 say so (see `drover-fanout-start').  With a prefix argument ASK, more
-attempts join its fan-out."
+attempts join its fan-out; a task not started yet asks then its host,
+how it works and its base, as \\[universal-argument] \\[drover-task-start]
+does.  A task working on another host fans out, compares and keeps
+its attempts there, chosen here (see `drover-fanout--start-there')."
   (interactive "P")
   (drover-start)
   (drover-fanout-mode-ensure)
-  (pcase-let ((`(,marker . ,info) (drover-fanout--task-context)))
+  (pcase-let* ((`(,marker . ,info) (drover-fanout--task-context))
+               (id (plist-get info :id))
+               (there (drover-fanout--host-of info)))
     (cond
-     ((and ask (drover-fanout-of-task (plist-get info :id)))
-      (drover-fanout-add (drover-fanout-of-task (plist-get info :id))))
-     ((and (not ask) (or (cdr (plist-get info :attempts)) (drover-fanout-of-task (plist-get info :id))))
-      (drover-fanout-compare (plist-get info :id)))
+     ((and there (cdr (plist-get info :attempts)))
+      (require 'drover-remote-fanout)
+      (if ask
+          (drover-remote-fanout-add there id (plist-get info :title))
+        (drover-remote-fanout-compare there id (plist-get info :title))))
+     ((and ask (drover-fanout-of-task id))
+      (drover-fanout-add (drover-fanout-of-task id)))
+     ((and (not ask) (or (cdr (plist-get info :attempts)) (drover-fanout-of-task id)))
+      (drover-fanout-compare id))
      ;; A peer's task, whose heading is there: its fan-out here only compares.
-     ((null marker) (drover-fanout-compare (plist-get info :id)))
-     (t (drover-fanout-start marker info)))))
+     ((null marker) (drover-fanout-compare id))
+     (t (drover-fanout-start marker info ask)))))
+
+(defun drover-fanout--host-of (info)
+  "Return the other host the attempts of the task INFO tells of work on, or nil."
+  (seq-some (lambda (attempt)
+              (let ((host (plist-get attempt :host)))
+                (and host (not (drover-host-local-p host)) host)))
+            (plist-get info :attempts)))
 
 (defun drover-fanout--task-context ()
   "Return the task here, as (MARKER . INFO), or signal.
@@ -754,14 +778,16 @@ INFO holds its ID and title, its heading being the peer's."
               ((plist-get fanout :peer)))
     (cons nil (list :id id :title (plist-get fanout :title)))))
 
-(defun drover-fanout-start (marker info)
+(defun drover-fanout-start (marker info &optional ask)
   "Fan the task INFO at MARKER out to attempts the user chooses.
+ASK, for a task not started yet, asks its host, kind and base too (see
+`drover-fanout--plan').
 How they run, side by side or in a ladder, their prompt, the attempts
 and their goal are asked, then the attempts start (see
 `drover-fanout--launch').  A task working in a worktree already keeps
 it as its first attempt, the others joining it; working on another
 host, that host fans it out (see `drover-fanout--start-there')."
-  (let ((plan (drover-fanout--plan marker info)))
+  (let ((plan (drover-fanout--plan marker info ask)))
     (if (and (plist-get plan :host) (not (drover-host-local-p (plist-get plan :host))))
         (drover-fanout--start-there marker info plan)
       (drover-fanout--start-here marker info plan))))
@@ -840,45 +866,56 @@ agent are strings of a known shape."
               value))))
 
 (defun drover-fanout--start-there (_marker info plan)
-  "Have the host of PLAN fan out the task INFO, which works there.
-PLAN is its first attempt's place, as that host names it.  How the
-attempts run, their prompt, the attempts, of what that host offers, and
-whether each runs under a goal of its repository's checks there are
-asked here; the host makes their worktrees and starts their sessions,
-in no window, writing where each works on the heading, through this
-host.  It compares and keeps them itself."
+  "Have the host of PLAN fan out the task INFO, which works there or starts there.
+PLAN is its first attempt's place, as that host names it, or, for a
+task not started yet, the plan of its place there (see
+`drover-task--plan-for').  How the attempts run, their prompt, the
+attempts, of what that host offers, and whether each runs under a goal
+of its repository's checks there are asked here; the host makes their
+worktrees and starts their sessions, in no window, writing where each
+works on the heading, through this host (see `drover-task-remote-write')."
   (require 'drover-remote)
+  (require 'drover-prompt)
   (let* ((host (plist-get plan :host))
          (label (drover-host-label host))
          (title (plist-get info :title))
-         (first (1+ (apply #'max (mapcar (lambda (attempt) (plist-get attempt :number)) (plist-get info :attempts)))))
+         (existing (plist-get plan :existing))
+         (first (if existing
+                    (1+ (apply #'max (mapcar (lambda (attempt) (plist-get attempt :number)) (plist-get info :attempts))))
+                  1))
          (mode (drover-fanout--read-mode))
          (high (- drover-fanout-limit (1- first)))
-         (low (if (eq mode 'parallel) 1 2))
+         (low (if (and existing (eq mode 'parallel)) 1 2))
          (_ (when (< high low)
               (user-error "Task %s works in %d places already" title (1- first))))
          (content (drover-fanout--read-prompt))
+         (directory (or (plist-get plan :worktree)
+                        (drover-prompt--host-default-directory host nil drover-prompt-host-timeout)))
          (choices (drover-fanout--read-choices
-                   mode (plist-get plan :worktree) (drover-fanout-last-choices mode) low high first nil
-                   (format "Attempt 1 is the task's worktree on %s, %s, which keeps its work." label
-                           (plist-get plan :worktree))
+                   mode directory (drover-fanout-last-choices mode) low high first nil
+                   (if existing
+                       (format "Attempt 1 is the task's worktree on %s, %s, which keeps its work." label
+                               (plist-get plan :worktree))
+                     (format "The attempts run on %s." label))
                    host))
-         (under (format "Each attempt under a goal of the checks on %s" label))
-         (goal (or (eq mode 'ladder)
-                   (equal (completing-read "Goal: " (list under "No goal: the checks run as turns end")
-                                           nil t nil nil under)
-                          under))))
+         (goal (drover-fanout--read-goal-there mode label)))
     (drover-fanout--remember-choices mode choices)
     (drover-task-remote-writes (plist-get info :id) host)
     (message "Fanning %s out on %s…" title label)
     (drover-remote-ask-task
      host
      (append (list :kind "fanout" :task (plist-get info :id) :title title :repo (plist-get plan :repo)
-                   :jira (or (plist-get plan :jira) :false) :worktree (plist-get plan :worktree)
-                   :branch (or (plist-get plan :branch) :false) :mode (symbol-name mode) :first first
+                   :jira (or (plist-get plan :jira) :false)
+                   :mode (symbol-name mode) :first first
                    :choices (vconcat (mapcar #'drover-fanout--wire-choice choices))
                    :goal (if goal t :false)
                    :body (or (if content (plist-get content :org) (plist-get plan :body)) :false))
+             (if existing
+                 (list :worktree (plist-get plan :worktree) :branch (or (plist-get plan :branch) :false))
+               (list :slug (plist-get plan :slug) :place "worktree"
+                     :base (let ((base (plist-get plan :base-choice)))
+                             (if (stringp base) base (symbol-name (or base 'fresh))))
+                     :carry (if (plist-get plan :carry) t :false)))
              (drover-task--request-overrides plan '(:placement :setup :teardown :checks :target)))
      (lambda (reply error)
        (drover-with-reporting "fan-out"
@@ -887,21 +924,86 @@ host.  It compares and keeps them itself."
                           (or error (drover-bound-line (format "%s" (plist-get reply :failure))) "no answer"))
            (when (and content (drover-prompt--unchanged-p content (marker-buffer (plist-get content :start))))
              (drover-prompt-consume content))
-           (drover-message "Fan-out of %s on %s: %d attempt%s%s; compare them there" title label
+           (drover-message "Fan-out of %s on %s: %d attempt%s%s" title label
                            (length choices) (if (cdr choices) "s" "")
                            (if (eq mode 'ladder) ", one at a time" "")))))
      (+ drover-task-setup-timeout 120))))
 
+(defun drover-fanout--read-goal-there (mode label)
+  "Return non-nil when the attempts of a fan-out of MODE on LABEL run under a goal.
+Of the checks of the repository there, which that host reads; asked
+unless MODE is `ladder', whose attempts always do."
+  (let ((under (format "Each attempt under a goal of the checks on %s" label)))
+    (or (eq mode 'ladder)
+        (equal (completing-read "Goal: " (list under "No goal: the checks run as turns end") nil t nil nil under)
+               under))))
+
 (defun drover-fanout-remote-answer (peer message reply)
-  "Fan out for PEER the task MESSAGE asks, its first attempt a worktree here.
-MESSAGE names the task, its repository of `drover-task-repositories', the
-worktree of that repository's checkout here whose marker names the
-task, its branch, how the attempts run (:mode), the number of the first
-new one (:first), their choices, their prompt (:body), the heading's
+  "Fan out for PEER the task MESSAGE asks, in a worktree here.
+MESSAGE names the task and its repository of `drover-task-repositories';
+its first attempt is either a worktree of that repository's checkout
+here whose marker names the task (:worktree, :branch), or one made as a
+task's (:slug, :base, :carry, as `drover-task-remote-answer' starts
+one); then how the attempts run (:mode), the number of the first new
+one (:first), their choices, their prompt (:body), the heading's
 overrides, and whether each runs under a goal of the repository's
 checks (:goal).  The attempts start as here, in no window, and what
 the heading would get goes to PEER's.  REPLY gets the fan-out's
 identifier, or nil and why not."
+  (let* ((fresh (not (plist-get message :worktree)))
+         (place (if fresh
+                    (drover-task--remote-new-place (append (list :mode (and (equal (plist-get message :place) "worktree") "worktree")) message))
+                  (drover-fanout--remote-place message)))
+         (mode (pcase (plist-get message :mode) ("parallel" 'parallel) ("ladder" 'ladder)))
+         (first (plist-get message :first))
+         (goal-p (eq (plist-get message :goal) t))
+         (choices (drover-fanout--wire-choices (plist-get message :choices) (drover-remote--startable))))
+    (cond
+     ((stringp place) (funcall reply nil place))
+     ((not (and mode (natnump first) (<= (if fresh 1 2) first drover-fanout-limit) (or (not fresh) (= first 1))))
+      (funcall reply nil "no mode or attempt of a known shape"))
+     ((stringp choices) (funcall reply nil choices))
+     ((not (<= (if (and (not fresh) (eq mode 'parallel)) 1 2) (length choices) (- drover-fanout-limit (1- first))))
+      (funcall reply nil "too few attempts, or too many"))
+     ((and (eq mode 'ladder) (not goal-p)) (funcall reply nil "a ladder runs its attempts under a goal"))
+     ((drover-fanout-of-task (plist-get place :id)) (funcall reply nil "it is fanned out here already"))
+     (t
+      (let ((checkout (plist-get place :checkout)))
+        (drover-repo-facts
+         checkout
+         (lambda (facts)
+           (drover-with-reporting "remote fan-out"
+             (condition-case err
+                 (let* ((how (drover-task--how facts (drover-task--message-overrides message)))
+                        (checks (plist-get how :checks))
+                        (goal (and goal-p checks
+                                   (list (mapcar (lambda (command) (list :command command)) checks)
+                                         (drover-repo-setup-needed (plist-get facts :setup) checkout))))
+                        (plan (append (list :peer peer)
+                                      (if fresh
+                                          (drover-task--remote-plan message place how)
+                                        (drover-fanout--remote-existing-plan message place how))))
+                        (info (list :id (plist-get place :id) :title (plist-get plan :title)
+                                    :attempts (and (not fresh)
+                                                   (list (list :number 1 :worktree (plist-get place :worktree)
+                                                               :branch (plist-get place :branch)))))))
+                   (cond
+                    ((and (not fresh) (not (plist-get plan :base)))
+                     (funcall reply nil "the base of its branch is not known here"))
+                    ((and goal-p (not goal)) (funcall reply nil "its repository has no checks here to run a goal"))
+                    (t
+                     (drover-fanout-mode-ensure)
+                     (let ((fanout (save-window-excursion
+                                     (drover-quietly
+                                       (drover-fanout--launch nil info plan mode choices first goal checks nil nil)))))
+                       (funcall reply (list :id (plist-get fanout :id) :attempts (length choices)))))))
+               (error (funcall reply nil (drover-error-message err))))))))))))
+
+(defun drover-fanout--remote-place (message)
+  "Return the worktree here MESSAGE, a peer's request, names as a task's, checked.
+A plist of :id, :title, :entry, :checkout, :worktree and :branch, the
+worktree's marker naming the task, of the repository's checkout; or a
+line telling why not."
   (let* ((id (drover-task--remote-string (plist-get message :task) 200))
          (title (drover-task--remote-string (plist-get message :title) 300))
          (entry (drover-task-repository (drover-task--remote-string (plist-get message :repo) 200)))
@@ -909,62 +1011,181 @@ identifier, or nil and why not."
          (worktree (let ((path (drover-task--remote-string (plist-get message :worktree) 1024)))
                      (and path (file-name-absolute-p path) (file-name-as-directory (drover-task-canonical path)))))
          (marker (and worktree (file-directory-p worktree) (drover-task-git-read-marker worktree)))
-         (branch (drover-task--remote-string (plist-get message :branch) 200))
-         (mode (pcase (plist-get message :mode) ("parallel" 'parallel) ("ladder" 'ladder)))
-         (first (plist-get message :first))
-         (goal-p (eq (plist-get message :goal) t))
-         (choices (drover-fanout--wire-choices (plist-get message :choices) (drover-remote--startable))))
+         (branch (drover-task--remote-string (plist-get message :branch) 200)))
     (cond
-     ((not (and id title)) (funcall reply nil "no task named"))
-     ((not (and checkout (file-directory-p checkout)))
-      (funcall reply nil (format "no checkout of %s here" (plist-get message :repo))))
-     ((not (and worktree (file-directory-p worktree))) (funcall reply nil "no worktree of the task here"))
-     ((not (equal (plist-get marker :id) id)) (funcall reply nil (format "%s serves no task %s here" worktree id)))
+     ((not (and id title)) "no task named")
+     ((not (and checkout (file-directory-p checkout))) (format "no checkout of %s here" (plist-get message :repo)))
+     ((not (and worktree (file-directory-p worktree))) "no worktree of the task here")
+     ((not (equal (plist-get marker :id) id)) (format "%s serves no task %s here" worktree id))
      ((not (drover-task-same-file-p (drover-task-git-main-checkout worktree) checkout))
-      (funcall reply nil (format "%s is no worktree of %s here" worktree (car entry))))
-     ((not (and branch mode (natnump first) (<= 2 first drover-fanout-limit)))
-      (funcall reply nil "no branch, mode or attempt of a known shape"))
-     ((stringp choices) (funcall reply nil choices))
-     ((not (<= (if (eq mode 'parallel) 1 2) (length choices) (- drover-fanout-limit (1- first))))
-      (funcall reply nil "too few attempts, or too many"))
-     ((and (eq mode 'ladder) (not goal-p)) (funcall reply nil "a ladder runs its attempts under a goal"))
-     ((drover-fanout-of-task id) (funcall reply nil "it is fanned out here already"))
+      (format "%s is no worktree of %s here" worktree (car entry)))
+     ((not branch) "no branch named")
+     (t (list :id id :title title :entry entry :checkout checkout :worktree worktree :branch branch)))))
+
+(defun drover-fanout--remote-existing-plan (message place how)
+  "Return the plan of PLACE, a task's worktree here, its first attempt.
+As `drover-fanout--plan' makes it of a task working here; MESSAGE is the
+peer's request, HOW how the repository works."
+  (let* ((checkout (plist-get place :checkout))
+         (entry (plist-get place :entry))
+         (target (or (plist-get how :target) (drover-git-default-branch checkout) "main")))
+    (list :existing t :id (plist-get place :id) :title (drover-bound-line (plist-get place :title))
+          :jira (drover-task--remote-string (plist-get message :jira) 40)
+          :kind 'worktree :repo (car entry) :entry entry :checkout checkout
+          :target target :worktree (plist-get place :worktree) :branch (plist-get place :branch)
+          :base (drover-task-git-line
+                 (drover-task--git-now checkout (list "merge-base" (plist-get place :branch) (concat "origin/" target))))
+          :branch-prefix (or (plist-get (cdr entry) :branch-prefix) "")
+          :placement (plist-get how :placement) :setup (plist-get how :setup)
+          :teardown (plist-get how :teardown) :checks (plist-get how :checks)
+          :body (and (stringp (plist-get message :body))
+                     (drover-bound-text (plist-get message :body) 400 drover-task-org-body-limit)))))
+
+(defun drover-fanout--for-peer (peer task)
+  "Return the latest fan-out this host runs for PEER of its TASK, or nil."
+  (seq-find (lambda (fanout) (and (equal (plist-get fanout :task) task) (equal (plist-get fanout :peer) peer)))
+            (drover-fanout--fanouts)))
+
+(defun drover-fanout--faced-lines (text)
+  "Return TEXT, drawn here, as lines with faces as they travel to peers, a vector.
+Its fontification's faces become faces, which alone travel."
+  (let ((text (copy-sequence text)))
+    (dolist (interval (object-intervals text))
+      (when-let* ((face (plist-get (caddr interval) 'font-lock-face)))
+        (put-text-property (car interval) (cadr interval) 'face face text)))
+    (vconcat (mapcar #'drover-remote--faced (split-string (string-trim-right text "\n") "\n")))))
+
+(defun drover-fanout--remote-state (fanout reply)
+  "Answer through REPLY FANOUT drawn as its comparison here draws it.
+Once the changes of its attempts are read: its title, mode, the
+heading of the comparison and each attempt's section, as lines with
+faces, its session's key and whether it has a worktree; the room it
+has for more attempts, :first and :high, and where they run."
+  (let* ((attempts (seq-filter (lambda (attempt)
+                                 (and (plist-get attempt :worktree)
+                                      (not (memq (plist-get attempt :state) '(discarded skipped)))))
+                               (plist-get fanout :attempts)))
+         (left (length attempts))
+         (answered nil))
+    (cl-flet ((answer ()
+                (unless answered
+                  (setq answered t)
+                  (funcall
+                   reply
+                   (with-temp-buffer
+                     (drover-attempts-mode)
+                     (setq drover-attempts--task (plist-get fanout :task))
+                     (drover-attempts--draw)
+                     (let* ((sections (seq-filter (lambda (section)
+                                                    (object-of-class-p section 'drover-attempts-attempt-section))
+                                                  (oref magit-root-section children)))
+                            (room (ignore-errors (drover-fanout-room fanout))))
+                       (list :title (plist-get fanout :title) :mode (symbol-name (plist-get fanout :mode))
+                             :header (drover-fanout--faced-lines
+                                      (buffer-substring (point-min) (if sections (oref (car sections) start) (point-max))))
+                             :first (or (car room) :false) :high (or (cdr room) :false)
+                             :directory (or (plist-get (car (plist-get fanout :attempts)) :worktree)
+                                            (plist-get (plist-get fanout :place) :checkout) :false)
+                             :attempts
+                             (vconcat
+                              (mapcar (lambda (section)
+                                        (let* ((attempt (drover-fanout--attempt fanout (oref section value)))
+                                               (session (drover-fanout--session fanout attempt t)))
+                                          (list :n (plist-get attempt :n)
+                                                :label (drover-fanout-choice-label (plist-get attempt :choice))
+                                                :worktree (if (and (plist-get attempt :worktree)
+                                                                   (file-directory-p (plist-get attempt :worktree)))
+                                                              t :false)
+                                                :key (if session
+                                                         (vector (symbol-name (car (drover-session-key session)))
+                                                                 (drover-remote--wire-id (cdr (drover-session-key session))))
+                                                       :false)
+                                                :lines (drover-fanout--faced-lines
+                                                        (buffer-substring (oref section start) (oref section end))))))
+                                      sections)))))))))
+      (if (zerop left)
+          (answer)
+        (dolist (attempt attempts)
+          (drover-fanout-stats fanout attempt
+                               (lambda (&rest _)
+                                 (when (zerop (cl-decf left))
+                                   (drover-with-reporting "remote fan-out" (answer))))))))))
+
+(defun drover-fanout-remote-act (peer access message reply)
+  "Act for PEER, of ACCESS, on the fan-out of its task this host runs.
+As MESSAGE asks: its :task names the task, :act what to do: `state', its
+comparison drawn (see `drover-fanout--remote-state'); `diff', how the
+worktree of attempt :m differs from attempt :n's, as :text; `summarize',
+the cheap model's summary, :text, :name and :letters; those read.
+`add', the attempts of :choices joining it, which takes act access, full
+under a goal; `check', the checks run in attempt :n's worktree, or
+every attempt's with :all; `keep', attempt :n kept, answered :dirty,
+uncommitted changes there, unless :discard: those take full access, as
+they run commands here or remove worktrees.  REPLY gets the answer, or
+nil and why not."
+  (let* ((fanout (drover-fanout--for-peer peer (drover-task--remote-string (plist-get message :task) 200)))
+         (act (plist-get message :act))
+         (need (pcase act
+                 ((or "state" "diff" "summarize") '(read act full))
+                 ("add" (if (plist-get fanout :goal) '(full) '(act full)))
+                 ((or "check" "keep") '(full))))
+         (attempt (lambda (key)
+                    (or (drover-fanout--attempt fanout (plist-get message key))
+                        (user-error "No attempt %s" (plist-get message key))))))
+    (cond
+     ((not fanout) (funcall reply nil "no fan-out of that task here, for this host"))
+     ((not need) (funcall reply nil "unknown act on a fan-out"))
+     ((not (memq access need))
+      (funcall reply nil (format "%s has %s access, which does not %s a fan-out" peer access act)))
      (t
-      (drover-repo-facts
-       checkout
-       (lambda (facts)
-         (drover-with-reporting "remote fan-out"
-           (condition-case err
-               (let* ((how (drover-task--how facts (drover-task--message-overrides message)))
-                      (target (or (plist-get how :target) (drover-git-default-branch checkout) "main"))
-                      (base (drover-task-git-line
-                             (drover-task--git-now checkout (list "merge-base" branch (concat "origin/" target)))))
-                      (checks (plist-get how :checks))
-                      (goal (and goal-p checks
-                                 (list (mapcar (lambda (command) (list :command command)) checks)
-                                       (drover-repo-setup-needed (plist-get facts :setup) checkout))))
-                      (plan (list :existing t :peer peer :id id :title (drover-bound-line title)
-                                  :jira (drover-task--remote-string (plist-get message :jira) 40)
-                                  :kind 'worktree :repo (car entry) :entry entry :checkout checkout
-                                  :target target :worktree worktree :branch branch :base base
-                                  :branch-prefix (or (plist-get (cdr entry) :branch-prefix) "")
-                                  :placement (plist-get how :placement) :setup (plist-get how :setup)
-                                  :teardown (plist-get how :teardown) :checks checks
-                                  :body (and (stringp (plist-get message :body))
-                                             (drover-bound-text (plist-get message :body) 400
-                                                                drover-task-org-body-limit))))
-                      (info (list :id id :title (plist-get plan :title)
-                                  :attempts (list (list :number 1 :worktree worktree :branch branch)))))
-                 (cond
-                  ((not base) (funcall reply nil "the base of its branch is not known here"))
-                  ((and goal-p (not goal)) (funcall reply nil "its repository has no checks here to run a goal"))
-                  (t
-                   (drover-fanout-mode-ensure)
-                   (let ((fanout (save-window-excursion
-                                   (drover-quietly
-                                     (drover-fanout--launch nil info plan mode choices first goal checks nil nil)))))
-                     (funcall reply (list :id (plist-get fanout :id) :attempts (length choices)))))))
-             (error (funcall reply nil (drover-error-message err)))))))))))
+      (condition-case err
+          (pcase act
+            ("state" (drover-fanout--remote-state fanout reply))
+            ("check"
+             (unless (plist-get fanout :checks)
+               (user-error "The repository names no checks"))
+             (dolist (attempt (if (eq (plist-get message :all) t)
+                                  (seq-filter (lambda (attempt) (and (plist-get attempt :worktree)
+                                                                     (memq (plist-get attempt :state) '(running failed kept))))
+                                              (plist-get fanout :attempts))
+                                (list (funcall attempt :n))))
+               (drover-fanout-queue-check fanout attempt))
+             (funcall reply (list :ok t)))
+            ("keep"
+             (let ((keeping (drover-fanout-keeping fanout (plist-get (funcall attempt :n) :n))))
+               (if (and (plist-get keeping :dirty) (not (eq (plist-get message :discard) t)))
+                   (funcall reply (list :dirty (drover-fanout-dirty-text (plist-get keeping :dirty))))
+                 (save-window-excursion (drover-quietly (drover-fanout-keep-now fanout keeping)))
+                 (funcall reply (list :ok t)))))
+            ("add"
+             (pcase-let* ((`(,_ . ,high) (drover-fanout-room fanout))
+                          (choices (drover-fanout--wire-choices (plist-get message :choices) (drover-remote--startable))))
+               (cond ((stringp choices) (funcall reply nil choices))
+                     ((length> choices high) (funcall reply nil (format "the fan-out takes %d more at most" high)))
+                     (t (save-window-excursion (drover-quietly (drover-fanout-join fanout choices)))
+                        (funcall reply (list :attempts (length choices)))))))
+            ("diff"
+             (drover-fanout-diff fanout (funcall attempt :n) (funcall attempt :m)
+                                 (lambda (diff)
+                                   (if-let* ((failure (plist-get diff :failure)))
+                                       (funcall reply nil (drover-bound-line failure))
+                                     (let ((text (plist-get diff :text)))
+                                       (funcall reply (list :text (string-limit text drover-remote-file-limit)
+                                                            :truncated (if (or (plist-get diff :truncated)
+                                                                               (length> text drover-remote-file-limit))
+                                                                           t :false))))))))
+            ("summarize"
+             (drover-fanout-summarize fanout
+                                      (lambda (result)
+                                        (if-let* ((failure (plist-get result :failure)))
+                                            (funcall reply nil (drover-bound-line failure))
+                                          (funcall reply (list :text (or (plist-get result :text) "")
+                                                               :name (or (plist-get result :name) (plist-get result :model)
+                                                                         :false)
+                                                               :letters (vconcat (mapcar (lambda (letter)
+                                                                                           (vector (car letter) (cdr letter)))
+                                                                                         (plist-get result :letters))))))))))
+        (error (funcall reply nil (drover-error-message err))))))))
 
 (defun drover-fanout--new-attempt (number choice &optional estimate)
   "Return a new attempt NUMBER of CHOICE, ESTIMATE telling what it may cost."
@@ -1081,16 +1302,15 @@ stops the others, which have no base."
   "Write PROPERTIES and NOTE on the heading of FANOUT's task, at MARKER if given.
 As `drover-task-org-write' takes them.  The heading is this host's,
 found by its ID, unless FANOUT runs for the task of a peer, its :peer,
-which writes them on its own (see `drover-remote-tell-task').  Return
+which writes them on its own, kept until it does (see
+`drover-remote-writes-tell').  Return
 non-nil once written or sent."
   (let ((title (plist-get fanout :title)))
     (condition-case err
         (if-let* ((peer (plist-get fanout :peer)))
             (progn
-              (require 'drover-remote)
-              (or (drover-remote-tell-task peer (plist-get fanout :task) properties note)
-                  (progn (drover-warn "Fan-out of %s: %s is not connected, its heading not written" title peer)
-                         nil)))
+              (require 'drover-remote-writes)
+              (drover-remote-writes-tell peer (plist-get fanout :task) properties note))
           (if-let* ((marker (or marker (drover-task-org-marker (plist-get fanout :task)))))
               (progn (drover-task-org-write marker properties note)
                      (drover-task-read marker)
@@ -1249,31 +1469,51 @@ stopped.  The goal's :on-end."
 
 ;;;; More attempts
 
-(defun drover-fanout-add (fanout)
-  "Have more attempts join FANOUT, as many as it may take.
-Side by side, they start at once, one setup at a time; in a ladder,
-they wait their turn, the ladder going on if it was over."
+(defun drover-fanout-room (fanout)
+  "Return how many more attempts FANOUT takes, and the number of the first.
+As (FIRST . HIGH), HIGH at least 1; signal a `user-error' when it takes
+none: an attempt kept, no base yet, or as many as it may hold."
   (when (eq (plist-get fanout :state) 'kept)
     (user-error "Fan-out of %s is over: an attempt was kept" (plist-get fanout :title)))
   (unless (plist-get fanout :base)
     (user-error "Fan-out of %s has no base: its first attempt was not made" (plist-get fanout :title)))
-  (let* ((mode (plist-get fanout :mode))
-         (live (seq-remove (lambda (attempt) (memq (plist-get attempt :state) '(discarded skipped)))
+  (let* ((live (seq-remove (lambda (attempt) (memq (plist-get attempt :state) '(discarded skipped)))
                            (plist-get fanout :attempts)))
          (first (1+ (apply #'max 0 (mapcar (lambda (attempt) (plist-get attempt :n)) (plist-get fanout :attempts)))))
-         (high (min (- drover-fanout-limit (length live)) (- (1+ drover-task-org-attempts) first)))
-         (_ (when (< high 1)
-              (user-error "Fan-out of %s has %d attempts, the most it takes" (plist-get fanout :title) (length live))))
-         (place (plist-get fanout :place))
-         (directories (drover-fanout--directories place))
-         (choices (drover-fanout--read-choices mode (plist-get place :checkout) (drover-fanout-last-choices mode)
-                                               1 high first directories))
+         (high (min (- drover-fanout-limit (length live)) (- (1+ drover-task-org-attempts) first))))
+    (when (< high 1)
+      (user-error "Fan-out of %s has %d attempts, the most it takes" (plist-get fanout :title) (length live)))
+    (cons first high)))
+
+(defun drover-fanout-add (fanout)
+  "Have more attempts join FANOUT, as many as it may take.
+Side by side, they start at once, one setup at a time; in a ladder,
+they wait their turn, the ladder going on if it was over."
+  (pcase-let* ((`(,first . ,high) (drover-fanout-room fanout))
+               (mode (plist-get fanout :mode))
+               (place (plist-get fanout :place))
+               (directories (drover-fanout--directories place))
+               (choices (drover-fanout--read-choices mode (plist-get place :checkout)
+                                                     (drover-fanout-last-choices mode)
+                                                     1 high first directories)))
+    (drover-fanout--remember-choices mode choices)
+    (drover-fanout-join fanout choices)))
+
+(defun drover-fanout-join (fanout choices)
+  "Have attempts of CHOICES join FANOUT, which takes them.
+As many as `drover-fanout-room' tells.  Side by side, they start at
+once, one setup at a time; in a ladder, they wait their turn, the
+ladder going on if it was over.  Return the attempts."
+  (let* ((mode (plist-get fanout :mode))
+         (first (car (drover-fanout-room fanout)))
+         (live (seq-remove (lambda (attempt) (memq (plist-get attempt :state) '(discarded skipped)))
+                           (plist-get fanout :attempts)))
+         (directories (drover-fanout--directories (plist-get fanout :place)))
          (attempts (cl-loop for choice in choices
                             for number from first
                             collect (drover-fanout--new-attempt
                                      number choice
                                      (drover-fanout-estimate-text (drover-fanout--estimate choice directories))))))
-    (drover-fanout--remember-choices mode choices)
     (setf (plist-get fanout :attempts) (append (plist-get fanout :attempts) attempts))
     (drover-fanout--changed fanout)
     (drover-fanout--note fanout (format "Fan-out: %s join it."
@@ -1286,7 +1526,8 @@ they wait their turn, the ladder going on if it was over."
                     (seq-find (lambda (attempt) (memq (plist-get attempt :state) '(preparing))) live))
           (setf (plist-get fanout :state) 'running (plist-get fanout :ended) nil)
           (drover-fanout--climb fanout))
-      (drover-fanout--start-in-turn fanout attempts))))
+      (drover-fanout--start-in-turn fanout attempts))
+    attempts))
 
 ;;;; Checks
 
@@ -1601,41 +1842,67 @@ snapshot ref, its teardown run, its worktree removed, forced only over
 uncommitted changes you agreed to lose, its branch deleted, its goal
 stopped and its sessions archived.  A note in the heading's LOGBOOK
 tells it all."
+  (let* ((keeping (drover-fanout-keeping fanout number))
+         (title (plist-get fanout :title))
+         (others (plist-get keeping :others))
+         (dirty (plist-get keeping :dirty)))
+    (unless (y-or-n-p (format "%sKeep attempt %d (%s)? "
+                              (if others
+                                  (format "Attempt%s %s go: snapshots kept, worktrees removed, branches deleted, sessions archived.  "
+                                          (if (cdr others) "s" "")
+                                          (mapconcat (lambda (attempt) (number-to-string (plist-get attempt :n)))
+                                                     others ", "))
+                                "")
+                              number (drover-fanout-choice-label (plist-get (plist-get keeping :kept) :choice))))
+      (user-error "Fan-out of %s left as it is" title))
+    (when (and dirty
+               (not (yes-or-no-p
+                     (format "%s.  They go to snapshots, then the worktrees go: go on? "
+                             (drover-fanout-dirty-text dirty)))))
+      (user-error "Fan-out of %s left as it is" title))
+    (drover-fanout-keep-now fanout keeping)))
+
+(defun drover-fanout-keeping (fanout number)
+  "Return what keeping the attempt NUMBER of FANOUT would do, or signal.
+A plist: :kept, the attempt; :others, those going; :dirty, those of them
+whose worktrees hold uncommitted changes, each (ATTEMPT . FILES);
+:marker, the task's heading, or the name of the peer whose heading it
+is, for a fan-out of a peer's task.  A `user-error' tells why it cannot
+be kept."
   (when (eq (plist-get fanout :state) 'kept)
     (user-error "Fan-out of %s is over: attempt %s was kept" (plist-get fanout :title) (plist-get fanout :kept)))
-  (let* ((title (plist-get fanout :title))
-         (kept (or (drover-fanout--attempt fanout number) (user-error "No attempt %d" number)))
+  (let* ((kept (or (drover-fanout--attempt fanout number) (user-error "No attempt %d" number)))
          (_ (unless (and (plist-get kept :worktree) (file-directory-p (plist-get kept :worktree)))
               (user-error "Attempt %d has no worktree to keep" number)))
          (marker (or (plist-get fanout :peer)
                      (drover-task-org-marker (plist-get fanout :task))
-                     (user-error "The heading of task %s is not found" title)))
+                     (user-error "The heading of task %s is not found" (plist-get fanout :title))))
          (others (seq-remove (lambda (attempt) (or (eq attempt kept)
                                                    (memq (plist-get attempt :state) '(discarded))))
-                             (plist-get fanout :attempts)))
-         (_ (unless (y-or-n-p (format "%sKeep attempt %d (%s)? "
-                                      (if others
-                                          (format "Attempt%s %s go: snapshots kept, worktrees removed, branches deleted, sessions archived.  "
-                                                  (if (cdr others) "s" "")
-                                                  (mapconcat (lambda (attempt) (number-to-string (plist-get attempt :n)))
-                                                             others ", "))
-                                        "")
-                                      number (drover-fanout-choice-label (plist-get kept :choice))))
-              (user-error "Fan-out of %s left as it is" title)))
-         (dirty (delq nil (mapcar (lambda (attempt)
-                                    (when-let* ((worktree (plist-get attempt :worktree))
-                                                ((file-directory-p worktree))
-                                                (files (drover-task--dirty-files worktree)))
-                                      (cons attempt files)))
-                                  others)))
-         (_ (when (and dirty
-                       (not (yes-or-no-p
-                             (format "%s uncommitted changes: %s.  They go to snapshots, then the worktrees go: go on? "
-                                     (mapconcat (lambda (entry) (format "Attempt %d has" (plist-get (car entry) :n)))
-                                                dirty "; ")
-                                     (string-join (seq-take (mapcan (lambda (entry) (copy-sequence (cdr entry))) dirty) 6)
-                                                  ", ")))))
-              (user-error "Fan-out of %s left as it is" title)))
+                             (plist-get fanout :attempts))))
+    (list :kept kept :others others :marker marker
+          :dirty (seq-keep (lambda (attempt)
+                             (when-let* ((worktree (plist-get attempt :worktree))
+                                         ((file-directory-p worktree))
+                                         (files (drover-task--dirty-files worktree)))
+                               (cons attempt files)))
+                           others))))
+
+(defun drover-fanout-dirty-text (dirty)
+  "Return DIRTY, attempts and their uncommitted files, as a line."
+  (format "%s uncommitted changes: %s"
+          (mapconcat (lambda (entry) (format "Attempt %d has" (plist-get (car entry) :n))) dirty "; ")
+          (string-join (seq-take (mapcan (lambda (entry) (copy-sequence (cdr entry))) dirty) 6) ", ")))
+
+(defun drover-fanout-keep-now (fanout keeping)
+  "Keep the attempt of FANOUT KEEPING tells, as `drover-fanout-keeping' made it.
+Its uncommitted changes and the others' go to snapshots: asked before."
+  (let* ((title (plist-get fanout :title))
+         (kept (plist-get keeping :kept))
+         (number (plist-get kept :n))
+         (others (plist-get keeping :others))
+         (dirty (plist-get keeping :dirty))
+         (marker (plist-get keeping :marker))
          (description (drover-fanout--describe-attempt fanout kept))
          (sessions (mapcan (lambda (attempt) (drover-fanout--sessions-in (plist-get attempt :worktree))) others)))
     (setf (plist-get fanout :state) 'kept
@@ -1806,28 +2073,28 @@ For a task working in several places drover did not start together."
     fanout))
 
 (defun drover-fanout-compare (task)
-  "Show the attempts of TASK, an ID, compared, in a buffer of their own."
+  "Show the attempts of TASK, an ID, compared, in a buffer of their own.
+Those of a task working on another host, as that host compares them,
+see `drover-remote-fanout-compare'."
   (drover-fanout-mode-ensure)
-  (let* ((fanout (or (drover-fanout-of-task task)
-                     (let* ((marker (or (drover-task-org-marker task) (user-error "The heading of task %s is not found" task)))
-                            (info (drover-task-read marker task))
-                            (there (seq-some (lambda (attempt)
-                                               (let ((host (plist-get attempt :host)))
-                                                 (and host (not (drover-host-local-p host)) host)))
-                                             (plist-get info :attempts))))
-                       (when there
-                         (user-error "The attempts of %s run on %s, which compares and keeps them: open %s there"
-                                     (plist-get info :title) (drover-host-label there)
-                                     (substitute-command-keys "\\[drover-fanout]")))
-                       (if (cdr (plist-get info :attempts))
-                           (drover-fanout--adopt marker info)
-                         (or (drover-fanout--last-of-task task)
-                             (user-error "Task %s works in one place: nothing to compare" (plist-get info :title)))))))
-         (buffer (drover-attempts--buffer task (plist-get fanout :title))))
-    (with-current-buffer buffer
-      (drover-attempts--update))
-    (pop-to-buffer buffer)
-    buffer))
+  (let* ((fanout (drover-fanout-of-task task))
+         (marker (unless fanout
+                   (or (drover-task-org-marker task) (user-error "The heading of task %s is not found" task))))
+         (info (and marker (drover-task-read marker task)))
+         (there (and info (drover-fanout--host-of info))))
+    (if there
+        (progn (require 'drover-remote-fanout)
+               (drover-remote-fanout-compare there task (plist-get info :title)))
+      (let* ((fanout (or fanout
+                         (if (cdr (plist-get info :attempts))
+                             (drover-fanout--adopt marker info)
+                           (or (drover-fanout--last-of-task task)
+                               (user-error "Task %s works in one place: nothing to compare" (plist-get info :title))))))
+             (buffer (drover-attempts--buffer task (plist-get fanout :title))))
+        (with-current-buffer buffer
+          (drover-attempts--update))
+        (pop-to-buffer buffer)
+        buffer))))
 
 (defun drover-attempts--fanout ()
   "Return the fan-out the comparison shows, the latest of its task."
