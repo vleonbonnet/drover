@@ -511,6 +511,13 @@ attempts, and keeps one, the others going, telling the heading here."
                       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                                 ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
                         (drover-remote-fanout-keep))
+                      ;; As the others go there, that host tells it, and the comparison asks anew.
+                      (let ((told nil))
+                        (let ((tell (lambda (host task) (push (list host task) told))))
+                          (advice-add 'drover-remote-fanout-changed :before tell)
+                          (unwind-protect
+                              (should (drover-remote-test-wait (lambda () (member '("agent" "T7-FRESH") told)) 60))
+                            (advice-remove 'drover-remote-fanout-changed tell))))
                       (let ((marker (drover-task-org-marker "T7-FRESH")))
                         (should (drover-remote-test-wait
                                  (lambda () (with-current-buffer (marker-buffer marker)

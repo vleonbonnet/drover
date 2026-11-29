@@ -474,7 +474,8 @@ telling where each works in requests `task-write', which the peer
 writes on the task's heading, kept here until it does (see
 `drover-remote-writes'); a request `fanout' tells such a fan-out drawn
 as here, and checks, diffs, summarizes, keeps and adds its attempts
-for the peer (see `drover-fanout-remote-act').")
+for the peer (see `drover-fanout-remote-act'), telling it in a message
+`fanout-changed' as such a fan-out changes.")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -7083,6 +7084,9 @@ here once listed, or told once started when the wait was stopped."
    ((equal type "cvc") (drover-remote--cv-stop connection (plist-get message :id) nil))
    ((member type '("cvd" "cve"))
     (drover-run-hook-reporting 'drover-remote-conversation-functions peer message))
+   ;; A fan-out a peer runs for this host changed: its comparison asks anew.
+   ((and (equal type "fanout-changed") peer (featurep 'drover-remote-fanout))
+    (drover-remote-fanout-changed (drover-remote--peer-name peer) (plist-get message :task)))
    ((equal type "jobs")
     (when (featurep 'drover-remote-schedule)
       (drover-remote-schedule-on-message peer message))
@@ -7238,6 +7242,7 @@ message `chg'."
 (declare-function drover-task-remote-answer "drover-task" (peer access message reply))
 (declare-function drover-remote-writes-on-write "drover-remote-writes" (name message reply))
 (declare-function drover-remote-writes-deliver "drover-remote-writes" (name))
+(declare-function drover-remote-fanout-changed "drover-remote-fanout" (host task))
 (declare-function drover-fanout-remote-act "drover-fanout" (peer access message reply))
 
 (defun drover-remote--on-task (peer message reply)

@@ -184,6 +184,55 @@ In a comparison whose keys act on them there (see
         (goto-char (point-min))))
     (set-buffer-modified-p nil)))
 
+(defconst drover-remote-fanout-refresh-delay 1.0
+  "Seconds a comparison waits, told its fan-out changed, before asking for it.")
+
+(defvar-local drover-remote-fanout--refresh-timer nil
+  "The timer asking for the fan-out the comparison shows anew, or nil.")
+
+(defun drover-remote-fanout--views (host &optional task)
+  "Return the live comparisons of HOST's fan-outs, of TASK if given."
+  (seq-filter (lambda (buffer)
+                (and (eq (buffer-local-value 'major-mode buffer) 'drover-remote-attempts-mode)
+                     (equal (buffer-local-value 'drover-remote-fanout--host buffer) host)
+                     (or (null task) (equal (buffer-local-value 'drover-attempts--task buffer) task))))
+              (buffer-list)))
+
+(defun drover-remote-fanout--refresh-later (buffer)
+  "Have the comparison BUFFER ask for its fan-out anew, once changes settle.
+After `drover-remote-fanout-refresh-delay' seconds, one asking for
+changes told meanwhile."
+  (with-current-buffer buffer
+    (unless (timerp drover-remote-fanout--refresh-timer)
+      (setq drover-remote-fanout--refresh-timer
+            (run-at-time drover-remote-fanout-refresh-delay nil
+                         (lambda ()
+                           (drover-with-reporting "remote fan-out"
+                             (when (buffer-live-p buffer)
+                               (with-current-buffer buffer
+                                 (setq drover-remote-fanout--refresh-timer nil)
+                                 (drover-remote-fanout-refresh))))))))))
+
+(defun drover-remote-fanout-changed (host task)
+  "Ask anew, soon, for the fan-out HOST runs of TASK, where comparisons show it.
+As HOST told it changed, in a message `fanout-changed'."
+  (when (stringp task)
+    (mapc #'drover-remote-fanout--refresh-later (drover-remote-fanout--views host task))))
+
+(defun drover-remote-fanout--state-changed (peer state)
+  "Ask anew for the fan-outs of PEER the comparisons show, once its STATE is open.
+What changed while it was away was not told.  For
+`drover-remote-state-functions'."
+  (when (eq state 'open)
+    (mapc #'drover-remote-fanout--refresh-later (drover-remote-fanout--views (drover-remote--peer-name peer)))))
+
+(add-hook 'drover-remote-state-functions #'drover-remote-fanout--state-changed)
+
+(defun drover-remote-fanout-unload-function ()
+  "Stop following peers, before drover-remote-fanout is unloaded."
+  (remove-hook 'drover-remote-state-functions #'drover-remote-fanout--state-changed)
+  nil)
+
 (defun drover-remote-fanout--attempt-at-point ()
   "Return the attempt at point, as its host told it, or signal."
   (let ((number (or (drover-attempts--number-at-point) (user-error "No attempt at point"))))
@@ -228,12 +277,7 @@ With ALL, in every attempt's."
 
 (defun drover-remote-fanout--refresh-soon ()
   "Ask the host of the current comparison for its fan-out again in a moment."
-  (let ((buffer (current-buffer)))
-    (run-at-time 1 nil (lambda ()
-                         (drover-with-reporting "remote fan-out"
-                           (when (buffer-live-p buffer)
-                             (with-current-buffer buffer
-                               (drover-remote-fanout-refresh))))))))
+  (drover-remote-fanout--refresh-later (current-buffer)))
 
 (defun drover-remote-fanout-keep ()
   "Have the comparison's host keep the attempt at point: the others go.

@@ -88,6 +88,7 @@
 (declare-function drover-prompt--host-engines "drover-prompt" (host directory &optional wait))
 (declare-function drover-remote-ask-task "drover-remote" (name request callback &optional seconds))
 (declare-function drover-remote-writes-tell "drover-remote-writes" (name task properties note))
+(declare-function drover-remote-writes-changed "drover-remote-writes" (name task))
 (declare-function drover-remote--startable "drover-remote" ())
 (declare-function drover-remote--faced "drover-remote" (value))
 (declare-function drover-remote--wire-id "drover-remote" (id))
@@ -2009,7 +2010,13 @@ on, WHY why it was not renamed, or nil; DESCRIPTION what KEPT came to."
           (current-buffer)))))
 
 (defun drover-attempts--refresh (task &optional changes)
-  "Draw the comparison of TASK again soon, if it is open; with CHANGES, theirs too."
+  "Draw the comparison of TASK again soon, if it is open; with CHANGES, theirs too.
+A fan-out of a peer's task has that peer told, whose comparison asks
+for it anew (see `drover-remote-writes-changed')."
+  (when-let* ((fanout (and task (drover-fanout--last-of-task task)))
+              (peer (plist-get fanout :peer)))
+    (require 'drover-remote-writes)
+    (drover-remote-writes-changed peer task))
   (when-let* ((buffer (and task (drover-attempts--buffer task))))
     (with-current-buffer buffer
       (if changes
