@@ -72,6 +72,9 @@ Return PREDICATE's last value; TIMEOUT defaults to 20 seconds."
 (defvar drover-remote-test--agent nil
   "The process of the agent, or nil.")
 
+(defvar drover-remote-test--agent-directory nil
+  "The directory of the agent, DROVER_AGENT_DIR, or nil.")
+
 (defvar drover-remote-test--agent-output nil
   "What the agent printed, newest first, as lines.")
 
@@ -100,7 +103,11 @@ PEERS is a comma-separated list of the names of hosts it knows.
 Return the agent's registration file once it listens."
   (setq dir (file-name-as-directory (expand-file-name "agent" dir)))
   (make-directory dir t)
-  (setq drover-remote-test--agent-output nil
+  ;; Left by an agent that was killed before it quit.
+  (when (file-exists-p (expand-file-name "quit" dir))
+    (delete-file (expand-file-name "quit" dir)))
+  (setq drover-remote-test--agent-directory dir
+        drover-remote-test--agent-output nil
         drover-remote-test--agent-pending "")
   (let ((process-environment (append (list (concat "DROVER_AGENT_DIR=" dir)
                                            (concat "DROVER_AGENT_HOST=" (or host "agent"))
@@ -131,7 +138,7 @@ Return the agent's registration file once it listens."
   (expand-file-name "server.json" dir))
 
 (defun drover-remote-test-stop-agent ()
-  "Stop the agent, by force if it does not quit.
+  "Stop the agent: asked to quit, through its link or else its file, else killed.
 With DROVER_REMOTE_TEST_DEBUG set, print what it printed."
   (when (getenv "DROVER_REMOTE_TEST_DEBUG")
     (message "agent said:\n%s" (string-join (reverse drover-remote-test--agent-output) "\n")))
@@ -139,9 +146,15 @@ With DROVER_REMOTE_TEST_DEBUG set, print what it printed."
     (when (and (drover-remote--current) (drover-remote-test--agent-connection))
       (ignore-errors (drover-remote-test-command "quit"))
       (drover-remote-test-wait (lambda () (not (process-live-p drover-remote-test--agent))) 5))
+    ;; Its Emacs exits as told, running `kill-emacs-hook', which
+    ;; deletes its temporary files: a signal would skip it on Windows.
+    (when (and drover-remote-test--agent-directory (process-live-p drover-remote-test--agent))
+      (write-region "" nil (expand-file-name "quit" drover-remote-test--agent-directory) nil 'silent)
+      (drover-remote-test-wait (lambda () (not (process-live-p drover-remote-test--agent))) 5))
     (when (process-live-p drover-remote-test--agent)
       (delete-process drover-remote-test--agent)))
-  (setq drover-remote-test--agent nil))
+  (setq drover-remote-test--agent nil
+        drover-remote-test--agent-directory nil))
 
 (defun drover-remote-test--agent-connection ()
   "Return a live connection to the agent's Emacs."
@@ -4798,8 +4811,7 @@ go."
                     (drover-clone session))
                   (should-not opened)
                   (should (seq-find (lambda (line) (string-match-p "has this session already" line)) said)))))
-          (when (process-live-p drover-fake-opencode--server)
-            (delete-process drover-fake-opencode--server))
+          (drover-fake-opencode-stop)
           (when (fboundp 'opencode--service-reset)
             (ignore-errors (opencode--service-reset (opencode-service-get nil)))))))))
 

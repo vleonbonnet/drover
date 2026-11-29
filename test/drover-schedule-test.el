@@ -118,7 +118,9 @@ drawn.  Buffers of sessions BODY makes are killed."
     session))
 
 (defun drover-schedule-test-buffer (&optional id)
-  "Return a buffer of fake session ID, \"fixture\" by default, with a process."
+  "Return a buffer of fake session ID, \"fixture\" by default, with a process.
+The process, a pipe, holds four file descriptors until the buffer is
+killed."
   (let* ((id (or id "fixture"))
          (buffer (generate-new-buffer (concat " *schedule " id "*"))))
     (setf (alist-get id drover-schedule-test-buffers nil nil #'equal) buffer)
@@ -1641,16 +1643,19 @@ prompt or a delivery leading back to the queue would print it all again."
         (let ((id (format "s%d" i)))
           (push (drover-test-session id :engine 'claude-code :engine-id (concat id "-session"))
                 drover-test-sessions)
-          (drover-schedule-test-buffer id)
-          (push (drover-schedule-add (drover-schedule-test-target (concat id "-session"))
-                                     (time-add (current-time) 3600) (format "check %d" i))
+          (push (cons id (drover-schedule-add (drover-schedule-test-target (concat id "-session"))
+                                              (time-add (current-time) 3600) (format "check %d" i)))
                 jobs)
           (drover-schedule-add (drover-schedule-test-target (concat id "-session"))
                                (time-add (current-time) 7200) (format "then %d" i))))
-      ;; Half wait for their sessions to take a prompt.
-      (dolist (job (seq-take jobs 50))
+      ;; Half wait for their sessions to take a prompt.  Only these have
+      ;; a buffer: the process of each holds four descriptors, and macOS
+      ;; allows a process 256 by default.
+      (pcase-dolist (`(,id . ,job) (seq-take jobs 50))
+        (drover-schedule-test-buffer id)
         (drover-schedule--run (plist-get job :id))
         (should (eq (plist-get job :status) 'waiting)))
+      (setq jobs (mapcar #'cdr jobs))
       (let ((job (car jobs)))
         (drover-test-prints-in-proportion
          200 (list (cons "a prompt" job)

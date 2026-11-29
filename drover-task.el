@@ -2396,18 +2396,22 @@ merge."
   "Keep the state of CONTEXT's worktree as a ref, before removing it, for NEXT.
 Its branch's commit when clean; else a commit of every file, untracked
 ones too, made through a temporary index, the branch's commit its
-parent, so that what is discarded can be restored."
+parent, so that what is discarded can be restored.  The index is
+removed however the snapshot ends."
   (let* ((worktree (drover-task--get context :worktree))
          (ref (drover-task--snapshot-name (drover-task--plan context)))
          (index (make-temp-name (expand-file-name "drover-snapshot-index-" temporary-file-directory)))
-         (env (concat "GIT_INDEX_FILE=" index)))
+         (env (concat "GIT_INDEX_FILE=" index))
+         (done (lambda (failure)
+                 (dolist (file (list index (concat index ".lock")))
+                   (when (file-exists-p file) (ignore-errors (delete-file file))))
+                 (funcall next failure))))
     (cl-flet ((update (commit)
                 (drover-task-git worktree (list "update-ref" ref commit)
                                  (lambda (result)
-                                   (when (file-exists-p index) (ignore-errors (delete-file index)))
                                    (if (plist-get result :ok)
-                                       (progn (drover-task--put context :snapshot ref) (funcall next nil))
-                                     (funcall next (concat "keeping a snapshot failed: " (drover-task-git-why result)))))))
+                                       (progn (drover-task--put context :snapshot ref) (funcall done nil))
+                                     (funcall done (concat "keeping a snapshot failed: " (drover-task-git-why result)))))))
               (env-git (arguments callback)
                 (let ((drover-command-environment (list env)))
                   (drover-task-git worktree arguments callback))))
@@ -2416,11 +2420,11 @@ parent, so that what is discarded can be restored."
         (env-git '("read-tree" "HEAD")
                  (lambda (read)
                    (if (not (plist-get read :ok))
-                       (funcall next (concat "snapshot: " (drover-task-git-why read)))
+                       (funcall done (concat "snapshot: " (drover-task-git-why read)))
                      (env-git '("add" "--all")
                               (lambda (added)
                                 (if (not (plist-get added :ok))
-                                    (funcall next (concat "snapshot: " (drover-task-git-why added)))
+                                    (funcall done (concat "snapshot: " (drover-task-git-why added)))
                                   (env-git '("write-tree")
                                            (lambda (tree)
                                              (if-let* ((sha (and (plist-get tree :ok) (drover-task-git-line tree))))
@@ -2431,8 +2435,8 @@ parent, so that what is discarded can be restored."
                                                                     (if-let* ((commit (and (plist-get commit :ok)
                                                                                            (drover-task-git-line commit))))
                                                                         (update commit)
-                                                                      (funcall next (concat "snapshot: " (drover-task-git-why commit))))))
-                                               (funcall next (concat "snapshot: " (drover-task-git-why tree))))))))))))))))
+                                                                      (funcall done (concat "snapshot: " (drover-task-git-why commit))))))
+                                               (funcall done (concat "snapshot: " (drover-task-git-why tree))))))))))))))))
 
 (defun drover-task--step-teardown (context next)
   "Run the teardown of the repository of CONTEXT in its worktree, for NEXT.

@@ -419,6 +419,8 @@ event naming it, as the service appends them."
                               :family 'ipv4 :noquery t :coding 'binary
                               :filter #'drover-fake-opencode--filter
                               :sentinel #'ignore))
+  ;; The connections it accepts inherit the mark, for the stop.
+  (process-put drover-fake-opencode--server 'drover-fake-opencode t)
   (let ((file (expand-file-name "service.json" directory)))
     (with-temp-file file
       (insert (json-serialize `((id . "svc_fake") (version . "2.0.0-fake")
@@ -427,6 +429,14 @@ event naming it, as the service appends them."
                                 (pid . ,(emacs-pid))
                                 (password . ,drover-fake-opencode--password)))))
     file))
+
+(defun drover-fake-opencode-stop ()
+  "Stop the service, its connections too, which outlive the listening process."
+  (dolist (process (process-list))
+    (when (process-get process 'drover-fake-opencode)
+      (delete-process process)))
+  (setq drover-fake-opencode--server nil
+        drover-fake-opencode--streams nil))
 
 (defun drover-fake-opencode-port ()
   "Return the port the service listens on."

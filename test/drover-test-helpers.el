@@ -57,13 +57,23 @@
 ;; Nor read what sessions changed, but in the tests of `drover-changes'.
 (setq drover-changes-prefetch-function nil)
 
+(defun drover-test-temporary-file (prefix &optional directory)
+  "Return a new temporary file named from PREFIX, a directory if DIRECTORY.
+It is deleted as this Emacs exits, as it does once its tests ran,
+whether they passed or not; failing to delete it is told, and lets
+Emacs exit."
+  (let ((file (make-temp-file prefix directory)))
+    (add-hook 'kill-emacs-hook
+              (lambda ()
+                (with-demoted-errors "Could not delete a test's temporary file: %s"
+                  (if directory (delete-directory file t) (delete-file file)))))
+    file))
+
 ;; No test may touch the user's state.  Models are not remembered unless
 ;; a test asks for it, so that tests of sources see their answers alone,
 ;; and the state directory is a temporary one.
-(setq drover-remember-models nil
-      drover-state-directory (make-temp-file "drover-test-state" t))
-(let ((directory drover-state-directory))
-  (add-hook 'kill-emacs-hook (lambda () (delete-directory directory t))))
+(setopt drover-remember-models nil
+        drover-state-directory (drover-test-temporary-file "drover-test-state" t))
 
 ;; Nor take the name of the machine running them for this host's:
 ;; fixtures name other hosts, such as "core", and on a machine of that
@@ -75,6 +85,10 @@
 (setq drover-transcript-engines nil
       drover--front-end-backends nil)
 
+;; Nor run the user's OpenCode CLI, which opencode.el asks its version:
+;; it unpacks its runtime in the temporary directory.
+(setopt opencode-command "drover-test-no-opencode")
+
 ;; Nor ask a model how a repository works, but in the tests stubbing one.
 (defvar drover-repo-generate-function)
 (setq drover-repo-generate-function (lambda (_prompt _system callback)
@@ -82,11 +96,10 @@
 
 ;; Nor the conversations the engines recorded: their homes are empty
 ;; directories, but in the tests binding others.
-(let ((home (make-temp-file "drover-test-home" t)))
-  (setq drover-claude-code-home (expand-file-name "claude" home)
-        drover-codex-home (expand-file-name "codex" home)
-        drover-claude-code-agents-interval nil)
-  (add-hook 'kill-emacs-hook (lambda () (delete-directory home t))))
+(let ((home (drover-test-temporary-file "drover-test-home" t)))
+  (setopt drover-claude-code-home (expand-file-name "claude" home)
+          drover-codex-home (expand-file-name "codex" home)
+          drover-claude-code-agents-interval nil))
 
 ;;;; The fake backend
 
