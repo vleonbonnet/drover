@@ -157,7 +157,8 @@
           (warnings nil))
       (require 'drover-schedule)
       (cl-letf (((symbol-function 'drover-schedule-session-target)
-                 (lambda (_) (user-error "Session a does not know its conversation's identifier yet")))
+                 ;; As an argument: `user-error' curves the quotes of its format, by the locale.
+                 (lambda (_) (user-error "%s" "Session a does not know its conversation's identifier yet")))
                 ((symbol-function 'drover-warn) (lambda (format &rest args) (push (apply #'format format args) warnings))))
         (should-not (drover-pending-queue session "Go")))
       (should (equal warnings '("Could not queue the prompt for Session a: Session a does not know its conversation's identifier yet; it is in the kill ring"))))))
