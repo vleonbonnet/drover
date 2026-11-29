@@ -2466,9 +2466,9 @@ its session showed as working, as chosen with J, its turn done."
 (ert-deftest drover-test-session-record-keeps-its-layout ()
   "New slots of the session record come last, after those compiled code reads."
   (let ((slots (mapcar #'car (cdr (cl-struct-slot-info 'drover-session)))))
-    (should (equal (last slots 15) '(agent-display context-estimated archived host origin stale default-branch
+    (should (equal (last slots 16) '(agent-display context-estimated archived host origin stale default-branch
                                                    brief brief-recap changes brief-session notify background
-                                                   background-work turn)))
+                                                   background-work turn task-id)))
     (should (equal (seq-take slots 4) '(backend id title directory)))))
 
 (ert-deftest drover-test-format-tokens ()

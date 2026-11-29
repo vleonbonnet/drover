@@ -911,5 +911,137 @@ prompt (see `drover-session-first-prompt')."
                            "Merge fix-the-login: Fix the login"))
             (should (= (length (seq-filter (lambda (call) (eq (car call) :archive)) drover-test-calls)) 2))))))))
 
+;;;; Sweeping
+
+(defun drover-task-test-swept (checkout)
+  "Return the worktrees of CHECKOUT a sweep of this host lists, by their directories' names."
+  (let ((found (drover-task-test-call #'drover-task-sweep-list)))
+    (mapcar (lambda (worktree)
+              (cons (file-name-nondirectory (directory-file-name (plist-get worktree :path))) worktree))
+            (cdr (seq-find (lambda (entry) (drover-task-same-file-p (car entry) checkout)) found)))))
+
+(ert-deftest drover-task-test-sweep-lists ()
+  "A sweep lists the linked worktrees of the repositories, never the main checkout, and what each is."
+  (drover-test-with-backend nil
+    (drover-task-test-with-repo
+      (let* ((plan (car (drover-task-test-prepare (drover-task-test-plan checkout))))
+             (worktree (plist-get plan :worktree))
+             (gone (expand-file-name "gone/" root)))
+        (drover-task-test-git checkout "worktree" "add" "-q" "--detach" (expand-file-name "agents/" root))
+        (drover-task-test-git checkout "worktree" "add" "-q" "-b" "gone" gone)
+        (drover-task-test-git checkout "worktree" "lock" "--reason" "kept for later" (expand-file-name "agents/" root))
+        (delete-directory gone t)
+        (let ((swept (drover-task-test-swept checkout)))
+          (should (equal (sort (mapcar #'car swept) #'string<)
+                         (sort (list "agents" "gone" (file-name-nondirectory (directory-file-name worktree)))
+                               #'string<)))
+          (let ((task (alist-get (file-name-nondirectory (directory-file-name worktree)) swept nil nil #'equal)))
+            (should (equal (plist-get task :task) "TASK-1"))
+            (should (equal (plist-get task :branch) (plist-get plan :branch)))
+            (should (equal (drover-task--sweep-verdict task) "task TASK-1"))
+            (puthash "TASK-1" (list :id "TASK-1" :title "Fix the login" :done t) drover-task--infos)
+            (should (equal (drover-task--sweep-verdict task) "its task Fix the login is done: finish it")))
+          (let ((agents (alist-get "agents" swept nil nil #'equal)))
+            (should-not (plist-get agents :branch))
+            (should (equal (plist-get agents :locked) "kept for later"))
+            (should (equal (drover-task--sweep-verdict agents) "locked: kept for later")))
+          (let ((gone (alist-get "gone" swept nil nil #'equal)))
+            (should (plist-get gone :gone))
+            (should (plist-get gone :prunable))
+            (should (equal (drover-task--sweep-verdict gone) "prunable: its directory is gone"))))
+        ;; What travels to a peer comes back as it was.
+        (let ((found (drover-task-test-call #'drover-task-sweep-list)))
+          (should (equal (drover-task--sweep-unwire
+                          (plist-get (json-parse-string (json-serialize (list :repos (drover-task--sweep-wire found)))
+                                                        :object-type 'plist :array-type 'array
+                                                        :false-object :false :null-object nil)
+                                     :repos))
+                         found))
+          (should (equal (drover-task--sweep-unwire (list :x)) nil))
+          (should (equal (drover-task--sweep-unwire [(:checkout "/r/" :worktrees [(:path 3) (:path "/r/w/" :task 7)])])
+                         '(("/r/" (:path "/r/w/" :branch nil :locked nil :prunable nil :gone nil :task nil))))))))))
+
+(ert-deftest drover-task-test-sweep-removes ()
+  "A worktree a sweep lists goes as finishing cleans up: told its changes first, then kept in a snapshot.
+Its teardown runs; its branch goes once merged; a worktree whose
+directory is gone goes alike; nothing else is removed."
+  (drover-test-with-backend nil
+    (drover-task-test-with-repo
+      (let* ((plan (car (drover-task-test-prepare (drover-task-test-plan checkout))))
+             (worktree (plist-get plan :worktree))
+             (branch (plist-get plan :branch))
+             (agents (expand-file-name "agents/" root))
+             (gone (expand-file-name "gone/" root))
+             (warned nil))
+        (drover-task-test-git checkout "worktree" "add" "-q" "--detach" agents)
+        (drover-task-test-git checkout "worktree" "add" "-q" "-b" "gone" gone)
+        (delete-directory gone t)
+        (drover-task-test-commit worktree "started.txt" "started\n" "Started")
+        (drover-test-write (expand-file-name "draft.txt" worktree) "draft\n")
+        (cl-letf (((symbol-function 'drover-warn) (lambda (&rest args) (push (apply #'format args) warned))))
+          ;; Its changes told, nothing done.
+          (should (equal (drover-task-test-call #'drover-task-sweep-remove checkout worktree nil)
+                         '(:dirty ("draft.txt"))))
+          (should (file-exists-p (expand-file-name "draft.txt" worktree)))
+          ;; Agreed: kept in a snapshot, its teardown run, removed, its branch kept.
+          (let ((outcome (drover-task-test-call #'drover-task-sweep-remove checkout worktree
+                                                '(:discard t :teardown ("exit 3")))))
+            (should-not (plist-get outcome :failure))
+            (should (plist-get outcome :removed))
+            (should (string-match-p (format "snapshot refs/drover/snapshots/%s" branch) (plist-get outcome :note)))
+            (should (string-match-p (format "branch %s kept" branch) (plist-get outcome :note)))
+            (should-not (file-exists-p worktree))
+            (should (equal (drover-task-test-git checkout "show" (concat "refs/drover/snapshots/" branch ":draft.txt"))
+                           "draft"))
+            (should (seq-find (lambda (line) (string-prefix-p "Teardown of" line)) warned))))
+        ;; Its directory gone: what Git keeps of it goes, its branch merged deleted.
+        (let ((outcome (drover-task-test-call #'drover-task-sweep-remove checkout gone nil)))
+          (should (plist-get outcome :removed))
+          (should (string-match-p "branch gone deleted" (plist-get outcome :note)))
+          (should-not (drover-task-test-worktree checkout gone)))
+        ;; Never the main checkout, nor a repository no sweep lists.
+        (should (string-match-p "is no worktree of"
+                                (plist-get (drover-task-test-call #'drover-task-sweep-remove checkout checkout '(:discard t))
+                                           :failure)))
+        (should (string-match-p "no repository this host sweeps"
+                                (plist-get (drover-task-test-call #'drover-task-sweep-remove root agents '(:discard t))
+                                           :failure)))
+        (should (file-directory-p agents))))))
+
+(ert-deftest drover-task-test-sweep-list-removes-at-point ()
+  "The list of a sweep removes the worktree at point once the user agreed, and lists again."
+  (drover-test-with-backend nil
+    (drover-task-test-with-repo
+      (let ((agents (expand-file-name "agents/" root))
+            (asked nil))
+        (drover-task-test-git checkout "worktree" "add" "-q" "--detach" agents)
+        (cl-letf (((symbol-function 'display-buffer) #'ignore)
+                  ((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) t)))
+          (drover-task-sweep)
+          (with-current-buffer drover-task--sweep-buffer
+            (unwind-protect
+                (progn
+                  (should (derived-mode-p 'drover-task-sweep-mode))
+                  (drover-task-test-wait (lambda () (save-excursion (goto-char (point-min))
+                                                                    (search-forward "agents" nil t))))
+                  (goto-char (point-min))
+                  (search-forward "agents")
+                  (should (equal (nth 2 (get-text-property (point) 'drover-task-sweep))
+                                 (seq-find (lambda (worktree) (string-suffix-p "agents/" (plist-get worktree :path)))
+                                           (cdr (car (plist-get (alist-get nil drover-task--sweep-hosts) :found))))))
+                  (let ((inhibit-message t))
+                    (drover-task-sweep-remove-at-point))
+                  (should (string-match-p "Remove the worktree .*agents" (car asked)))
+                  (drover-task-test-wait (lambda () (not (file-exists-p agents))))
+                  (should-not (file-exists-p agents))
+                  (drover-task-test-wait (lambda () (and (plist-get (alist-get nil drover-task--sweep-hosts) :found)
+                                                         (save-excursion (goto-char (point-min))
+                                                                         (search-forward "No worktree may go" nil t)))))
+                  (goto-char (point-min))
+                  (should (search-forward "No worktree may go" nil t))
+                  (goto-char (point-min))
+                  (should-error (drover-task-sweep-remove-at-point) :type 'user-error))
+              (kill-buffer))))))))
+
 (provide 'drover-task-test)
 ;;; drover-task-test.el ends here

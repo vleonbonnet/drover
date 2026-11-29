@@ -308,16 +308,18 @@ buffer."
     (or drover-view-p (bound-and-true-p drover-prompt-mode))))
 
 (defun drover--quiet-buffers (&optional any)
-  "Return the buffers of the quiet sessions of this host, in the backends' order.
+  "Return the buffers of the quiet sessions, in the backends' order.
 A quiet session is one that does not need the user, its status not one
 of `drover-attention-statuses': idle, working or retrying.  Its buffer
 is the one its backend shows it in (see `drover-session-buffer').  A
 buffer showing a session that needs the user too is left out, and so
 are the buffers of a conversation one backend tells needs the user,
-whatever another backend showing it tells.  Sessions of other hosts
-have no buffer here, and drover's lists and prompt are never among
-them.  With ANY non-nil, return non-nil once one is found, without
-looking for the others, as the dispatch menu asks whenever it opens.
+whatever another backend showing it tells.  The buffer of a session of
+another host is the one showing it here, its terminal mirrored or its
+OpenCode buffer (see `drover-remote-mode'), and drover's lists and
+prompt are never among them.  With ANY non-nil, return non-nil once
+one is found, without looking for the others, as the dispatch menu
+asks whenever it opens.
 
 The sessions are the records of the index, as backends last reported
 them, those of several backends showing one conversation each (see
@@ -333,13 +335,14 @@ than the rest of the menu."
                                         (session (drover-find (car key) (cdr key))))
                               (list (cons key session))))
                           drover--closing))
+         (shown (drover-backends-buffers))
          (busy (make-hash-table :test #'eq))
          (conversations (make-hash-table :test #'equal))
          (candidates nil))
     ;; Those needing the user first, few: what they show is left out.
     (cl-flet ((note-busy (_key session)
-                (when (and (drover-session-attention-p session) (not (drover-session-host session)))
-                  (when-let* ((buffer (drover-session-buffer session)))
+                (when (drover-session-attention-p session)
+                  (when-let* ((buffer (drover-session-buffer-among session shown)))
                     (puthash buffer t busy))
                   (when-let* ((key (drover-session-engine-key session)))
                     (puthash key t conversations)))))
@@ -347,8 +350,8 @@ than the rest of the menu."
       (pcase-dolist (`(,key . ,session) closing)
         (note-busy key session)))
     (cl-flet ((take-quiet (key session)
-                (when-let* (((not (or (drover-session-attention-p session) (drover-session-host session))))
-                            (buffer (drover-session-buffer session))
+                (when-let* (((not (drover-session-attention-p session)))
+                            (buffer (drover-session-buffer-among session shown))
                             ((not (gethash buffer busy)))
                             ((not (when-let* ((engine (drover-session-engine-key session)))
                                     (gethash engine conversations))))
@@ -462,10 +465,11 @@ non-nil when WINDOW went or shows another buffer."
     changed))
 
 (defun drover-bury-quiet-sessions ()
-  "Bury the buffers of the sessions of this host that do not need you.
+  "Bury the buffers of the sessions that do not need you.
 Those are the sessions whose status is not one of
 `drover-attention-statuses', idle, working or retrying, of every
-backend (see `drover--quiet-buffers').  Each buffer goes to the end of
+backend, those of other hosts in the buffers showing them here (see
+`drover--quiet-buffers').  Each buffer goes to the end of
 the buffer list, as `bury-buffer' puts it.  A window showing one is quit
 as `quit-window' quits it, but burying the buffer, never killing it:
 as its `quit-restore' parameters tell, a window or frame made for the
@@ -509,34 +513,60 @@ Tell how many sessions were buried and how many windows restored."
            (cdr (assoc (completing-read prompt labels nil t) labels)))))))
 
 (defvar drover-new-session-elsewhere-function nil
-  "Function starting a session on a host chosen among this one and others, or nil.
-`drover-remote-mode' sets it; it takes the session at point, or nil.")
+  "Function starting a session on another host, or nil.
+`drover-remote-mode' sets it.  It takes a SESSION, the one at point, or
+nil, and LIKE: nil to choose the host first, this one or another
+starting sessions for it, SESSION's first; non-nil to start one like
+SESSION, of another host, on that host, in its directory, of its
+engine, asking nothing.")
 
 (defun drover-new-session (directory backend &optional elsewhere)
   "Start a session of BACKEND in DIRECTORY.
-Interactively, DIRECTORY is the directory of the session at point, or
-`default-directory' without one or for a session of another host, and
-BACKEND the backend of that session, or the backend that starts
-sessions, chosen among several.  With a prefix argument, ELSEWHERE,
-the host is chosen first, this one or another starting sessions for it
-\=(see `drover-new-session-elsewhere-function'), the session at point's
-first: on another, among the sessions it starts, in a directory of its."
+Interactively, on a session of this host, DIRECTORY is its directory
+and BACKEND its backend, or the backend that starts sessions, chosen
+among several; without a session, DIRECTORY is `default-directory'.
+On a session of another host, ELSEWHERE is that session: the new one
+starts on its host, in its directory there, running its engine, opened
+here once started, as the prompt starts one on another host.  With a
+prefix argument, ELSEWHERE is t: the host is chosen first, this one or
+another starting sessions for it, the session at point's first; on
+another, among the sessions it starts, in a directory of its (see
+`drover-new-session-elsewhere-function')."
   (interactive
-   (if current-prefix-arg
-       (list nil nil t)
-     (let ((session (drover-session-at-point t)))
-       (list (or (and session (drover-session-local-directory session)) default-directory)
-             (if (and session (drover-supports-p session :new))
-                 (drover-session-backend session)
-               (drover--read-backend :new "Start a session of: "))))))
-  (if elsewhere
-      (if (functionp drover-new-session-elsewhere-function)
-          (funcall drover-new-session-elsewhere-function (drover-session-at-point t))
-        (user-error "No other host starts sessions: enable `drover-remote-mode'"))
+   (let ((session (drover-session-at-point t)))
+     (cond
+      (current-prefix-arg (list nil nil t))
+      ((and session (drover-session-host session)) (list nil nil session))
+      (t (drover--new-session-arguments session)))))
+  (cond
+   (elsewhere
+    (unless (functionp drover-new-session-elsewhere-function)
+      (user-error "No other host starts sessions: enable `drover-remote-mode'"))
+    (if (drover-session-p elsewhere)
+        (funcall drover-new-session-elsewhere-function elsewhere t)
+      (funcall drover-new-session-elsewhere-function (drover-session-at-point t) nil)))
+   (t
     (let ((start (drover-backend-property backend :new)))
       (unless (functionp start)
         (user-error "%s cannot start sessions" (drover-backend-label backend)))
-      (funcall start directory))))
+      (funcall start directory)))))
+
+(defun drover--new-session-arguments (session)
+  "Return where a session started here like SESSION goes, (DIRECTORY BACKEND).
+SESSION's directory and backend, when SESSION is this host's and its
+backend starts sessions; else `default-directory', and the backend
+starting sessions, chosen among several.  SESSION may be nil."
+  (let ((own (and session (not (drover-session-host session)) session)))
+    (list (or (and own (drover-session-local-directory own)) default-directory)
+          (if (and own (drover-supports-p own :new))
+              (drover-session-backend own)
+            (drover--read-backend :new "Start a session of: ")))))
+
+(defun drover-new-session-here (&optional session)
+  "Start a session on this host, as `drover-new-session' does without another.
+In SESSION's directory, of its backend, when SESSION is this host's;
+else in `default-directory' (see `drover--new-session-arguments')."
+  (apply #'drover-new-session (drover--new-session-arguments session)))
 
 ;;;; Projects
 
@@ -995,6 +1025,8 @@ That is in an Org buffer other than drover's prompt, which is one too:
 
 (defvar drover-session-task-function)
 
+(declare-function drover-remote-host-capable-p "drover-remote" (name capability))
+
 (defun drover-dispatch-task-p ()
   "Return non-nil when the dispatch menu may start, continue or finish a task.
 That is on an Org heading, in a buffer other than drover's prompt, or
@@ -1008,11 +1040,15 @@ buffer."
 
 (defun drover-dispatch-goal-p ()
   "Return non-nil when the dispatch menu may set a goal, or act on one.
-On an Org heading, a task, or on a session at point, of this host:
-another host runs its own sessions' goals."
+On an Org heading, a task, or on a session at point: of this host, or
+of another host running goals for this one, connected, which runs the
+session's goal there (see `drover-remote-host-capable-p')."
   (or (drover-dispatch-org-task-p)
       (when-let* ((session (drover-dispatch-session)))
-        (not (drover-session-host session)))))
+        (if-let* ((host (drover-session-host session)))
+            (and (fboundp 'drover-remote-host-capable-p)
+                 (drover-remote-host-capable-p host "goals"))
+          t))))
 
 (defun drover-dispatch-task-link-p ()
   "Return non-nil when the dispatch menu may link a session to a task.

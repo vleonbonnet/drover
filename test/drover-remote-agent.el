@@ -1003,9 +1003,10 @@ noted, and their cancellations."
                             :codex (seq-count (lambda (session) (eq (drover-session-backend session) 'codex))
                                               (drover-index-sessions)))))
       ("oc-add"
-       ;; Sessions of the fake OpenCode service, as (ID TITLE).
+       ;; Sessions of the fake OpenCode service, as (ID TITLE), or
+       ;; (ID TITLE DIRECTORY) for one running there.
        (seq-doseq (pair (plist-get args :sessions))
-         (drover-fake-opencode-add (aref pair 0) (aref pair 1))
+         (drover-fake-opencode-add (aref pair 0) (aref pair 1) (and (length> pair 2) (aref pair 2)))
          (drover-backend-changed 'opencode (aref pair 0)))
        (drover-changed-now)
        (funcall reply (list :ok t)))

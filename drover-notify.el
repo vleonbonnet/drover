@@ -20,11 +20,16 @@
 
 ;;; Commentary:
 
-;; `drover-notify-mode' tells on the desktop of this host's sessions as
+;; `drover-notify-mode' tells on the desktop of the sessions listed as
 ;; they come to need you: waiting on a request, their turn failed, or
 ;; ended unseen.  Only the sessions you chose to be notified of do (see
 ;; `drover-toggle-notify', `!' on a session), none by default: the count
-;; of the mode line and the list tell of every one already.
+;; of the mode line and the list tell of every one already.  Those of
+;; other hosts are told too, as their records tell them, the choice
+;; their owner's: the owner tells its own desktop and phones, another
+;; screen, and nothing is told twice here of one change, nor again once
+;; a host not heard from for a while is back, its session needing you
+;; as it did.
 ;;
 ;; It follows `drover-changed-hook', as the count and the pushes to
 ;; phones do, so that the sessions of every front end are told alike,
@@ -63,7 +68,9 @@ It is called with a plist:
  :status   its status: `waiting', `failed' or `done'
  :kind     for a session waiting, the kind of its oldest request,
            `permission' or `question'; else nil
- :title    the session's title, on a line
+ :title    the session's title, on a line, and the host owning it
+           for a session of another host
+ :host     the name of the host owning the session, nil for this one
  :body     why it needs you, on a line
  :engine   the engine running it, a symbol, or nil
  :buffer   the buffer you answer it in, or nil
@@ -73,6 +80,15 @@ It returns a function of no argument removing the notification, which
 drover calls once the session no longer needs you; any other value when
 it cannot be removed."
   :type '(choice (function-item drover-notify-native) function)
+  :group 'drover)
+
+(defcustom drover-notify-unheard-wait 120
+  "Seconds the notifications of a session whose backend went wait for it.
+A backend registered anew, as the proxy of another host is once the
+remote layer restarts, lists its sessions again: needing you as before,
+they are not told again.  One not back by then has its notifications
+removed."
+  :type 'number
   :group 'drover)
 
 (defcustom drover-notify-delay 1
@@ -96,12 +112,15 @@ A session you look at is not told: you see it already.")
          :documentation "The layouts of the types it was made of.")
   (started nil :documentation "When the mode started, a float time.")
   (needs (make-hash-table :test #'equal)
-         :documentation "This host's sessions needing you, told or not: signatures by key.")
+         :documentation "The sessions needing you, told or not: signatures by key.")
   (shown (make-hash-table :test #'equal)
          :documentation "What was told, (SIGNATURE . REMOVE) by key; REMOVE nil when untold.")
   (pending (make-hash-table :test #'equal)
            :documentation "What is to be told, (SIGNATURE . DUE) by key.")
-  (timer nil :documentation "Timer telling what is due."))
+  (timer nil :documentation "Timer telling what is due.")
+  (gone (make-hash-table :test #'equal)
+        :documentation "Sessions whose backend went, by key: when it went, a float time.")
+  (gone-timer nil :documentation "Timer forgetting the sessions whose backend did not come back."))
 
 (drover-note-layout 'drover-notify--state)
 
@@ -119,18 +138,15 @@ A session you look at is not told: you see it already.")
 
 ;;;; What needs you
 
-(defun drover-notify--needing (key)
-  "Return the record of this host's session KEY when it needs you, else nil.
-A session of this host's own backends, the one listed of its
-conversation, whose status needs you, and at the top of its tree or
-waiting itself, as the phones are pushed (see `drover-remote-push')."
-  (when-let* ((record (drover-index-session key))
-              ((drover-own-session-p record))
-              ((drover-index-listed-p key record))
-              ((memq (drover-session-status record) drover-attention-statuses))
-              ((or (eq (drover-session-status record) 'waiting)
-                   (null (drover-index-parent key)))))
-    record))
+(defun drover-notify--unheard-p (key)
+  "Return non-nil when the host or backend of the session KEY is not heard now.
+Its record is as its host last told it (see `drover-session-stale'),
+or its backend is not registered now, as the proxy of another host
+while the remote layer restarts: what was told of it stands, until its
+host or its backend tells more."
+  (if-let* ((record (drover-index-session key)))
+      (drover-session-stale record)
+    (not (memq (car key) (drover-backends)))))
 
 (defun drover-notify-looking-p (session)
   "Return non-nil when you look at SESSION.
@@ -161,11 +177,61 @@ Emacs starts, or one whose status tells no start."
 (defun drover-notify--consider (state key)
   "Bring what STATE tells of session KEY up to date with the session.
 A session needing you otherwise than STATE noted it before is told
-once due, if you chose so; otherwise, what it was told goes."
+once due, if you chose so; otherwise, what it was told goes.  A
+session of a host not heard from is left as it was noted, so that it
+is not told again once its host is back, needing you as before."
+  (cond
+   ((not (drover-notify--unheard-p key))
+    (when (gethash key (drover-notify--state-gone state))
+      (remhash key (drover-notify--state-gone state))
+      (when (and (zerop (hash-table-count (drover-notify--state-gone state)))
+                 (drover-notify--state-gone-timer state))
+        (cancel-timer (drover-notify--state-gone-timer state))
+        (setf (drover-notify--state-gone-timer state) nil)))
+    (drover-notify--consider-heard state key))
+   ((drover-index-session key))
+   ((or (gethash key (drover-notify--state-needs state)) (gethash key (drover-notify--state-shown state))
+        (gethash key (drover-notify--state-pending state)))
+    (unless (gethash key (drover-notify--state-gone state))
+      (puthash key (float-time) (drover-notify--state-gone state))
+      (drover-notify--schedule-forget state)))))
+
+(defun drover-notify--schedule-forget (state)
+  "Arm STATE's timer forgetting the sessions whose backend did not come back."
+  (unless (drover-notify--state-gone-timer state)
+    (setf (drover-notify--state-gone-timer state)
+          (run-at-time drover-notify-unheard-wait nil
+                       (let ((link (drover-link state)))
+                         (lambda ()
+                           (drover-with-reporting "notifications"
+                             (let ((state (drover-linked link)))
+                               (setf (drover-notify--state-gone-timer state) nil)
+                               (when (eq state (drover-notify--current))
+                                 (drover-notify--forget state))))))))))
+
+(defun drover-notify--forget (state)
+  "Forget in STATE the sessions whose backend went and is not back in time.
+Their notifications are removed; those still waiting are looked at later."
+  (let ((now (float-time))
+        (gone (drover-notify--state-gone state))
+        (due nil))
+    (maphash (lambda (key since) (when (>= (- now since) (- drover-notify-unheard-wait 0.05)) (push key due)))
+             gone)
+    (dolist (key due)
+      (remhash key gone)
+      (unless (memq (car key) (drover-backends))
+        (drover-notify--consider-heard state key)))
+    (when (> (hash-table-count gone) 0)
+      (drover-notify--schedule-forget state))
+    (drover-notify--schedule state)))
+
+(defun drover-notify--consider-heard (state key)
+  "Bring what STATE tells of session KEY, its host heard from, up to date.
+See `drover-notify--consider'."
   (let* ((needs (drover-notify--state-needs state))
          (shown (drover-notify--state-shown state))
          (pending (drover-notify--state-pending state))
-         (record (drover-notify--needing key))
+         (record (drover-index-needing key))
          (signature (and record (drover-session-need-signature record)))
          (before (gethash key needs)))
     (if signature
@@ -200,7 +266,7 @@ once due, if you chose so; otherwise, what it was told goes."
   (drover-notify--schedule state))
 
 (defun drover-notify--changed ()
-  "Follow the changes of this host's sessions, as `drover-changed-sessions' tells.
+  "Follow the changes of sessions, as `drover-changed-sessions' tells.
 For `drover-changed-hook'."
   (drover-with-reporting "notifications"
     (when-let* ((state (drover-notify--current)))
@@ -228,7 +294,9 @@ For `drover-changed-hook'."
                                    (drover-notify--deliver state)))))))))))
 
 (defun drover-notify--deliver (state)
-  "Tell what STATE has due: the sessions still needing you as noted, unseen."
+  "Tell what STATE has due: the sessions still needing you as noted, unseen.
+A session whose host went unheard meanwhile is told once its host is
+back, if it needs you still: it is noted needing you no more."
   (let ((now (float-time))
         (pending (drover-notify--state-pending state))
         (due nil))
@@ -236,7 +304,9 @@ For `drover-changed-hook'."
              pending)
     (pcase-dolist (`(,key . ,signature) due)
       (remhash key pending)
-      (when-let* ((record (drover-notify--needing key))
+      (when (drover-notify--unheard-p key)
+        (remhash key (drover-notify--state-needs state)))
+      (when-let* ((record (drover-index-needing key))
                   ((equal (drover-session-need-signature record) signature))
                   ((drover-notify-p record)))
         (drover-notify--remove state key)
@@ -271,7 +341,12 @@ For `drover-changed-hook'."
           :status status
           :kind (and (eq status 'waiting) request
                      (if (eq (plist-get request :kind) 'question) 'question 'permission))
-          :title (drover-bound-line (format "%s" (drover-session-display-title record)) 120)
+          :title (drover-bound-line
+                  (if-let* ((host (drover-session-host record)))
+                      (format "%s · %s" (drover-session-display-title record) (drover-host-label host))
+                    (format "%s" (drover-session-display-title record)))
+                  120)
+          :host (drover-session-host record)
           :body (drover-notify--body record)
           :engine (drover-session-engine record)
           :buffer (drover-session-buffer (drover-attention-target record))
@@ -310,8 +385,10 @@ in the echo area without them."
 
 ;;;###autoload
 (define-minor-mode drover-notify-mode
-  "Tell on the desktop of this host's sessions as they come to need you.
-A session waiting on a request, whose turn failed or ended unseen is
+  "Tell on the desktop of the sessions listed as they come to need you.
+This host's sessions and those of the other hosts it follows (see
+`drover-remote-mode'), their owners telling their own desktops too.  A
+session waiting on a request, whose turn failed or ended unseen is
 told through `drover-notify-function' once it stood so
 `drover-notify-delay' seconds, unless you look at it, and its
 notification goes once it no longer needs you.  Only the sessions you
@@ -323,8 +400,9 @@ removes what it told."
   :global t
   :group 'drover
   (when-let* ((state (drover-notify--current)))
-    (when (drover-notify--state-timer state)
-      (cancel-timer (drover-notify--state-timer state)))
+    (dolist (timer (list (drover-notify--state-timer state) (drover-notify--state-gone-timer state)))
+      (when timer
+        (cancel-timer timer)))
     (dolist (key (hash-table-keys (drover-notify--state-shown state)))
       (drover-notify--remove state key)))
   (setq drover-notify--state nil)

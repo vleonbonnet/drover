@@ -392,22 +392,33 @@ conversation, to tell (see `drover-session-first-prompt')."
   "The task of each record, as (GENERATION . ID), by record.
 Views ask for it several times per row as they draw.")
 
+(defvar drover-task-changed-hook nil
+  "Hook run once the tasks sessions serve may have changed.
+As a session is linked to a task, a task starts one, a worktree's
+marker is written or first prompts are read: the records did not
+change, which `drover-changed-hook' would tell.  `drover-remote-mode'
+tells its peers the tasks of the sessions it serves then.")
+
 (defun drover-task--changed ()
-  "Note that the tasks of sessions may have changed."
-  (cl-incf drover-task--generation))
+  "Note that the tasks of sessions may have changed, running the hook."
+  (cl-incf drover-task--generation)
+  (drover-run-hook-reporting 'drover-task-changed-hook))
 
 (defun drover-task-id-of (session)
   "Return the ID of the heading of the task SESSION serves, or nil.
 The task the user linked it to, else the one it was found serving this
-Emacs session, else the one its worktree serves, else the one its first
-prompt links.  Known of each record until something telling tasks
-changes (see `drover-task--changed'): a link made, a session started,
-a worktree's marker written, first prompts found."
+Emacs session, else, for a session of another host, the one its owner
+tells (see `drover-session-task-id'), else the one its worktree serves,
+else the one its first prompt links.  Known of each record until
+something telling tasks changes (see `drover-task--changed'): a link
+made, a session started, a worktree's marker written, first prompts
+found."
   (let ((known (gethash session drover-task--ids)))
     (if (eql (car known) drover-task--generation)
         (cdr known)
       (let ((id (or (car (gethash (drover-task--link-key session) (drover-task--links)))
                     (gethash (drover-session-key session) drover-task--noted)
+                    (drover-session-task-id session)
                     (when-let* ((directory (drover-session-local-directory session)))
                       (drover-task--directory-id directory))
                     (drover-task--prompt-id session))))
@@ -2479,6 +2490,21 @@ A failure is told, and the cleanup goes on."
                                               (funcall next nil)))))
                         (t (funcall next nil)))))))
 
+(defun drover-task--cleanup-notes (context)
+  "Return what cleaning the worktree of the steps' CONTEXT up did, as lines.
+Its snapshot kept, the worktree removed, its branch deleted or kept."
+  (let ((branch (drover-task--get context :branch))
+        (removed (drover-task--get context :removed)))
+    (delq nil (list (and (drover-task--get context :snapshot)
+                         (format "snapshot %s" (drover-task--get context :snapshot)))
+                    (and removed
+                         (format "worktree %s removed"
+                                 (abbreviate-file-name (drover-task--get context :worktree))))
+                    (and removed branch
+                         (if (drover-task--get context :branch-deleted)
+                             (format "branch %s deleted" branch)
+                           (format "branch %s kept" branch)))))))
+
 (defun drover-task-finish-plan (plan hidden callback)
   "Finish PLAN as its method says, clean it up, call CALLBACK with the outcome.
 PLAN is a plan of `drover-task--plan-of-attempt' with :method,
@@ -2519,17 +2545,11 @@ request opened, :removed, non-nil once the worktree went."
      steps context
      (lambda (why)
        (let ((note (string-join
-                    (delq nil (list (drover-task--get context :note-merge)
-                                    (and (drover-task--get context :snapshot)
-                                         (format "snapshot %s" (drover-task--get context :snapshot)))
-                                    (and (drover-task--get context :removed)
-                                         (format "worktree %s removed" (abbreviate-file-name worktree)))
-                                    (and (drover-task--get context :removed)
-                                         (if (drover-task--get context :branch-deleted)
-                                             (format "branch %s deleted" (drover-task--get context :branch))
-                                           (format "branch %s kept" (drover-task--get context :branch))))
-                                    (and worktree (not (plist-get plan :exists))
-                                         (format "worktree %s already gone" (abbreviate-file-name worktree)))))
+                    (delq nil (append (list (drover-task--get context :note-merge))
+                                      (drover-task--cleanup-notes context)
+                                      (list (and worktree (not (plist-get plan :exists))
+                                                 (format "worktree %s already gone"
+                                                         (abbreviate-file-name worktree))))))
                     "; ")))
          (funcall callback
                   (append (and why (list :failure why))
@@ -2620,6 +2640,13 @@ The link is kept in `drover-state-directory'."
 
 ;;;; Sweeping
 
+;; A sweep lists the linked worktrees of this host's repositories, and of
+;; each peer's sweeping for this one, and removes those the user agrees
+;; to, as finishing a task cleans its place up.  The host owning a
+;; worktree lists and removes it (`drover-task-sweep-list',
+;; `drover-task-sweep-remove'); the host the user sits at tells what each
+;; is, from the headings it reads, and asks.
+
 (defun drover-task--sweep-repositories ()
   "Return the main checkouts of this host whose worktrees a sweep lists."
   (seq-uniq
@@ -2632,64 +2659,434 @@ The link is kept in `drover-state-directory'."
                          (seq-take (drover-sessions) 500))))
    #'drover-task-same-file-p))
 
-;;;###autoload
-(defun drover-task-sweep ()
-  "List the worktrees that may go, deleting nothing.
-Of the repositories of `drover-task-repositories' and of the sessions
-listed, on this host: those Git tells prunable, whose directory is
-gone, such as agents' worktrees in the temporary directory; those of
-tasks marked done; those of tasks whose heading is not found; and the
-others, with the task each serves, and whether it is locked."
-  (interactive)
-  (drover-start)
-  (let* ((checkouts (seq-filter #'file-directory-p (drover-task--sweep-repositories)))
+(defun drover-task--sweep-candidate (worktree)
+  "Return WORKTREE, of `drover-task-git-parse-worktrees', as a sweep lists it.
+A plist: :path; :branch, or nil when detached; :locked, its reason or
+t; :prunable, non-nil when Git tells its directory gone; :gone,
+non-nil when it is; :task, the ID of the task its marker names."
+  (let* ((path (plist-get worktree :path))
+         (gone (not (file-directory-p path)))
+         (marker (and (not gone) (drover-task-git-read-marker path))))
+    (list :path path :branch (plist-get worktree :branch) :locked (plist-get worktree :locked)
+          :prunable (and (plist-get worktree :prunable) t) :gone gone :task (plist-get marker :id))))
+
+(defun drover-task--sweep-worktrees (checkout callback)
+  "Call CALLBACK with the linked worktrees of CHECKOUT, as a sweep lists them.
+Each as `drover-task--sweep-candidate' makes it, never the main
+checkout; nil when Git does not list them."
+  (drover-task-git checkout '("worktree" "list" "--porcelain")
+                   (lambda (result)
+                     (drover-with-reporting "task sweep"
+                       (funcall callback
+                                (and (plist-get result :ok)
+                                     (mapcar #'drover-task--sweep-candidate
+                                             (cdr (drover-task-git-parse-worktrees (plist-get result :output))))))))))
+
+(defun drover-task--sweep-checkouts ()
+  "Return the main checkouts a sweep of this host lists, found here."
+  (seq-filter #'file-directory-p (drover-task--sweep-repositories)))
+
+(defun drover-task-sweep-list (callback)
+  "List the worktrees of this host that may go, then call CALLBACK with them.
+An alist (CHECKOUT . WORKTREES) sorted by checkout, of the repositories
+of `drover-task-repositories' and of the sessions listed, found here,
+each worktree as `drover-task--sweep-candidate' makes it; nil without a
+repository.  For this host's sweep, and a peer's."
+  (let* ((checkouts (drover-task--sweep-checkouts))
          (left (length checkouts))
-         (found nil)
-         (buffer (get-buffer-create "*drover worktrees*")))
-    (when (zerop left)
-      (user-error "No repository to sweep"))
-    (message "Listing the worktrees of %d repositories…" left)
-    (dolist (checkout checkouts)
-      (drover-task-git checkout '("worktree" "list" "--porcelain")
-                       (lambda (result)
-                         (drover-with-reporting "task sweep"
-                           (push (cons checkout (and (plist-get result :ok)
-                                                     (cdr (drover-task-git-parse-worktrees (plist-get result :output)))))
-                                 found)
-                           (when (zerop (cl-decf left))
-                             (drover-task--sweep-show buffer (sort found :key #'car))
-                             (display-buffer buffer))))))))
+         (found nil))
+    (if (zerop left)
+        (funcall callback nil)
+      (dolist (checkout checkouts)
+        (drover-task--sweep-worktrees
+         checkout
+         (lambda (worktrees)
+           (push (cons checkout worktrees) found)
+           (when (zerop (cl-decf left))
+             (funcall callback (sort found :key #'car)))))))))
+
+(defun drover-task-sweep-remove (checkout path how callback)
+  "Remove the worktree PATH of CHECKOUT, as a sweep here lists it, for CALLBACK.
+As finishing a task cleans its place up (see `drover-task-finish-plan'):
+what its directory holds kept as a snapshot, a ref, the teardown run,
+the worktree unlocked and removed, forced only once kept, its branch
+deleted once merged, kept otherwise; of a worktree whose directory is
+gone, what Git keeps of it removed.  HOW is a plist: :discard, non-nil
+to lose the uncommitted changes its directory holds, the snapshot
+keeping them; :teardown, the commands of its task's teardown, run in
+it first.  CALLBACK gets a plist: :dirty, the uncommitted files, when
+there are some and HOW does not discard them, nothing done; else
+:note, what was done, :removed, non-nil once it went, and :failure,
+why it stopped.  A CHECKOUT no sweep of this host lists, or a PATH no
+linked worktree of it, is a :failure, nothing done."
+  (let ((main (seq-find (lambda (repository) (drover-task-same-file-p repository checkout))
+                        (drover-task--sweep-checkouts))))
+    (if (not main)
+        (funcall callback (list :failure (format "%s is no repository this host sweeps" checkout)))
+      (drover-task--sweep-worktrees
+       main
+       (lambda (worktrees)
+         (let ((worktree (seq-find (lambda (worktree) (drover-task-same-file-p (plist-get worktree :path) path))
+                                   worktrees)))
+           (cond
+            ((not worktree)
+             (funcall callback (list :failure (format "%s is no worktree of %s" path main))))
+            ((plist-get worktree :gone)
+             (drover-task--sweep-clean main worktree nil how callback))
+            (t
+             (drover-task-git (plist-get worktree :path) '("status" "--porcelain=v1" "--untracked-files=all")
+                              (lambda (status)
+                                (drover-with-reporting "task sweep"
+                                  (let ((dirty (drover-task-git-parse-status (plist-get status :output))))
+                                    (cond
+                                     ((not (plist-get status :ok))
+                                      (funcall callback (list :failure (concat "git status failed: "
+                                                                               (drover-task-git-why status)))))
+                                     ((and dirty (not (plist-get how :discard)))
+                                      (funcall callback (list :dirty dirty)))
+                                     (t (drover-task--sweep-clean main worktree dirty how callback)))))))))))))))
+
+(defun drover-task--sweep-clean (checkout worktree dirty how callback)
+  "Remove WORKTREE of CHECKOUT, DIRTY its uncommitted files, as HOW says.
+WORKTREE is as `drover-task--sweep-candidate' makes it; CALLBACK gets
+the outcome (see `drover-task-sweep-remove')."
+  (let* ((path (plist-get worktree :path))
+         (branch (plist-get worktree :branch))
+         (exists (not (plist-get worktree :gone)))
+         (context (drover-task--context
+                   (list :checkout checkout :worktree path :directory path :branch branch
+                         ;; Names the snapshot of a detached worktree.
+                         :slug (file-name-nondirectory (directory-file-name path))
+                         :id (plist-get worktree :task)
+                         :title (abbreviate-file-name (directory-file-name path))
+                         :dirty dirty :teardown (and exists (plist-get how :teardown))))))
+    (drover-task-git-steps
+     (append (and exists (list #'drover-task--step-snapshot #'drover-task--step-teardown))
+             (list #'drover-task--step-remove)
+             (and branch (list #'drover-task--step-delete-branch)))
+     context
+     (lambda (why)
+       (drover-with-reporting "task sweep"
+         ;; Its marker went with it.
+         (drover-task--changed)
+         (let ((notes (drover-task--cleanup-notes context)))
+           (funcall callback (append (and why (list :failure why))
+                                     (list :note (if notes (string-join notes "; ") "nothing removed")
+                                           :removed (drover-task--get context :removed))))))))))
 
 (defun drover-task--sweep-verdict (worktree)
-  "Return what may become of WORKTREE, of `drover-task-git-parse-worktrees'."
-  (let* ((path (plist-get worktree :path))
-         (marker (and (file-directory-p path) (drover-task-git-read-marker path)))
-         (info (and marker (gethash (plist-get marker :id) drover-task--infos))))
+  "Return what may become of WORKTREE, a candidate of a sweep.
+As `drover-task--sweep-candidate' makes it.
+Its task is told by the heading this host read of it, whatever host
+owns the worktree."
+  (let* ((id (plist-get worktree :task))
+         (info (and id (gethash id drover-task--infos))))
     (cond
-     ((plist-get worktree :prunable) "prunable: its directory is gone (git worktree prune)")
-     ((not (file-directory-p path)) "its directory is gone")
-     ((and marker (plist-get info :done)) (format "its task %s is done: finish it" (plist-get info :title)))
-     ((and marker (plist-member info :missing)) (format "its task %s is not found" (plist-get marker :id)))
-     (marker (format "task %s" (or (plist-get info :title) (plist-get marker :id))))
-     ((plist-get worktree :locked) (format "locked: %s" (plist-get worktree :locked)))
+     ((plist-get worktree :prunable) "prunable: its directory is gone")
+     ((plist-get worktree :gone) "its directory is gone")
+     ((and id (plist-get info :done)) (format "its task %s is done: finish it" (plist-get info :title)))
+     ((and id (plist-member info :missing)) (format "its task %s is not found" id))
+     (id (format "task %s" (or (plist-get info :title) id)))
+     ((plist-get worktree :locked)
+      (format "locked: %s" (let ((reason (plist-get worktree :locked))) (if (stringp reason) reason "no reason"))))
      (t "made by hand or by an agent"))))
 
-(defun drover-task--sweep-show (buffer found)
-  "Show in BUFFER the worktrees FOUND, an alist (CHECKOUT . WORKTREES)."
+;;;;; The list of worktrees
+
+(defconst drover-task--sweep-buffer "*drover worktrees*"
+  "Name of the buffer listing the worktrees that may go.")
+
+(defvar-local drover-task--sweep-hosts nil
+  "What the sweep of this buffer found, by host, in order.
+An alist (HOST . ENTRY), HOST nil for this one; ENTRY a plist of
+:label, how views name HOST, and :found, an alist (CHECKOUT . WORKTREES)
+as `drover-task-sweep-list' tells it, :failure, why it told none, or
+:waiting, non-nil while it is asked.")
+
+(defvar-local drover-task--sweep-generation 0
+  "A count raised whenever the sweep of this buffer starts anew.")
+
+(defvar-keymap drover-task-sweep-mode-map
+  :doc "Keys of the list of worktrees that may go."
+  :parent special-mode-map
+  "x" #'drover-task-sweep-remove-at-point)
+
+(define-derived-mode drover-task-sweep-mode special-mode "Drover worktrees"
+  "Mode of the list of worktrees that may go, of this host and others.
+\\<drover-task-sweep-mode-map>\\[drover-task-sweep-remove-at-point] removes the one at point, once you agreed, and \\[revert-buffer] lists them all again.
+
+\\{drover-task-sweep-mode-map}"
+  (setq-local revert-buffer-function
+              (lambda (&rest _) (drover-task--sweep-start (current-buffer)))))
+
+(declare-function drover-remote-capable-hosts "drover-remote" (capability))
+
+(defun drover-task--sweep-peers ()
+  "Return the peers a sweep asks, as (NAME LABEL STATE), in order.
+As `drover-remote-capable-hosts' tells them for \"sweep\", while
+`drover-remote-mode' runs."
+  (and (bound-and-true-p drover-remote-mode)
+       (fboundp 'drover-remote-capable-hosts)
+       (drover-remote-capable-hosts "sweep")))
+
+;;;###autoload
+(defun drover-task-sweep ()
+  "List the worktrees that may go, here and on other hosts, to remove some.
+Of the repositories of `drover-task-repositories' and of the sessions
+listed, on this host and on each peer sweeping for this one, whose
+access is full (see `drover-remote-mode'): those Git tells prunable,
+whose directory is gone, such as agents' worktrees in the temporary
+directory; those of tasks marked done; those of tasks whose heading is
+not found; and the others, with the task each serves, and whether it is
+locked.  \\<drover-task-sweep-mode-map>\\[drover-task-sweep-remove-at-point] on one removes it, once you agreed (see
+`drover-task-sweep-remove-at-point'); none goes otherwise."
+  (interactive)
+  (drover-start)
+  (when (and (null (drover-task--sweep-checkouts)) (null (drover-task--sweep-peers)))
+    (user-error "No repository to sweep"))
+  (let ((buffer (get-buffer-create drover-task--sweep-buffer)))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 'drover-task-sweep-mode)
+        (drover-task-sweep-mode)))
+    (drover-task--sweep-start buffer)
+    (display-buffer buffer)))
+
+(defun drover-task--sweep-start (buffer)
+  "List in BUFFER the worktrees that may go, asking this host and peers anew."
   (with-current-buffer buffer
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      (unless (derived-mode-p 'special-mode) (special-mode))
-      (insert (propertize "Worktrees that may go: drover deletes none of them.\n\n" 'face 'drover-heading))
-      (pcase-dolist (`(,checkout . ,worktrees) found)
-        (when worktrees
-          (insert (propertize (abbreviate-file-name checkout) 'face 'bold) "\n")
-          (dolist (worktree worktrees)
-            (insert "  " (abbreviate-file-name (plist-get worktree :path))
-                    (if-let* ((branch (plist-get worktree :branch))) (concat "  " branch) "")
-                    "\n    " (propertize (drover-task--sweep-verdict worktree) 'face 'drover-dim) "\n"))
-          (insert "\n")))
-      (goto-char (point-min)))))
+    (let ((generation (cl-incf drover-task--sweep-generation)))
+      (setq drover-task--sweep-hosts
+            (cons (list nil :label (format "%s (this host)" (drover-host-label nil)) :waiting t)
+                  (mapcar (pcase-lambda (`(,name ,label ,state))
+                            (cons name
+                                  (pcase state
+                                    ('ready (list :label label :waiting t))
+                                    ('old (list :label label
+                                                :failure "it runs an older drover, which sweeps nothing for other hosts"))
+                                    (_ (list :label label :failure "not connected")))))
+                          (drover-task--sweep-peers))))
+      (drover-task--sweep-draw)
+      (pcase-dolist (`(,host . ,entry) drover-task--sweep-hosts)
+        (when (plist-get entry :waiting)
+          (drover-task--sweep-ask buffer generation host))))))
+
+(defun drover-task--sweep-ask (buffer generation host)
+  "Ask HOST its worktrees that may go, for the sweep GENERATION of BUFFER.
+HOST is nil for this one."
+  (let ((take (lambda (found failure)
+                (drover-with-reporting "task sweep"
+                  (when (buffer-live-p buffer)
+                    (with-current-buffer buffer
+                      (when (eql generation drover-task--sweep-generation)
+                        (let ((entry (assoc host drover-task--sweep-hosts)))
+                          (setcdr entry (append (list :label (plist-get (cdr entry) :label))
+                                                (if failure (list :failure failure) (list :found found))))
+                          (drover-task--sweep-draw)))))))))
+    (if (null host)
+        (drover-task-sweep-list (lambda (found) (funcall take found nil)))
+      (drover-remote-ask-task host (list :kind "sweep")
+                              (lambda (reply error)
+                                (if error
+                                    (funcall take nil error)
+                                  (funcall take (drover-task--sweep-unwire (plist-get reply :repos)) nil)))))))
+
+(defun drover-task--sweep-draw ()
+  "Draw the worktrees the current buffer's sweep found, point kept on its line."
+  (let ((inhibit-read-only t)
+        (line (line-number-at-pos))
+        (column (current-column)))
+    (erase-buffer)
+    (insert (propertize "Worktrees that may go: none goes unless you remove it"
+                        'face 'drover-heading)
+            (propertize (substitute-command-keys
+                         " (\\<drover-task-sweep-mode-map>\\[drover-task-sweep-remove-at-point] on one).\n\n")
+                        'face 'drover-dim))
+    (pcase-dolist (`(,host . ,entry) drover-task--sweep-hosts)
+      (insert (propertize (plist-get entry :label) 'face 'drover-heading) "\n")
+      (cond
+       ((plist-get entry :waiting) (insert (propertize "  Asking…\n" 'face 'drover-dim)))
+       ((plist-get entry :failure)
+        (insert (propertize (concat "  " (drover-bound-line (plist-get entry :failure)) "\n") 'face 'drover-dim)))
+       ((not (seq-some #'cdr (plist-get entry :found)))
+        (insert (propertize "  No worktree may go.\n" 'face 'drover-dim)))
+       (t
+        (pcase-dolist (`(,checkout . ,worktrees) (plist-get entry :found))
+          (when worktrees
+            (insert "  " (propertize (abbreviate-file-name checkout) 'face 'bold) "\n")
+            (dolist (worktree worktrees)
+              (let ((start (point)))
+                (insert "    " (abbreviate-file-name (plist-get worktree :path))
+                        (if-let* ((branch (plist-get worktree :branch))) (concat "  " branch) "")
+                        "\n      " (propertize (drover-task--sweep-verdict worktree) 'face 'drover-dim) "\n")
+                (put-text-property start (point) 'drover-task-sweep (list host checkout worktree))))))))
+      (insert "\n"))
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (move-to-column column)))
+
+;;;;; Removing a worktree
+
+(defun drover-task-sweep-remove-at-point ()
+  "Remove the worktree at point in the list of a sweep, once you agreed.
+As finishing a task cleans its place up, by the host owning it (see
+`drover-task-sweep-remove'): a snapshot kept, its task's teardown run,
+as its heading tells (DROVER_TEARDOWN), the worktree removed, its
+branch deleted once merged.  Uncommitted changes it holds are named
+first, and asked about again.  A worktree of another host takes that
+host's full access."
+  (interactive)
+  (pcase-let* ((`(,host ,checkout ,worktree)
+                (or (get-text-property (point) 'drover-task-sweep)
+                    (user-error "No worktree here")))
+               (path (plist-get worktree :path))
+               (where (if host (format " on %s" (drover-host-label host)) ""))
+               (buffer (current-buffer)))
+    (unless (yes-or-no-p (format "Remove the worktree %s%s%s (%s)? "
+                                 (abbreviate-file-name path)
+                                 (if-let* ((branch (plist-get worktree :branch)))
+                                     (format ", branch %s" branch)
+                                   "")
+                                 where (drover-task--sweep-verdict worktree)))
+      (user-error "Worktree %s left as it is" (abbreviate-file-name path)))
+    (let ((info (and (plist-get worktree :task) (drover-task-info (plist-get worktree :task)))))
+      (if host
+          (drover-task--sweep-remove-there host checkout worktree info nil buffer)
+        (let ((dirty (and (not (plist-get worktree :gone)) (drover-task--dirty-files path))))
+          (when (and dirty
+                     (not (yes-or-no-p (format "%s has uncommitted changes: %s.  They go to a snapshot, then the worktree goes: remove? "
+                                               (abbreviate-file-name path)
+                                               (string-join (seq-take dirty 10) ", ")))))
+            (user-error "Worktree %s left as it is" (abbreviate-file-name path)))
+          (message "Removing %s…" (abbreviate-file-name path))
+          (drover-task-sweep-remove
+           checkout path
+           (list :discard (and dirty t)
+                 :teardown (plist-get (drover-task--overrides (plist-get info :overrides)) :teardown))
+           (lambda (outcome)
+             (drover-task--sweep-removed nil path outcome buffer))))))))
+
+(defun drover-task--sweep-remove-there (host checkout worktree info discard buffer)
+  "Have HOST remove WORKTREE of its CHECKOUT, a sweep of BUFFER listing it.
+INFO is what the heading of its task tells, or nil, whose teardown goes
+with the request; DISCARD non-nil loses the uncommitted changes it
+holds, kept in a snapshot.  Asked again, discarding them, once you
+agreed to lose those HOST tells."
+  (let ((path (plist-get worktree :path)))
+    (message "Removing %s on %s…" (abbreviate-file-name path) (drover-host-label host))
+    (drover-remote-ask-task
+     host (append (list :kind "sweep-remove" :checkout checkout :worktree path :discard (if discard t :false))
+                  (drover-task--request-overrides info '(:teardown)))
+     (lambda (reply error)
+       (drover-with-reporting "task sweep"
+         (cond
+          (error (drover-warn "%s not removed on %s: %s" (abbreviate-file-name path) (drover-host-label host) error))
+          ((and (not discard) (stringp (plist-get reply :dirty)))
+           (if (yes-or-no-p (format "%s has uncommitted changes on %s: %s.  They go to a snapshot, then the worktree goes: remove? "
+                                    (abbreviate-file-name path) (drover-host-label host)
+                                    (drover-bound-line (plist-get reply :dirty) 300)))
+               (drover-task--sweep-remove-there host checkout worktree info t buffer)
+             (message "Worktree %s left as it is" (abbreviate-file-name path))))
+          (t (drover-task--sweep-removed host path (drover-task--sweep-outcome-unwire reply) buffer)))))
+     (+ drover-task-setup-timeout 120))))
+
+(defun drover-task--sweep-removed (host path outcome buffer)
+  "Tell OUTCOME, how removing PATH on HOST went, and list HOST anew in BUFFER.
+OUTCOME is as `drover-task-sweep-remove' gives it."
+  (let ((where (if host (format " on %s" (drover-host-label host)) "")))
+    (cond
+     ((plist-get outcome :dirty)
+      (drover-warn "%s%s has uncommitted changes now: it is left as it is" (abbreviate-file-name path) where))
+     ((plist-get outcome :failure)
+      (drover-warn "%s%s not removed: %s (%s)" (abbreviate-file-name path) where
+                   (plist-get outcome :failure) (plist-get outcome :note)))
+     (t (drover-message "%s%s: %s" (abbreviate-file-name path) where (plist-get outcome :note)))))
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when-let* ((entry (assoc host drover-task--sweep-hosts)))
+        (setcdr entry (list :label (plist-get (cdr entry) :label) :waiting t))
+        (drover-task--sweep-draw)
+        (drover-task--sweep-ask buffer drover-task--sweep-generation host)))))
+
+;;;;; Sweeping for other hosts
+
+(defconst drover-task--sweep-limits '(64 . 256)
+  "How many repositories, and worktrees each, a sweep of a peer takes at most.")
+
+(defun drover-task--sweep-wire (found)
+  "Return FOUND, as `drover-task-sweep-list' tells it, as it travels."
+  (vconcat
+   (mapcar (pcase-lambda (`(,checkout . ,worktrees))
+             (list :checkout checkout
+                   :worktrees (vconcat
+                               (mapcar (lambda (worktree)
+                                         (let ((locked (plist-get worktree :locked)))
+                                           (list :path (plist-get worktree :path)
+                                                 :branch (or (plist-get worktree :branch) :false)
+                                                 :locked (cond ((stringp locked) locked) (locked t) (t :false))
+                                                 :prunable (if (plist-get worktree :prunable) t :false)
+                                                 :gone (if (plist-get worktree :gone) t :false)
+                                                 :task (or (plist-get worktree :task) :false))))
+                                       (seq-take worktrees (cdr drover-task--sweep-limits))))))
+           (seq-take found (car drover-task--sweep-limits)))))
+
+(defun drover-task--sweep-unwire (repos)
+  "Return REPOS, a peer's worktrees that may go, checked and bounded.
+As `drover-task-sweep-list' tells them; what is not of their shape is
+left out."
+  (and (vectorp repos)
+       (seq-keep
+        (lambda (repo)
+          (when-let* (((and (consp repo) (keywordp (car repo))))
+                      (checkout (drover-task--remote-string (plist-get repo :checkout) 1024))
+                      (worktrees (plist-get repo :worktrees))
+                      ((vectorp worktrees)))
+            (cons (drover-bound-line checkout 1024)
+                  (seq-keep
+                   (lambda (worktree)
+                     (when-let* (((and (consp worktree) (keywordp (car worktree))))
+                                 (path (drover-task--remote-string (plist-get worktree :path) 1024)))
+                       (let ((locked (plist-get worktree :locked)))
+                         (list :path (drover-bound-line path 1024)
+                               :branch (and (stringp (plist-get worktree :branch))
+                                            (drover-bound-line (plist-get worktree :branch) 200))
+                               :locked (cond ((stringp locked) (drover-bound-line locked 200)) ((eq locked t) t))
+                               :prunable (eq (plist-get worktree :prunable) t)
+                               :gone (eq (plist-get worktree :gone) t)
+                               :task (and (stringp (plist-get worktree :task))
+                                          (drover-bound-line (plist-get worktree :task) 200))))))
+                   (seq-take worktrees (cdr drover-task--sweep-limits))))))
+        (seq-take repos (car drover-task--sweep-limits)))))
+
+(defun drover-task--sweep-outcome-wire (outcome)
+  "Return OUTCOME, as `drover-task-sweep-remove' gives it, as it travels."
+  (if-let* ((dirty (plist-get outcome :dirty)))
+      (list :dirty (string-join (seq-take dirty 10) ", "))
+    (append (list :note (or (plist-get outcome :note) :false)
+                  :removed (if (plist-get outcome :removed) t :false))
+            (and (plist-get outcome :failure) (list :failure (plist-get outcome :failure))))))
+
+(defun drover-task--sweep-outcome-unwire (reply)
+  "Return REPLY, a peer's outcome of removing a worktree, checked and bounded.
+As `drover-task-sweep-remove' gives it, its :dirty a line."
+  (append (and (stringp (plist-get reply :dirty)) (list :dirty (drover-bound-line (plist-get reply :dirty) 300)))
+          (list :note (and (stringp (plist-get reply :note)) (drover-bound-line (plist-get reply :note) 300))
+                :removed (eq (plist-get reply :removed) t))
+          (and (stringp (plist-get reply :failure)) (list :failure (drover-bound-line (plist-get reply :failure) 300)))))
+
+(defun drover-task--remote-sweep-remove (message reply)
+  "Remove for a peer the worktree MESSAGE names, answering through REPLY.
+Only a linked worktree of a repository a sweep of this host lists (see
+`drover-task-sweep-remove'), never prompting: uncommitted changes are
+told back unless the peer said to discard them."
+  (let ((checkout (drover-task--remote-string (plist-get message :checkout) 1024))
+        (path (drover-task--remote-string (plist-get message :worktree) 1024)))
+    (if (not (and checkout path (file-name-absolute-p checkout) (file-name-absolute-p path)))
+        (funcall reply nil "no worktree named")
+      (drover-task-sweep-remove checkout path
+                                (list :discard (eq (plist-get message :discard) t)
+                                      :teardown (plist-get (drover-task--message-overrides message) :teardown))
+                                (lambda (outcome)
+                                  (funcall reply (drover-task--sweep-outcome-wire outcome)))))))
 
 ;;;; Other hosts
 
@@ -2928,10 +3325,12 @@ changes are told back unless the peer said to discard them."
 (defun drover-task-remote-answer (peer access message reply)
   "Answer the request MESSAGE of PEER, of ACCESS, about tasks, through REPLY.
 Its :kind is \"start\", starting a task, or \"session\", a session in
-the place of one, for an access starting sessions, `act' or `full', or
-\"finish\", for `full' access.  A session under a goal (:goal) takes
-`full' access: its checks run commands here.  REPLY takes the answer,
-or nil and why it is refused."
+the place of one, for an access starting sessions, `act' or `full';
+\"finish\", finishing one, \"sweep\", listing the worktrees that may
+go (see `drover-task-sweep-list'), or \"sweep-remove\", removing one
+\(see `drover-task-sweep-remove'), for `full' access.  A session under
+a goal (:goal) takes `full' access: its checks run commands here.
+REPLY takes the answer, or nil and why it is refused."
   (pcase (plist-get message :kind)
     ((and (or "start" "session") (guard (let ((goal (plist-get message :goal)))
                                           (and goal (not (eq goal :false)) (not (eq access 'full))))))
@@ -2948,6 +3347,13 @@ or nil and why it is refused."
      (if (eq access 'full)
          (drover-task--remote-finish message reply)
        (funcall reply nil (format "%s has %s access, which finishes no task" peer access))))
+    ((or "sweep" "sweep-remove")
+     (cond
+      ((not (eq access 'full))
+       (funcall reply nil (format "%s has %s access, which sweeps no worktree" peer access)))
+      ((equal (plist-get message :kind) "sweep")
+       (drover-task-sweep-list (lambda (found) (funcall reply (list :repos (drover-task--sweep-wire found))))))
+      (t (drover-task--remote-sweep-remove message reply))))
     (_ (funcall reply nil "unknown request about tasks"))))
 
 ;;;; The mode
@@ -2998,6 +3404,11 @@ its colour, group sessions by task (=g) and filter them by project
     (setq drover-task--oc-timer nil))
   (when (fboundp 'drover-view-settings-changed)
     (drover-view-settings-changed)))
+
+;; Loaded once peers were told this host's sessions, which told no task
+;; then: they are told the tasks now.
+(when drover-task-changed-hook
+  (drover-task--changed))
 
 (provide 'drover-task)
 ;;; drover-task.el ends here

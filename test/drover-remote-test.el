@@ -5086,5 +5086,89 @@ too, are listed here once it is connected."
     (should (equal (drover-remote-capable-hosts "permissions") '(("agent" "agent" old))))
     (should (equal (drover-remote-prompts-hosts) '(("agent" "agent" ready))))))
 
+(ert-deftest drover-remote-test-record-task ()
+  "A record tells the task its session serves, as its owner finds it, bounded where it arrives.
+The task of a session of another host is then its owner's."
+  (skip-unless (drover-remote-test--available-p))
+  (drover-test-with-state
+    (require 'drover-task)
+    (let ((record (drover-session-create :backend 'opencode :id "ses_1" :status 'idle))
+          (other (drover-session-create :backend 'opencode :id "ses_2" :status 'idle))
+          (decoded nil))
+      (cl-letf (((symbol-function 'drover-task-id-of)
+                 (lambda (session) (and (equal (drover-session-id session) "ses_1") "H-1"))))
+        (should (equal (plist-get (drover-remote-encode-record '(opencode . "ses_1") record) :task) "H-1"))
+        ;; None known, none told.
+        (should-not (plist-member (drover-remote-encode-record '(opencode . "ses_2") other) :task))
+        (setq decoded (drover-remote-test--roundtrip record)))
+      (should (equal (drover-session-task-id decoded) "H-1"))
+      (should (equal (drover-task-id-of decoded) "H-1"))
+      (cl-flet ((decode (task) (drover-session-task-id
+                                (drover-remote-decode-record (list :k ["opencode" "s"] :task task)
+                                                             "core" 'remote:core 0))))
+        (should (equal (decode "0B1E5E9C-0000-4000-8000-000000000042") "0B1E5E9C-0000-4000-8000-000000000042"))
+        ;; Cut short, it would name another heading: none.
+        (should-not (decode (make-string 5000 ?x)))
+        (should-not (decode "a\nb"))
+        (should-not (decode ""))
+        (should-not (decode 42))
+        (should-not (decode [1 2]))))))
+
+(ert-deftest drover-remote-test-task-of-sessions ()
+  "The task a host's session serves reaches its peers, again once it changes though the record does not."
+  (drover-remote-test-with nil
+    (drover-test-with-state
+      (require 'drover-task)
+      (drover-remote-test-connect (drover-remote-test-start-agent dir))
+      (drover-remote-test-command "sessions" :n 2)
+      (drover-remote-test-synced 2)
+      (should-not (drover-session-task-id (drover-remote-test-session "s1")))
+      ;; Found serving a task there: its record is sent again.
+      (drover-remote-test-command "task-session" :id "s1" :heading "H-REMOTE")
+      (drover-remote-test-wait (lambda () (drover-session-task-id (drover-remote-test-session "s1"))))
+      (should (equal (drover-session-task-id (drover-remote-test-session "s1")) "H-REMOTE"))
+      (should (equal (drover-task-id-of (drover-remote-test-session "s1")) "H-REMOTE"))
+      (should-not (drover-task-id-of (drover-remote-test-session "s0"))))))
+
+(ert-deftest drover-remote-test-new-like-a-session ()
+  "A session started like one of another host starts there, in its directory, of its harness, asking nothing."
+  (drover-remote-test-with nil
+    (drover-remote-test-with-oc
+      (drover-remote-test-start-oc dir "act")
+      (let ((work (drover-remote-test-mkdir "work"))
+            (opened nil))
+        (drover-remote-test-command "oc-add" :sessions (vector (vector "ses_w" "In work" (directory-file-name work))))
+        (drover-remote-test-wait (lambda () (drover-remote-test-oc-session "ses_w")))
+        (cl-letf (((symbol-function 'drover-remote-open-started)
+                   (lambda (name result &optional _hidden) (push (cons name result) opened)))
+                  ((symbol-function 'completing-read) (lambda (&rest _) (error "Asked"))))
+          (drover-remote-new-session (drover-remote-test-oc-session "ses_w") t))
+        (should (equal (drover-remote-test-calls "create") (list (list "create" work "opencode - - - - hidden"))))
+        (should (equal (car (car opened)) "agent"))
+        (should (equal (plist-get (cdr (car opened)) :key) '(opencode . "ses_new1")))
+        ;; Of a harness its host does not start: none, and why.
+        (let ((record (copy-sequence (drover-remote-test-oc-session "ses_w"))))
+          (setf (drover-session-engine record) 'codex)
+          (should (string-match-p "starts no session of the harness"
+                                  (cadr (should-error (drover-remote-new-session record t) :type 'user-error)))))))))
+
+(ert-deftest drover-remote-test-oc-buffer-buried-quiet ()
+  "The OpenCode buffer of another host's quiet session is buried with this host's, its proxy telling it at once."
+  (require 'drover-keys)
+  (drover-remote-test-with nil
+    (drover-remote-test-with-oc
+      (drover-remote-test-start-oc dir "act")
+      (save-window-excursion
+        (delete-other-windows)
+        (let ((buffer (drover-remote-test-open-oc "ses_a")))
+          (should (equal (drover-remote--session-buffers (drover-remote--peer "agent"))
+                         (list (cons '(opencode . "ses_a") buffer))))
+          (should (equal (drover--quiet-buffers) (list buffer)))
+          (let ((inhibit-message t))
+            (drover-bury-quiet-sessions))
+          (should-not (eq (window-buffer (selected-window)) buffer))
+          (should (buffer-live-p buffer))
+          (kill-buffer buffer))))))
+
 (provide 'drover-remote-test)
 ;;; drover-remote-test.el ends here
