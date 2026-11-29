@@ -503,6 +503,25 @@ SECONDS defaults to 10.  Return non-nil when they all ended."
       (accept-process-output nil 0.02))
     (zerop (hash-table-count drover-command--jobs))))
 
+(defun drover-test-wait-unless-busy (predicate seconds busy)
+  "Run timers and processes until PREDICATE returns non-nil; return its value.
+SECONDS at most, leaving out the time BUSY, a function, returns non-nil:
+the time programs Emacs started run, which a busy machine stretches as
+it pleases.  On Windows, with every processor busy, Git and a shell take
+seconds each to start, and ripgrep longer to read fresh files.  Two
+minutes at most in all, so that what never ends still fails."
+  (let ((left seconds)
+        (last (float-time))
+        (deadline (+ (float-time) 120))
+        value)
+    (while (and (not (setq value (funcall predicate))) (> left 0) (< last deadline))
+      (accept-process-output nil 0.01)
+      (let ((now (float-time)))
+        (unless (funcall busy)
+          (setq left (- left (- now last))))
+        (setq last now)))
+    value))
+
 (defun drover-test-wait-actions (&optional seconds)
   "Wait for the actions on several sessions to end, SECONDS at most.
 SECONDS defaults to 10.  Return non-nil when they all ended."
@@ -511,19 +530,75 @@ SECONDS defaults to 10.  Return non-nil when they all ended."
       (accept-process-output nil 0.005))
     (null drover--bulk-jobs)))
 
-(defun drover-test-lag (function)
+(defvar drover-test--processor-tick nil
+  "The step of this Emacs's processor time, once found.")
+
+(defun drover-test-processor-tick ()
+  "Return the seconds by which this Emacs's processor time moves.
+Windows counts the processor time of a process at its clock's
+interrupts, 15.625 ms apart; macOS and GNU/Linux count microseconds.
+Found once, as the smallest of a few steps of `get-internal-run-time'."
+  (or drover-test--processor-tick
+      (let ((last (float-time (get-internal-run-time)))
+            (deadline (+ (float-time) 2))
+            (steps 0)
+            (tick nil))
+        (while (and (< steps 3) (< (float-time) deadline))
+          (let ((now (float-time (get-internal-run-time))))
+            (when (> now last)
+              (setq tick (min (- now last) (or tick (- now last)))
+                    steps (1+ steps)
+                    last now))))
+        (setq drover-test--processor-tick
+              (or tick (error "The processor time of this Emacs does not move"))))))
+
+(defun drover-test-least-run (seconds processor)
+  "Return the least time Emacs can have run of SECONDS that passed.
+PROCESSOR is the processor time it used meanwhile.  With every
+processor busy, the system keeps Emacs waiting as long as it pleases,
+which only adds to the time that passed; the processor time counts
+Emacs's own work, less a step of its clock (see
+`drover-test-processor-tick'), and its other threads' too: no more of
+it than passed.  A bound on this fails for work that surely took
+longer, however busy the machine."
+  (max 0.0 (min seconds (- processor (drover-test-processor-tick)))))
+
+(defun drover-test-run-time (function)
+  "Call FUNCTION; return the least time this Emacs can have run meanwhile, and its value.
+The value is (SECONDS . VALUE), SECONDS as `drover-test-least-run'
+counts them."
+  (drover-test-processor-tick)
+  (let* ((start (float-time))
+         (processor (float-time (get-internal-run-time)))
+         (value (funcall function)))
+    (cons (drover-test-least-run (- (float-time) start)
+                                 (- (float-time (get-internal-run-time)) processor))
+          value)))
+
+(defun drover-test-lag (function &optional run)
   "Call FUNCTION, and return the longest Emacs went meanwhile without running timers.
 In seconds: a timer ticks every hundredth of a second, so that a call
-making Emacs wait, a process starting or a command running, shows."
+making Emacs wait, a process starting or a command running, shows.
+With RUN non-nil, the least time Emacs can have run in that stretch
+rather than the time that passed (see `drover-test-least-run'): what
+the machine being busy makes it wait does not count."
+  (when run
+    (drover-test-processor-tick))
   (let* ((last (float-time))
+         (processor (float-time (get-internal-run-time)))
          (lag 0)
-         (timer (run-at-time 0 0.01 (lambda ()
-                                      (let ((now (float-time)))
-                                        (setq lag (max lag (- now last))
-                                              last now))))))
+         (gap (lambda ()
+                (let* ((now (float-time))
+                       (running (float-time (get-internal-run-time)))
+                       (passed (if run (drover-test-least-run (- now last) (- running processor)) (- now last))))
+                  (setq lag (max lag passed)
+                        last now
+                        processor running))))
+         (timer (run-at-time 0 0.01 gap)))
     (unwind-protect
         (progn (funcall function)
-               (max lag (- (float-time) last)))
+               (funcall gap)
+               lag)
       (cancel-timer timer))))
 
 (defmacro drover-test-with-slow-starts (&rest body)

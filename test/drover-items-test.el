@@ -1006,13 +1006,20 @@ window shows; and so while it is itself selected, or a minibuffer is."
 ;; the side list goes on following the user.  The same tests run across
 ;; hosts in drover-remote-items-test.el.
 
+(defun drover-items-test-until (predicate &optional seconds)
+  "Wait until PREDICATE returns non-nil, SECONDS at most, 5 by default.
+Timers run meanwhile, no key is pressed.  Return what PREDICATE returned
+last."
+  (let ((deadline (+ (float-time) (or seconds 5)))
+        value)
+    (while (and (not (setq value (funcall predicate))) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    value))
+
 (defun drover-items-test-shows (lines &optional seconds)
   "Wait until the side list shows LINES, SECONDS at most, 5 by default.
 Timers run meanwhile, no key is pressed.  Return non-nil when it does."
-  (let ((deadline (+ (float-time) (or seconds 5))))
-    (while (and (not (equal (drover-items-test-lines) lines)) (< (float-time) deadline))
-      (accept-process-output nil 0.02))
-    (equal (drover-items-test-lines) lines)))
+  (drover-items-test-until (lambda () (equal (drover-items-test-lines) lines)) seconds))
 
 (defmacro drover-items-test-kept-fresh (&rest body)
   "Run BODY over the fixture of sessions, lists looked at every twentieth of a second."
@@ -1114,14 +1121,13 @@ seconds, its headings read again only when their buffer changed."
           (goto-char (point-min))
           (re-search-forward "^:ID: H-WAITING$")
           (delete-region (line-beginning-position) (line-end-position)))
-        (accept-process-output nil 0.3)
+        ;; Waited for: a busy machine can keep the timer from running for long.
+        (should (drover-items-test-until (lambda () (not (drover-task-info-stale-p "H-WAITING")))))
         (should (equal (nth 2 (drover-items-test-lines)) "s   3 Vendor"))
-        (should-not (drover-task-info-stale-p "H-WAITING"))
         (drover-test-wait-commands)
         ;; Hidden, a list no host follows is looked at no more: the timer stops.
         (drover-items)
-        (accept-process-output nil 0.3)
-        (should-not (timerp drover-items--fresh-timer))
+        (should (drover-items-test-until (lambda () (not (timerp drover-items--fresh-timer)))))
         ;; Shown again, it is again.
         (drover-items)
         (should (timerp drover-items--fresh-timer))))))

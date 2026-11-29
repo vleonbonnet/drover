@@ -48,11 +48,12 @@
   "What the fake harness's goal was asked, newest first, as (ACTION TEXT).")
 
 (defun drover-goal-test-wait (predicate &optional seconds)
-  "Run timers and processes until PREDICATE returns non-nil, SECONDS at most."
-  (let ((deadline (+ (float-time) (or seconds 20))) value)
-    (while (and (not (setq value (funcall predicate))) (< (float-time) deadline))
-      (accept-process-output nil 0.01))
-    value))
+  "Run timers and processes until PREDICATE returns non-nil, SECONDS at most.
+SECONDS, 20 by default, leave out the time commands ran meanwhile (see
+`drover-test-wait-unless-busy'): under load, a wait of a goal took 16 s,
+0.4 s of it without a command running."
+  (drover-test-wait-unless-busy predicate (or seconds 20)
+                                (lambda () (> (hash-table-count drover-command--jobs) 0))))
 
 (defun drover-goal-test-git (directory &rest arguments)
   "Run Git with ARGUMENTS in DIRECTORY; return its output, or fail."

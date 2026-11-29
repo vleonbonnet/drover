@@ -1000,13 +1000,15 @@ notices to Claude Code's hooks, as the backends of Claude Code do;
 (ert-deftest drover-claude-code-test-notice-hook-command ()
   "The hooks are off until installed, and their command names the program and this host's directory."
   (should-not (eval (car (get 'drover-claude-code-notice-hooks 'standard-value)) t))
-  (let ((program (drover-claude-code-notice-hook-program))
-        (drover-state-directory "/state/of drover/"))
+  ;; An absolute name on every platform: /state/… is of the current drive on Windows.
+  (let* ((program (drover-claude-code-notice-hook-program))
+         (state (expand-file-name "/state/of drover/"))
+         (drover-state-directory state))
     (should (equal (file-name-nondirectory program) "drover-notice-hook.mjs"))
     (should (file-readable-p program))
     (should (equal (drover-claude-code-notice-hook-command)
                    (format "node %s %s" (shell-quote-argument program)
-                           (shell-quote-argument "/state/of drover/claude-code-notices"))))))
+                           (shell-quote-argument (concat state "claude-code-notices")))))))
 
 (provide 'drover-claude-code-test)
 ;;; drover-claude-code-test.el ends here
