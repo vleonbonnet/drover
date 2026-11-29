@@ -1731,6 +1731,26 @@ turn alike; one alone goes at once, of several the one read."
           (should (= (drover-pending-prompts session) 0))
           (should-error (drover-agent-shell--edit-pending session) :type 'user-error))))))
 
+(ert-deftest drover-agent-shell-test-withdraw-pending ()
+  "Every prompt a shell holds unsent is taken back at once, nothing asked, for another host."
+  (drover-agent-shell-test-with
+    (let ((shell (drover-agent-shell-test-followed 'claude-code))
+          (texts 'none)
+          (changed nil))
+      (let ((session (drover-agent-shell-test-session shell)))
+        (with-current-buffer shell
+          (setq drover-agent-shell--held (list "set aside"))
+          (map-put! agent-shell--state :pending-prompts (list "first" "second")))
+        (cl-letf (((symbol-function 'drover-views-changed) (lambda (keys) (push keys changed)))
+                  ((symbol-function 'completing-read) (lambda (&rest _) (error "Asked"))))
+          (drover-backend-call session :withdraw-pending (lambda (got) (setq texts got)) #'ignore))
+        (should (equal texts '("set aside" "first" "second")))
+        (should (= (drover-pending-prompts session) 0))
+        ;; Its record the same, views and peers are told.
+        (should (member (list (drover-session-key session)) changed))
+        (drover-backend-call session :withdraw-pending (lambda (got) (setq texts got)) #'ignore)
+        (should-not texts)))))
+
 (ert-deftest drover-agent-shell-test-status-ended-turns ()
   "A turn ending unseen is done or failed until seen; a cancelled one is not."
   (drover-agent-shell-test-with

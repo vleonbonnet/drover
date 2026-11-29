@@ -44,6 +44,9 @@
 ;; places, its ID locations and agenda its own; its cheap model answers
 ;; what a command says, and it tells the notices pending for a session,
 ;; which Claude Code's hooks take on command.
+;; Its fake sessions fork in no window, the fork a session of their own,
+;; compact, and hold prompts unsent, which "pending" sets and its
+;; backend takes back.
 ;; With DROVER_AGENT_OPENCODE set, it runs a fake OpenCode service
 ;; (test/drover-fake-opencode.el), which opencode.el finds as its
 ;; service, and a backend `opencode' of its sessions, which drover's
@@ -153,6 +156,9 @@
 
 (defvar drover-remote-agent--blockers (make-hash-table :test #'equal)
   "Why a session's buffer cannot take a prompt now, by identifier: \"blocker\" sets it.")
+
+(defvar drover-remote-agent--pending (make-hash-table :test #'equal)
+  "The prompts a session holds unsent, oldest first, by identifier: \"pending\" sets them.")
 
 (defvar drover-remote-agent--hold nil
   "Non-nil while confirmations are held; then the functions confirming, newest first.")
@@ -405,6 +411,29 @@ directory named \"fail\"; in one named \"slow\", a second later."
    :submit (lambda (session text then _else)
              (push (vector "send" (drover-session-id session) text) drover-remote-agent--calls)
              (drover-remote-agent--confirm then))
+   ;; A fork is a session of its own, given once it exists, a moment later.
+   :fork-hidden (lambda (session then _else)
+                  (let* ((id (drover-session-id session))
+                         (fork (format "%s-fork" id)))
+                    (push (vector "fork" id :false) drover-remote-agent--calls)
+                    (drover-remote-agent--confirm
+                     (lambda ()
+                       (drover-remote-agent--set
+                        fork (drover-remote-agent--with session :id fork :title (concat "Fork of " id)))
+                       (drover-changed-now)
+                       (funcall then (gethash fork drover-remote-agent--sessions))))))
+   :compact (lambda (session)
+              (push (vector "compact" (drover-session-id session) :false) drover-remote-agent--calls))
+   :pending-prompts (lambda (session) (length (gethash (drover-session-id session) drover-remote-agent--pending)))
+   :edit-pending #'ignore
+   :withdraw-pending (lambda (session then _else)
+                       (let* ((id (drover-session-id session))
+                              (texts (gethash id drover-remote-agent--pending)))
+                         (push (vector "withdraw" id :false) drover-remote-agent--calls)
+                         (remhash id drover-remote-agent--pending)
+                         (drover-views-changed (list (cons 'fake id)))
+                         (drover-changed-now)
+                         (funcall then texts)))
    ;; A draft in its input, as a front end tells one.
    :blocker (lambda (session) (gethash (drover-session-id session) drover-remote-agent--blockers))
    ;; Its commands run through a request of their own, as a service's:
@@ -629,6 +658,17 @@ noted, and their cancellations."
        ;; Its sessions offer the slash commands NAMES, and no other.
        (setq drover-remote-agent--commands (append (plist-get args :names) nil))
        (funcall reply (list :ok t)))
+      ("pending"
+       ;; Session ID holds the prompts TEXTS unsent, as a turn running
+       ;; holds those sent meanwhile; without TEXTS, none.
+       (let ((id (plist-get args :id)))
+         (if (plist-get args :texts)
+             (puthash id (append (plist-get args :texts) nil) drover-remote-agent--pending)
+           (remhash id drover-remote-agent--pending))
+         ;; Its record stays the same, as a front end's queue changing.
+         (drover-views-changed (list (cons 'fake id)))
+         (drover-changed-now)
+         (funcall reply (list :ok t))))
       ("blocker"
        ;; The buffer of session ID cannot take a prompt now, WHY saying
        ;; why, as a draft in its input has it; without WHY, it can again.

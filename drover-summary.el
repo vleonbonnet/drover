@@ -1093,29 +1093,41 @@ show the summaries their host wrote."
 Interactively, the session at point, anew with a prefix argument.
 They are asked for even while summaries rest after a failure (see
 `drover-summary-rest').  A session of another host is summarized by
-its host, and one at work once its turn ends.  Return how many are
-asked for."
+its host, anew, when its drover summarizes sessions for other hosts
+\(its backend's :summarize), whatever this host's summaries; one at
+work once its turn ends.  Return how many are asked for."
   (interactive (list (list (drover-session-at-point)) current-prefix-arg))
-  (unless drover-summary-mode
-    (user-error "Summaries are off: see `drover-summary-mode'"))
-  (let ((count 0))
+  (let ((interactive (called-interactively-p 'any))
+        (count 0))
     (dolist (session sessions)
-      (cond
-       ((drover-session-host session)
-        (when (called-interactively-p 'any)
-          (user-error "Summarized by its host, %s" (drover-host-label (drover-session-host session)))))
-       ((not (drover-summary--eligible-p session))
-        (when (called-interactively-p 'any)
-          (user-error "Not summarized: see `drover-summary-harnesses'")))
-       ((and (drover-summary--off-p) (called-interactively-p 'any))
-        (user-error "No model to summarize with: %s" drover-summary--off))
-       (t
-        (let ((key (drover-session-key session)))
-          (setq drover-summary--asked (cons (cons key (or anew (cdr (assoc key drover-summary--asked))))
-                                            (assoc-delete-all key drover-summary--asked)))
-          (drover-summary--schedule key 0)
-          (cl-incf count)))))
+      (if (drover-session-host session)
+          (if (drover-supports-p session :summarize)
+              (progn (drover-backend-call session :summarize)
+                     (cl-incf count))
+            (when interactive
+              (user-error "Summarized by its host, %s%s" (drover-host-label (drover-session-host session))
+                          (if-let* ((why (drover-unsupported-reason session :summarize)))
+                              (concat ": " why)
+                            ""))))
+        (if-let* ((why (drover-summary-refusal session interactive)))
+            (when (or interactive (not drover-summary-mode))
+              (user-error "%s" why))
+          (let ((key (drover-session-key session)))
+            (setq drover-summary--asked (cons (cons key (or anew (alist-get key drover-summary--asked nil nil #'equal)))
+                                              (assoc-delete-all key drover-summary--asked)))
+            (drover-summary--schedule key 0)
+            (cl-incf count)))))
     count))
+
+(defun drover-summary-refusal (session &optional now)
+  "Return why SESSION of this host is not summarized here, a line, or nil.
+Summaries are off, or SESSION is not of those summarized (see
+`drover-summary--eligible-p'); with NOW, also when no model is there to
+summarize it now, which turns needing none do not need."
+  (cond
+   ((not drover-summary-mode) "Summaries are off: see `drover-summary-mode'")
+   ((not (drover-summary--eligible-p session)) "Not summarized: see `drover-summary-harnesses'")
+   ((and now (drover-summary--off-p)) (format "No model to summarize with: %s" drover-summary--off))))
 
 (provide 'drover-summary)
 ;;; drover-summary.el ends here
