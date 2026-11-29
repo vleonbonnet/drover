@@ -2767,7 +2767,7 @@ session chosen for it, else to one asked for, unshown."
                                                                          (drover-unarchivable-p session))))))
                     ("Z" "Wrap up" drover-wrap-up
                      :inapt-if-not (lambda () (drover-dispatch-selection nil #'drover-wrap-up-p)))
-                    ("D" "Dismiss requests" drover-dismiss
+                    ("D" "Dismiss" drover-dismiss
                      :inapt-if-not (lambda () (drover-dispatch-selection :dismiss #'drover-pending-p)))
                     ("G" "Goal" drover-goal :advice* drover--dispatch-goal :inapt-if-not drover-dispatch-goal-p)
                     ("h" "Hand off" drover-handoff :advice* drover--dispatch-handoff
