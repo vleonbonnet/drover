@@ -34,6 +34,7 @@
 (require 'drover-search)
 (require 'drover-summary)
 (require 'drover-review)
+(require 'drover-remote-conversation)
 (require 'drover-transcript-fixtures)
 (require 'spyglass nil t)
 
@@ -4171,6 +4172,88 @@ too, are listed here once it is connected."
         (drover-remote-test-synced 2)
         (pcase-let ((`(,_ ,error) (drover-remote--wait peer (list :op "cv" :key ["fake" "s0"]) 10)))
           (should (string-prefix-p "none:" error)))))))
+
+(ert-deftest drover-remote-test-archived-conversation ()
+  "An archived session of another host shows what was said there, whole, earlier pages as asked.
+What is appended comes as it is; a session whose engine records nothing
+drover reads shows its last turn instead."
+  (drover-remote-test-cloning
+    (let* ((agent-claude (expand-file-name "agent-claude" dir))
+           (there (expand-file-name "work/alpha" dir))
+           (id drover-remote-test--capybara)
+           (file (let ((drover-claude-code-home agent-claude))
+                   (drover-fixture-claude id there :prompt "Teach the capybara to swim"
+                                          :reply "The capybara swims now"))))
+      (drover-remote-test-clone-start dir "read" (concat "DROVER_AGENT_CLAUDE=" agent-claude))
+      (let* ((session (drover-remote-test-engine-session 'claude-code id))
+             (archived (let ((copy (copy-sequence session)))
+                         (setf (drover-session-archived copy) (float-time))
+                         copy))
+             (buffer (save-window-excursion (drover-remote-show archived nil "Archived: it runs no terminal"))))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (drover-remote-test-wait (lambda () (string-search "The capybara swims now" (buffer-string)))))
+              (should (string-search "Conversation" (buffer-string)))
+              (should (string-search "Teach the capybara to swim" (buffer-string)))
+              (should-not (string-search "Last reply" (buffer-string)))
+              ;; Appended there, it comes here, at the end.
+              (should (drover-remote-test-wait (lambda () (plist-get drover-remote-conversation--view :stream))))
+              (let ((drover-claude-code-home agent-claude))
+                (drover-fixture-claude-append file (drover-fixture-claude-user id there 1790000100.0 "And to dive")))
+              (should (drover-remote-test-wait (lambda () (string-search "And to dive" (buffer-string))) 10))
+              (should (string-suffix-p "And to dive" (string-trim-right (buffer-string))))
+              ;; A page of one entry, the earlier ones a button away.
+              (let ((drover-remote-conversation-page 1))
+                (drover-remote-show archived t)
+                (should (drover-remote-test-wait (lambda () (string-search "[Earlier entries]" (buffer-string)))))
+                (cl-flet ((said () (substring (buffer-string) (string-search "
+Conversation
+" (buffer-string)))))
+                  (should-not (string-search "The capybara swims now" (said)))
+                  (goto-char (point-min))
+                  (search-forward "[Earlier entries]")
+                  (drover-remote-conversation-earlier)
+                  (should (string-match-p "The capybara swims now
+
+You .*
+And to dive" (said))))))
+          (kill-buffer buffer)))
+      ;; A session of no engine drover reads: its last turn.
+      (drover-remote-test-command "sessions" :n 1)
+      (drover-remote-test-synced 2)
+      (let* ((fake (let ((copy (copy-sequence (drover-remote-test-session "s0"))))
+                     (setf (drover-session-archived copy) (float-time))
+                     copy))
+             (buffer (save-window-excursion (drover-remote-show fake nil "Archived: it runs no terminal"))))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (drover-remote-test-wait (lambda () (string-search "Last reply" (buffer-string)))))
+              (should-not drover-remote-conversation--view))
+          (kill-buffer buffer))))))
+
+(ert-deftest drover-remote-test-conversation-entries ()
+  "Entries another host sends are checked and bounded, and drawn by kind."
+  (require 'drover-remote-conversation)
+  (should-not (drover-conversation-checked-entry '(:y "nonsense" :x "a")))
+  (should-not (drover-conversation-checked-entry "text"))
+  (let ((entry (drover-conversation-checked-entry (list :i "12" :y "user" :x (make-string 40000 ?a) :t 1.5))))
+    (should (equal (plist-get entry :y) "user"))
+    (should (<= (length (plist-get entry :x)) 32001)))
+  (let ((patch (drover-conversation-checked-entry '(:i "3" :y "patch" :f "a.el" :st "bogus" :a 2 :d -1 :h "@@ -1 +1 @@\n-a\n+b"))))
+    (should (equal (plist-get patch :st) "modified"))
+    (should (equal (plist-get patch :d) 0))
+    (let ((text (drover-remote-conversation-entry-text patch nil)))
+      (should (string-search "± a.el" text))
+      (should (eq (get-text-property (string-search "+b" text) 'face text) 'diff-added))))
+  (let* ((result (drover-conversation-checked-entry
+                  (list :y "res" :c "1" :x (mapconcat #'number-to-string (number-sequence 1 10) "\n") :er t)))
+         (text (drover-remote-conversation-entry-text result nil)))
+    (should (string-search "… 4 more lines" text))
+    (should (eq (get-text-property (string-search "1" text) 'face text) 'error)))
+  ;; A reply after a reply gets no heading again.
+  (let ((reply (drover-conversation-checked-entry '(:y "text" :x "Hello"))))
+    (should (string-search "Agent" (drover-remote-conversation-entry-text reply "user")))
+    (should-not (string-search "Agent" (drover-remote-conversation-entry-text reply "text")))))
 
 (ert-deftest drover-remote-test-clone-claude-here ()
   "A Claude Code conversation of another host is cloned here, in a directory of this host, its origin noted, then resumed."

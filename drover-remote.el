@@ -116,6 +116,8 @@
 (declare-function drover-remote-handoff-answer "drover-remote-handoff" (state peer message reply))
 (declare-function drover-remote-handoff-expand "drover-remote-handoff" (text))
 (declare-function drover-review-root "drover-review" (session scope callback))
+(declare-function drover-remote-conversation-insert "drover-remote-conversation" (peer session fallback))
+(declare-function drover-remote-conversation-stop "drover-remote-conversation" ())
 (defvar drover-goal-mode)
 (declare-function drover-schedule-enqueue "drover-schedule" (target chosen text))
 (declare-function drover-schedule-when "drover-schedule" (text &optional now))
@@ -3309,8 +3311,9 @@ when the session takes it now, or drover-schedule is not there."
 A session listed, else one of the older or archived sessions fetched,
 else drover's own archive; for restoring or deleting, a record of the
 backend's own archive is made from KEY, the backends acting by
-identifier; for sending a prompt, or the options before it, an archived
-session this host sent its peers (see `drover-remote--served-archived')."
+identifier; for sending a prompt, or the options before it, or reading
+its conversation (\"cv\"), an archived session this host sent its peers
+\(see `drover-remote--served-archived')."
   (when-let* ((key)
               (backend (car key))
               ((memq backend (drover-backends)))
@@ -3318,7 +3321,7 @@ session this host sent its peers (see `drover-remote--served-archived')."
     (or (drover-index-session key)
         (seq-find (lambda (record) (equal (drover-session-key record) key))
                   (append (drover--fetched-sessions 'history) (drover--fetched-sessions 'archived)))
-        (and (member action '("send" "options"))
+        (and (member action '("send" "options" "cv"))
              (drover-remote--served-archived key))
         (and (member action '("unarchive" "delete"))
              (or (seq-find (lambda (record) (equal (drover-session-key record) key))
@@ -7948,30 +7951,41 @@ in no window: see `drover-remote-show' for AGAIN and NOTE."
       (setq drover-remote--shown (cons (drover-remote--peer-name peer) (drover-session-id session)))
       (unless again
         (setq drover-remote--note note))
+      ;; A conversation shown before is followed no more.
+      (when (featurep 'drover-remote-conversation)
+        (drover-remote-conversation-stop))
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert (drover-remote--details peer session))
         (when drover-remote--note
           (insert (drover-remote--field "Terminal" (drover-face drover-remote--note 'drover-dim))))
-        (let ((preview-at (point-marker))
-              (recap-at (point-marker)))
-          (set-marker-insertion-type recap-at t)
-          (cl-flet ((put (marker text)
-                      (when (and (buffer-live-p buffer) text)
-                        (with-current-buffer buffer
-                          (let ((inhibit-read-only t))
-                            (save-excursion (goto-char marker) (insert text))
-                            (set-buffer-modified-p nil))))))
-            (unless (drover-session-stale session)
-              (drover-remote--preview peer session
-                                      (lambda (text)
-                                        (put preview-at
-                                             (concat (drover-remote--section "Last reply")
-                                                     (if text (drover-remote--markdown text)
-                                                       (drover-face "Nothing to show." 'drover-dim))
-                                                     "\n"))))
-              (drover-remote--recap peer session
-                                    (lambda (recap) (put recap-at (drover-remote--recap-text recap)))))))
+        (cl-flet ((last-turn ()
+                    (let ((preview-at (point-marker))
+                          (recap-at (point-marker)))
+                      (set-marker-insertion-type recap-at t)
+                      (cl-flet ((put (marker text)
+                                  (when (and (buffer-live-p buffer) text)
+                                    (with-current-buffer buffer
+                                      (let ((inhibit-read-only t))
+                                        (save-excursion (goto-char marker) (insert text))
+                                        (set-buffer-modified-p nil))))))
+                        (drover-remote--preview peer session
+                                                (lambda (text)
+                                                  (put preview-at
+                                                       (concat (drover-remote--section "Last reply")
+                                                               (if text (drover-remote--markdown text)
+                                                                 (drover-face "Nothing to show." 'drover-dim))
+                                                               "\n"))))
+                        (drover-remote--recap peer session
+                                              (lambda (recap) (put recap-at (drover-remote--recap-text recap))))))))
+          (cond
+           ((drover-session-stale session))
+           ;; Archived, it runs no terminal: what was said shows whole.
+           ((and (drover-session-archived-p session) (drover-remote--capable-p peer "conv"))
+            (require 'drover-remote-conversation)
+            (insert (drover-remote--section "Conversation"))
+            (drover-remote-conversation-insert peer session #'last-turn))
+           (t (last-turn))))
         (set-buffer-modified-p nil)
         (goto-char (point-min))))
     (drover-remote--seen-here peer session)
