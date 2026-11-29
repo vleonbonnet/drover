@@ -4798,8 +4798,7 @@ go."
                     (drover-clone session))
                   (should-not opened)
                   (should (seq-find (lambda (line) (string-match-p "has this session already" line)) said)))))
-          (when (process-live-p drover-fake-opencode--server)
-            (delete-process drover-fake-opencode--server))
+          (drover-fake-opencode-stop)
           (when (fboundp 'opencode--service-reset)
             (ignore-errors (opencode--service-reset (opencode-service-get nil)))))))))
 
