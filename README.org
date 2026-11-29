@@ -1188,8 +1188,15 @@ A link may name the host a conversation runs on, =agent-session://HOST/ENGINE/ID
 
 =C-' #= (=drover-schedule-list=) lists them: =+= schedules one for a session chosen there, archived ones included, =k= cancels one, =r= retries one that failed or sends now one still waiting, =RET= shows it whole.
 
+** Sessions of other hosts
 
-A peer telling it may schedule prompts for this host's sessions, as the Android client does (=drover-remote.el=, see =doc/remote.org=, The phone, as built): this queue keeps them and delivers them out of every window, and the peer follows the queue, cancels and retries its prompts.
+A session of another host gets its prompts from that host's queue, which delivers them through its own front ends, out of every window. You schedule for it as for a session of this host: =C-' S-RET= in the prompt or in a buffer showing it, or =+= in the list. When is read here, as you type it, with two differences. The events offered are those the other host defines, and an absolute time goes as that time, moved to the other host's clock. A recurrence, =when turn ends= and an event go as you typed them, and the other host reads them with its own zone and events. An event that takes an argument, such as a Slack thread, is read here with this host's =:read=, and the other host must define an event of the same label. The agent, model and effort chosen in the prompt go with it. The other host must be connected, grant this host =act= access, and run a drover that schedules for its peers. Otherwise the command says why and keeps your prompt.
+
+=C-' #= lists the queue of each connected host beside this host's, with a Host column. From then on, each host tells its queue as it changes, so the list stays current. It includes the prompts a host queued because its session could not take them yet, such as those you sent while a draft was in its input. =k= and =r= on such a row cancel or retry the prompt on its host, which answers before the command returns. A host that is not connected keeps its rows as it told them last, its Host cell dimmed with the time since it was last heard from, and =k= and =r= on them say it is not connected. =g= asks every host for its queue again.
+
+A prompt you send to a session of another host is offered to wait for what it names, as for a session of this host. The offer is not made when that host told it waits for that event already.
+
+A peer telling it may schedule prompts for this host's sessions in the same way, as the Android client does (=drover-remote.el=, see =doc/remote.org=, The phone, as built): this queue keeps them and delivers them out of every window, and the peer follows the queue, cancels and retries its prompts.
 ** Recurring prompts
 
 A prompt scheduled with =every= recurs. It stays in the queue, due at its next run, and sends a copy of itself at each run, until you cancel it with =k=. Each copy goes through the queue as any prompt, so a copy waits while the session cannot take it. The list shows when the prompt recurs, its next run, and how many copies it sent.
@@ -1242,6 +1249,10 @@ An event may concern something, such as the Slack thread whose replies are the e
 #+end_src
 
 =on each Slack reply= is then offered, the thread read next. A prompt you send naming a thread the session neither watches nor mentioned before, from drover's prompt, an OpenCode session's buffer or an agent-shell shell, asks once whether to watch it: =Tell Fix the login redirect of each Slack reply: #team thread? (y or n)=. A yes schedules the event's =:prompt=; either answer is remembered for the conversation, in =schedule-offers.eld=. =:followed= leaves out what a session is told of otherwise. Claude Code terminals tell drover no text: schedule their watches with =+=. Copies a watch sends wait while one before has not gone yet: the next event's text joins it.
+
+** Events shared between hosts
+
+An event outside any host, such as a reply in a Slack thread, may be seen by one host only, such as the one running Slack. Define it with =:shared t= on each host to have that host wait for it on behalf of the others. A host then asks for the event (=:request=) for each prompt of another host that waits for it, and withdraws it once none waits. When the event happens there, its =drover-schedule-fire= also tells those hosts, which release their prompts. An event of a host's own, such as its restart, must not be shared: another host's restart would release its prompts. If two hosts both see a shared event, a prompt waiting for it is released twice. A host that is not connected when the event happens misses it.
 
 * Engines
 

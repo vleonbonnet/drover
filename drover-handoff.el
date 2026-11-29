@@ -70,7 +70,8 @@
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
   (load "drover-core" nil t))
 
-(declare-function drover-remote-schedule-later "drover-remote" (session when text argument by callback))
+(declare-function drover-remote-schedule-later "drover-remote-schedule"
+                  (session when text argument by callback &optional options))
 (declare-function drover-remote-handoff-over "drover-remote-handoff" (session piece target callback))
 (declare-function drover-task-id-of "drover-task" (session))
 (declare-function drover-task-org-marker "drover-task-org" (id &optional visited-only))
@@ -602,8 +603,9 @@ warned of once the host answers."
                   (drover-warn "Could not prompt %s: %s refused its prompt: %s" title host why))))
       (if (drover-session-turn-open-p session)
           (progn
-            (unless (fboundp 'drover-remote-schedule-later)
+            (unless (featurep 'drover-remote)
               (user-error "%s runs on %s, and `drover-remote-mode' is off" title host))
+            (require 'drover-remote-schedule)
             (drover-remote-schedule-later session "when turn ends" text nil origin
                                           (lambda (result)
                                             (when-let* ((why (plist-get result :failure)))

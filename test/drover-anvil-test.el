@@ -29,6 +29,8 @@
 (require 'json)
 (require 'drover-test-helpers)
 (require 'drover-anvil)
+;; Loaded first, so that the tests standing in for its functions stand.
+(require 'drover-remote-schedule)
 (require 'drover-claude-code)
 
 (defvar anvil-server-request-meta nil)
@@ -1023,7 +1025,7 @@ Core."
           (drover-backend-changed 'remote:core)
           (drover-schedule-add (drover-schedule-session-target (car drover-test-sessions))
                                (time-add (current-time) 3600) "Here.")
-          (cl-letf (((symbol-function 'drover-remote-jobs-later)
+          (cl-letf (((symbol-function 'drover-remote-schedule-jobs-later)
                      (lambda (callback &optional _seconds)
                        (funcall callback
                                 (list (list :host "core" :label "Core"

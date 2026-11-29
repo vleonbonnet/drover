@@ -735,6 +735,16 @@ noted, and their cancellations."
          (funcall reply (list :ok t))))
       ("calls"
        (funcall reply (list :calls (vconcat (reverse drover-remote-agent--calls)))))
+      ("trigger"
+       ;; An event NAME, of LABEL, prompts may wait for there: taking an
+       ;; argument with READ, which is its key, repeating with REPEAT,
+       ;; shared with its peers with SHARED.
+       (require 'drover-schedule)
+       (drover-schedule-define-trigger (intern (plist-get args :name)) (plist-get args :label)
+                                       :read (and (plist-get args :read) #'ignore)
+                                       :repeat (plist-get args :repeat)
+                                       :shared (plist-get args :shared))
+       (funcall reply (list :ok t)))
       ("goals"
        ;; Its goals as it keeps them: identifier, state, who set them, the peer's task, its own.
        (require 'drover-goal)

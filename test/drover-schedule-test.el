@@ -79,6 +79,7 @@ drawn.  Buffers of sessions BODY makes are killed."
                               (drover-test-with-state
                                (let ((drover-schedule--queue (drover-schedule--queue-make :loaded t))
                                      (drover-schedule--triggers nil)
+                                     (drover-schedule--held (make-hash-table :test #'equal))
                                      (drover-schedule-former-files nil)
                                      (drover-schedule-display-function #'ignore)
                                      (drover-schedule-test-blocker nil)
@@ -743,7 +744,7 @@ drawn.  Buffers of sessions BODY makes are killed."
       ;; Sending a waiting prompt now releases the request too.
       (setq released nil)
       (let ((job (drover-schedule-add-after-trigger (drover-schedule-test-target) 'later "now")))
-        (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () job))
+        (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () (drover-schedule-view job)))
                   ((symbol-function 'y-or-n-p) #'always))
           (drover-schedule-retry))
         (should (numberp (plist-get job :due)))
@@ -977,7 +978,7 @@ The questions asked go to `questions', newest first."
       (should (drover-schedule--offered-p "agent-session:claude-code/fixture-session" 'reply "T9")))))
 
 (ert-deftest drover-schedule-test-offer-declined-and-skipped ()
-  "Declined, an offer is not made again; one followed, mentioned or of another host, never."
+  "Declined, an offer is not made again; one followed or mentioned, never."
   (drover-schedule-test-offering '(nil)
     (let ((session (drover-find 'fake "fixture")))
       (drover-note-sent-text session "see thread-1" buffer)
@@ -1005,9 +1006,6 @@ The questions asked go to `questions', newest first."
       ;; Asking nobody, nothing is offered.
       (let ((inhibit-interaction t))
         (drover-note-sent-text session "see thread-7" buffer))
-      (should (length= questions 3))
-      (setf (drover-session-host (car drover-test-sessions)) "core")
-      (drover-note-sent-text (drover-find 'fake "fixture") "see thread-8" buffer)
       (should (length= questions 3)))))
 
 (ert-deftest drover-schedule-test-offer-quit ()
@@ -1037,8 +1035,10 @@ The questions asked go to `questions', newest first."
                      (list :link "agent-session:claude-code/fixture-session" :backend 'fake
                            :directory (file-name-as-directory (expand-file-name temporary-file-directory))
                            :title (drover-session-display-title session))))
+      ;; Of another host, which keeps its prompts: one this host knows no peer of is refused.
       (setf (drover-session-host session) "core")
-      (should-error (drover-schedule-session-target session) :type 'user-error))))
+      (should (string-match-p "core is not a peer"
+                              (cadr (should-error (drover-schedule-session-target session) :type 'user-error)))))))
 
 ;;;; Delivery
 
@@ -1166,11 +1166,11 @@ The questions asked go to `questions', newest first."
       (funcall (nth 3 (car drover-schedule-test-submitted)) "Connection lost")
       (should (eq (plist-get job :status) 'interrupted))
       (should (equal (plist-get job :error) "Connection lost"))
-      (should-error (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () job))
+      (should-error (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () (drover-schedule-view job)))
                               ((symbol-function 'y-or-n-p) #'ignore))
                       (drover-schedule-retry)
                       (error "Not retried")))
-      (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () job))
+      (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () (drover-schedule-view job)))
                 ((symbol-function 'y-or-n-p) #'always))
         (drover-schedule-retry))
       (should (eq (plist-get job :status) 'pending)))))
@@ -1571,7 +1571,7 @@ backends does nothing."
                     (should (eq (keymap-lookup drover-schedule-list-mode-map "RET") #'drover-schedule-inspect))
                     (should (eq (keymap-lookup drover-schedule-list-mode-map "+") #'drover-schedule-new))
                     (should (string-match-p "after the turn of Scheduler fixture" (buffer-string)))
-                    (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () job)))
+                    (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () (drover-schedule-view job))))
                       (drover-schedule-inspect)
                       (should (string-match-p "Scheduled: after the turn of Scheduler fixture"
                                               (with-current-buffer "*drover scheduled prompt*" (buffer-string))))
@@ -1909,7 +1909,7 @@ prompt or a delivery leading back to the queue would print it all again."
       (should (length= (drover-schedule-test-copies job) 1))
       (should (eq (plist-get job :status) 'pending))
       (should-error (drover-schedule-retry-job job t))
-      (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () job))
+      (cl-letf (((symbol-function 'drover-schedule--at-point) (lambda () (drover-schedule-view job)))
                 ((symbol-function 'y-or-n-p)
                  (lambda (prompt) (should (equal prompt "Send a copy now, still recurring every day at 07:00? ")) nil)))
         (drover-schedule-retry))
@@ -2032,6 +2032,182 @@ prompt or a delivery leading back to the queue would print it all again."
       (should (equal (plist-get (seq-find (lambda (job) (eq (plist-get job :trigger) 'nightly)) (drover-schedule--jobs))
                                 :prompt)
                      "check the backup\n\ndone at 3:00")))))
+
+;;;; Sessions of other hosts
+
+(defmacro drover-schedule-test-there (&rest body)
+  "Run BODY with `session', the fixture's session, on the host core.
+Core keeps its prompts, its event `core-restart' its own; what is asked
+of it goes to `sent', newest first, each (WHEN TEXT ARGUMENT OPTIONS),
+and it answers with a prompt it keeps."
+  (declare (indent 0) (debug t))
+  `(drover-schedule-test-state
+     (require 'drover-remote-schedule)
+     (let ((session (drover-schedule-test-session :host "core" :title "Far"))
+           (sent nil))
+       (cl-letf (((symbol-function 'drover-remote-schedule-target)
+                  (lambda (session) (list :host "core" :session session :title "Far")))
+                 ((symbol-function 'drover-remote-schedule-events)
+                  (lambda (host)
+                    (should (equal host "core"))
+                    (list (list 'core-restart :label "Core restart"))))
+                 ((symbol-function 'drover-remote-schedule-now)
+                  (lambda (_session when text argument &optional _by options)
+                    (push (list when text argument options) sent)
+                    (list :host "core" :id "J1" :title "Far" :prompt text :status 'pending
+                          :next (+ (float-time) 60)))))
+         ,@body))))
+
+(ert-deftest drover-schedule-test-another-host ()
+  "A prompt for a session of another host is read as here, that host's events offered, and kept there."
+  (drover-schedule-test-there
+    (drover-schedule-test-replies
+      (drover-schedule-define-trigger 'emacs-restart "Emacs restart")
+      (setq threads '("T3"))
+      (let ((answers (list "in 2h" "after Core restart" "every weekday 9:00" "on each Slack reply"))
+            (offered nil))
+        (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) session))
+                  ((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (setq offered (all-completions "" table))
+                     (pop answers)))
+                  ((symbol-function 'read-string)
+                   (lambda (prompt &rest _) (if (string-search "empty for" prompt) "" "Do it"))))
+          (dotimes (_ 4) (drover-schedule-new)))
+        ;; Its own events, and this host's taking an argument, read here.
+        (should (member "after Core restart" offered))
+        (should (member "on each Slack reply" offered))
+        (should-not (member "after Emacs restart" offered))
+        (pcase-let ((`(,watch ,recurring ,event ,time) sent))
+          (should (time-less-p (time-add (current-time) 7000) (car time)))
+          (should (equal (cdr time) '("Do it" nil nil)))
+          (should (equal event '("after the next Core restart" "Do it" nil nil)))
+          (should (equal recurring '("every weekday 9:00" "Do it" nil nil)))
+          (should (equal watch '("on each Slack reply" "Automated notice: replies in T3" "T3" nil))))
+        ;; Nothing kept nor asked for here.
+        (should-not (drover-schedule--jobs))
+        (should-not asked)
+        ;; The options chosen go with it.
+        (drover-schedule-enqueue (list :host "core" :session session :title "Far" :options '(:agent "plan"))
+                                 (drover-schedule-when "in 1h") "Plan it")
+        (should (equal (nth 3 (car sent)) '(:agent "plan")))))))
+
+(defun drover-schedule-test-goto (id)
+  "Move to the row of ID in the list of scheduled prompts."
+  (goto-char (point-min))
+  (while (and (not (equal (tabulated-list-get-id) id)) (zerop (forward-line 1))))
+  (should (equal (tabulated-list-get-id) id)))
+
+(ert-deftest drover-schedule-test-list-of-hosts ()
+  "The list shows other hosts' prompts beside this host's, one not connected told; k and r act there."
+  (drover-schedule-test-state
+    (require 'drover-remote-schedule)
+    (let* ((job (drover-schedule-test-job))
+           (watch (list :host "core" :id "W1" :title "Far" :prompt "Look" :length 4 :status 'pending
+                        :after "Slack reply" :trigger "reply" :argument "thread T1" :value "T1" :each t
+                        :fired 2 :stale (- (float-time) 300)))
+           (failed (list :host "core" :id "F1" :title "Far" :prompt "Again" :length 9000 :status 'failed
+                         :next (+ (float-time) 30) :error "No buffer"))
+           (acted nil)
+           (questions nil))
+      (cl-letf (((symbol-function 'drover-schedule--peer-views) (lambda () (list watch failed)))
+                ((symbol-function 'drover-remote-schedule-act)
+                 (lambda (view action &optional now) (push (list (plist-get view :id) action now) acted)))
+                ((symbol-function 'drover-host-state) (lambda (host) (and host "reconnecting")))
+                ((symbol-function 'y-or-n-p) (lambda (question) (push question questions) t))
+                ((symbol-function 'pop-to-buffer) #'ignore))
+        (unwind-protect
+            (progn
+              (drover-schedule-list)
+              (with-current-buffer drover-schedule--list-buffer
+                (should (equal (car (aref tabulated-list-format 0)) "Host"))
+                (should (equal (mapcar #'car tabulated-list-entries)
+                               (list '("core" . "F1") (plist-get job :id) '("core" . "W1"))))
+                (let ((row (cadr (assoc '("core" . "W1") tabulated-list-entries))))
+                  (should (string-prefix-p "core 5m" (aref row 0)))
+                  (should (equal (get-text-property 0 'help-echo (aref row 0)) "Not connected: reconnecting"))
+                  (should (equal (aref row 1) "on each Slack reply: thread T1"))
+                  (should (equal (aref row 2) "watching, 2 sent")))
+                (should (equal (aref (cadr (assoc (plist-get job :id) tabulated-list-entries)) 2) "pending"))
+                (drover-schedule-test-goto '("core" . "W1"))
+                (drover-schedule-retry)
+                (should (equal questions '("Send a copy now, still waiting for each Slack reply? ")))
+                (drover-schedule-cancel)
+                (should (equal acted '(("W1" cancel nil) ("W1" retry t))))
+                (drover-schedule-test-goto '("core" . "F1"))
+                (should (string-match-p "already failed" (cadr (should-error (drover-schedule-cancel)))))
+                (drover-schedule-retry)
+                (should (equal (car acted) '("F1" retry nil)))
+                (should (length= questions 1))
+                (drover-schedule-inspect)
+                (with-current-buffer "*drover scheduled prompt*"
+                  (should (string-match-p "^Host: core$" (buffer-string)))
+                  (should (string-match-p "No buffer" (buffer-string)))
+                  (should (string-match-p "the first 5 of its 9000 characters" (buffer-string))))
+                ;; This host's own, acted on here.
+                (drover-schedule-test-goto (plist-get job :id))
+                (should-error (drover-schedule-retry) :type 'user-error)
+                (drover-schedule-cancel)
+                (should (eq (plist-get job :status) 'cancelled))
+                (should (length= acted 3))))
+          (dolist (name (list drover-schedule--list-buffer "*drover scheduled prompt*"))
+            (when (get-buffer name) (kill-buffer name))))))))
+
+(ert-deftest drover-schedule-test-offer-another-host ()
+  "A prompt sent to a session of another host offers to wait there, unless its host told it waits already."
+  (drover-schedule-test-there
+    (drover-schedule-test-replies
+      (let ((questions nil) (views nil))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (question) (push question questions) t))
+                  ((symbol-function 'drover-schedule--peer-views) (lambda () views)))
+          (drover-note-sent-text session "see thread-9" nil)
+          (should (equal questions '("Tell Far of each Slack reply: thread T9? ")))
+          (should (equal (car sent) '("on each Slack reply" "Automated notice: replies in T9" "T9" nil)))
+          (should-not (drover-schedule--jobs))
+          (should-not asked)
+          ;; Waited for there already, as its host told: not offered.
+          (setq views (list (list :host "core" :id "W" :key (drover-session-key session) :status 'pending
+                                  :after "Slack reply" :trigger "reply" :value "T8" :each t)))
+          (drover-note-sent-text session "see thread-8" nil)
+          (should (length= questions 1)))))))
+
+(ert-deftest drover-schedule-test-shared-event ()
+  "A shared event is asked for here for other hosts' prompts, told to them once it happens, withdrawn when none waits."
+  (drover-schedule-test-state
+    (drover-schedule-test-replies
+      (setf (alist-get 'reply drover-schedule--triggers)
+            (append '(:shared t) (alist-get 'reply drover-schedule--triggers)))
+      (drover-schedule-define-trigger 'emacs-restart "Emacs restart")
+      (let* ((relayed nil)
+             (drover-schedule-relay-functions (list (lambda (&rest arguments) (push arguments relayed)))))
+        (drover-schedule-hold-for-peers '((reply . "T1") (reply . "T1") (emacs-restart)))
+        (should (equal asked '("T1")))
+        (should (= (drover-schedule-waiting-count "reply:T1") 2))
+        (should (= (drover-schedule-waiting-count "emacs-restart") 0))
+        ;; Told again: nothing asked anew.
+        (drover-schedule-hold-for-peers '((reply . "T1")))
+        (should (equal asked '("T1")))
+        (should (= (drover-schedule-waiting-count "reply:T1") 1))
+        (let ((watch (drover-schedule-add-after-trigger (drover-schedule-test-target) 'reply "Look" nil "T1")))
+          (should (= 2 (drover-schedule-fire "reply:T1" nil "two replies")))
+          (should (equal relayed '((reply "T1" nil "two replies"))))
+          ;; Told by another host: released here, told no further.
+          (setq relayed nil)
+          (should (= 2 (drover-schedule-fire-relayed 'reply nil "more" "T1")))
+          (should-not relayed)
+          ;; Fired by its name: told once.
+          (drover-schedule-fire-event 'reply nil "again")
+          (should (equal relayed '((reply nil nil "again"))))
+          ;; None waits there any more: withdrawn once none here does either.
+          (drover-schedule-hold-for-peers nil)
+          (should-not released)
+          (drover-schedule-cancel watch)
+          (should (equal released '("reply:T1"))))
+        ;; An event of this host's own is never told.
+        (setq relayed nil)
+        (drover-schedule-add-after-trigger (drover-schedule-test-target) 'emacs-restart "Restarted")
+        (should (= 1 (drover-schedule-fire "emacs-restart")))
+        (should-not relayed)))))
 
 (provide 'drover-schedule-test)
 ;;; drover-schedule-test.el ends here
