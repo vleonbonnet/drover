@@ -1906,6 +1906,12 @@ PROPERTIES is a plist of:
              Function of a session withdrawing one of its pending
              prompts, read when several, for it to be edited and sent
              again, as `drover-prompt-edit-for' does with its text.
+ :withdraw-pending
+             Function of a session, THEN and ELSE withdrawing all its
+             pending prompts without asking nor showing anything, as
+             another host asks it to: THEN is called with their texts,
+             a list of strings oldest first, maybe empty, ELSE with a
+             message, at most one of them once.
  :interrupt  Function of a session stopping its running turn.
  :archive    Function of a session archiving it.  Sessions of a
              backend without it drover archives itself (see
@@ -1986,6 +1992,9 @@ PROPERTIES is a plist of:
              `drover-session' once it exists, ELSE with a message, at
              most one of them once.  It must not wait.
  :compact    Function of a session compacting its conversation.
+ :summarize  Function of a session having it summarized now, anew, for
+             a backend whose sessions are summarized elsewhere, as
+             another host's: see `drover-summarize'.
  :history    Function of a CALLBACK fetching the backend's older
              sessions, those :sessions does not report, and calling
              CALLBACK with them as `drover-session' records, as soon
@@ -2399,6 +2408,17 @@ it, and its :supports function, if any, must allow it for SESSION."
                (funcall supports session operation))))
        t))
 
+(defun drover-unsupported-reason (session operation)
+  "Return why OPERATION does not apply to SESSION, a line, or nil.
+What its backend's :unsupported tells, as for a session of another host
+whose drover does not perform OPERATION; nil when it tells nothing."
+  (when-let* ((unsupported (drover-backend-property session :unsupported))
+              ((functionp unsupported))
+              (why (drover-with-reporting "backend supports"
+                     (funcall unsupported session operation)))
+              ((stringp why)))
+    (drover-bound-line why)))
+
 (defun drover--operation-name (operation)
   "Return OPERATION, a keyword, as a verb for messages."
   (substring (symbol-name operation) 1))
@@ -2412,13 +2432,10 @@ its :supports function says it does not apply to SESSION."
       (user-error "%s sessions do not support %s"
                   (drover-backend-label session) (drover--operation-name operation)))
     (unless (drover-supports-p session operation)
-      (let ((why (when-let* ((unsupported (drover-backend-property session :unsupported))
-                             ((functionp unsupported)))
-                   (drover-with-reporting "backend supports"
-                     (funcall unsupported session operation)))))
+      (let ((why (drover-unsupported-reason session operation)))
         (user-error "%s cannot %s%s" (drover-session-display-title session)
                     (drover--operation-name operation)
-                    (if (stringp why) (concat ": " (drover-bound-line why)) ""))))
+                    (if why (concat ": " why) ""))))
     ;; Seen, whatever asks: what crashed its agent is seen too.
     (when (eq operation :mark-seen)
       (drover--forget-crash session))
@@ -8571,17 +8588,34 @@ at point."
       (drover-backend-call session :fork)
     (drover--prompt-or-backend 'fork)))
 
+(defun drover-fork-shown (session)
+  "Fork SESSION whole into a new session in no window, then open the copy.
+The fork goes through the backend's :fork-hidden, and the copy opens as
+`drover-open' opens a session once it exists.  For the :fork of a
+backend forking only in no window, as another host's proxy, whose
+owner forks the session and sends the copy's record."
+  (let ((title (drover-session-display-title session)))
+    (drover-backend-call session :fork-hidden
+                         (lambda (fork)
+                           (drover-with-reporting "fork"
+                             (drover-open fork)))
+                         (lambda (message)
+                           (drover-with-reporting "fork"
+                             (drover-warn "Could not fork %s: %s" title message))))))
+
 (defun drover-fork-refusal (session)
   "Return why SESSION cannot be forked in no window, or nil when it can.
 A line naming its harness: its backend has no :fork-hidden, or does not
 fork that session, as an agent that cannot; a session of another host is
-forked by its host."
+forked by its host, when its drover forks sessions for other hosts."
   (let ((harness (drover-harness-name (drover-session-harness session))))
     (cond
      ((drover-supports-p session :fork-hidden) nil)
      ((drover-session-host session)
-      (format "its harness, %s, runs on %s, which forks no session for another host"
-              harness (drover-host-label (drover-session-host session))))
+      (format "its harness, %s, runs on %s: %s"
+              harness (drover-host-label (drover-session-host session))
+              (or (drover-unsupported-reason session :fork-hidden)
+                  "it forks no session for another host")))
      ((not (functionp (drover-backend-property session :fork-hidden)))
       (format "its harness, %s, forks no session" harness))
      (t (format "its harness, %s, cannot fork this session: its agent does not fork, or its conversation is not known yet"

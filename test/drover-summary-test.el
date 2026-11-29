@@ -601,6 +601,30 @@ SLOTS is a plist of slot names as keywords and values."
     (let ((drover-summary-harnesses nil))
       (should (zerop (drover-summarize (list (drover-summary-test-of "s1"))))))))
 
+(ert-deftest drover-summary-test-host-session ()
+  "Another host's session is summarized by its host, whatever this host's summaries."
+  (drover-test-with-backend (list (drover-test-session "s"))
+    (let ((asked nil)
+          (offered t)
+          (drover-summary-mode nil))
+      (drover-test-register-simple
+       'elsewhere nil
+       :summarize (lambda (session) (push (drover-session-id session) asked))
+       :supports (lambda (_session operation) (or offered (not (eq operation :summarize))))
+       :unsupported (lambda (_session _operation) "core runs an older drover: update it"))
+      (let ((session (drover-session-create :backend 'elsewhere :id "a" :host "core")))
+        (should (= (drover-summarize (list session) t) 1))
+        (should (equal asked '("a")))
+        ;; Its host summarizes nothing for this one: said when asked.
+        (setq offered nil)
+        (should (zerop (drover-summarize (list session))))
+        (should (equal (cadr (should-error (funcall-interactively #'drover-summarize (list session))
+                                           :type 'user-error))
+                       "Summarized by its host, core: core runs an older drover: update it"))
+        (should (equal asked '("a")))
+        ;; This host's own, with summaries off, as before.
+        (should-error (drover-summarize (list (drover-index-session '(fake . "s")))) :type 'user-error)))))
+
 (ert-deftest drover-summary-test-catch-up ()
   "Sessions found settled are summarized only when recently active."
   (let ((now (float-time)))

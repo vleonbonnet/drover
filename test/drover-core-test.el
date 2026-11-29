@@ -1972,6 +1972,42 @@ defines Send, and a function failing tells none."
         (should-error (call-interactively #'drover-fork) :type 'user-error)
         (should-error (call-interactively #'drover-compact) :type 'user-error)))))
 
+(ert-deftest drover-test-fork-shown ()
+  "A backend forking only in no window opens the fork once it exists, or says why not."
+  (drover-test-with-backend nil
+    (let ((opened nil)
+          (warnings nil)
+          (refusal nil)
+          (offered t))
+      (drover-test-register-simple
+       'elsewhere nil
+       :fork #'drover-fork-shown
+       :fork-hidden (lambda (session then else)
+                      (if refusal
+                          (funcall else refusal)
+                        (funcall then (drover-session-create :backend 'elsewhere :host "core"
+                                                             :id (concat (drover-session-id session) "-fork")))))
+       :supports (lambda (_session operation) (or offered (not (memq operation '(:fork :fork-hidden)))))
+       :unsupported (lambda (_session _operation) "core does not fork it"))
+      (let ((session (drover-session-create :backend 'elsewhere :id "a" :title "Session a" :host "core")))
+        (cl-letf (((symbol-function 'drover-open) (lambda (fork &rest _) (setq opened fork)))
+                  ((symbol-function 'drover-warn)
+                   (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) warnings))))
+          (drover-fork session)
+          (should (equal (drover-session-id opened) "a-fork"))
+          (setq refusal "the service refused" opened nil)
+          (drover-fork session)
+          (should-not opened)
+          (should (equal warnings '("Could not fork Session a: the service refused"))))
+        (should-not (drover-fork-refusal session))
+        ;; Its host's reason, when it forks nothing there.
+        (setq offered nil)
+        (should (string-match-p "runs on core: core does not fork it\\'" (drover-fork-refusal session)))
+        (should (equal (drover-unsupported-reason session :fork) "core does not fork it"))
+        (should (string-match-p "cannot fork: core does not fork it"
+                                (cadr (should-error (drover-fork session) :type 'user-error))))
+        (should-not (drover-unsupported-reason (drover-session-create :backend 'fake :id "s") :fork))))))
+
 ;;;; View settings
 
 (defun drover-test-filtered (filter sessions)

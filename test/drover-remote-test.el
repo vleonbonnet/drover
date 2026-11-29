@@ -859,6 +859,199 @@ restart of the host's remote layer, its counters rising."
     (setf (drover-remote--peer-granted peer) 'read)
     (should (string-match-p "read access" (drover-remote--refusal peer session "wrap-up")))))
 
+(ert-deftest drover-remote-test-session-ops-performed ()
+  "The owner offers to fork, compact, take back and summarize its sessions, and does it for a peer."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake)
+    (drover-remote-test-owning (list (drover-test-session "a" :engine 'fake :engine-id "conv-a" :status 'idle))
+      (let ((pending '("first" "second"))
+            (record nil)
+            (outcomes nil))
+        (setf (alist-get 'fake drover--backends)
+              (append (list :fork-hidden (lambda (session then _else)
+                                           (push (list :fork-hidden (drover-session-id session)) drover-test-calls)
+                                           (funcall then (drover-test-session "a-fork")))
+                            :pending-prompts (lambda (_session) (length pending))
+                            :edit-pending #'ignore
+                            :withdraw-pending (lambda (_session then _else)
+                                                (funcall then (prog1 pending (setq pending nil)))))
+                      (alist-get 'fake drover--backends)))
+        (setq record (drover-index-session '(fake . "a")))
+        (should (equal (seq-filter (lambda (op) (member op drover-remote--session-ops))
+                                   (append (drover-remote--record-ops record) nil))
+                       '("fork" "compact" "withdraw")))
+        (cl-flet ((perform (action &optional args)
+                    (drover-remote--perform action args record
+                                            (lambda (ok &optional message _waits data)
+                                              (push (list ok message data) outcomes)))
+                    (car outcomes)))
+          ;; The fork is named as asked; its key is what the answer carries.
+          (should (equal (perform "fork" '(:title "Forked there")) '(t nil ["fake" "a-fork"])))
+          (should (equal (seq-take drover-test-calls 2) '((:rename "a-fork" "Forked there") (:fork-hidden "a"))))
+          (should (equal (perform "compact") '(t nil nil)))
+          (should (equal (car drover-test-calls) '(:compact "a")))
+          (should (equal (perform "withdraw") '(t nil "first\n\nsecond")))
+          ;; None left: nothing to take back, and no longer offered.
+          (should (equal (perform "withdraw") '(t nil nil)))
+          (should-not (member "withdraw" (append (drover-remote--record-ops record) nil)))
+          (should (equal (perform "summarize") '(nil "Summaries are off: see `drover-summary-mode'" nil))))
+        (should (equal (drover-remote--check-args "fork" '(:title 3)) "a title of no known shape"))
+        (should (equal (drover-remote--check-args "fork" nil) nil))))))
+
+(ert-deftest drover-remote-test-holding-prompts-resent ()
+  "A session that begins or stops holding prompts unsent is sent anew, its record the same."
+  (drover-remote-test-owning (list (drover-test-session "a" :status 'working))
+    (let ((pending nil))
+      (setf (alist-get 'fake drover--backends)
+            (append (list :pending-prompts (lambda (_session) (length pending)) :edit-pending #'ignore
+                          :withdraw-pending #'ignore)
+                    (alist-get 'fake drover--backends)))
+      (should (drover-remote--note state '(fake . "a")))
+      (should-not (drover-remote--note state '(fake . "a")))
+      (setq pending '("queued"))
+      (should (drover-remote--note state '(fake . "a")))
+      (should-not (drover-remote--note state '(fake . "a")))
+      (setq pending nil)
+      (should (drover-remote--note state '(fake . "a"))))))
+
+(ert-deftest drover-remote-test-act-data ()
+  "What an action returned travels by session, false for none, to the THEN of each."
+  (let* ((drover-remote--state (drover-remote--state-make :epoch "epoch-12345"))
+         (state drover-remote--state)
+         (answers nil)
+         (task (list :id "x-1" :out (vector t t "refused") :queued (make-vector 3 nil)
+                     :waits (make-vector 3 nil) :data (vector ["fake" "f"] nil nil))))
+    (drover-remote--begin-outcome state "x-1" (lambda (answer) (push answer answers)))
+    (setf (drover-remote--state-tasks state) (list task))
+    (drover-remote--finish-task state task)
+    (should (equal (car answers) '(:out [t t "refused"] :data [["fake" "f"] :false :false])))
+    ;; Nothing returned, no :data, as before.
+    (let ((task (list :id "x-2" :out (vector t) :data (vector nil))))
+      (drover-remote--begin-outcome state "x-2" (lambda (answer) (push answer answers)))
+      (drover-remote--finish-task state task)
+      (should (equal (car answers) '(:out [t]))))
+    ;; Here, each THEN gets its session's, the others nothing more.
+    (let ((peer (drover-remote--peer-make :name "core" :caps '("actions" "session-ops") :state 'open
+                                          :granted 'act :ops (make-hash-table :test #'equal)))
+          (got nil))
+      (cl-letf (((symbol-function 'drover-remote--request)
+                 (lambda (_peer _message callback &rest _)
+                   (funcall callback (list :out [t t t] :data [["fake" "f"] :false "text"]) nil))))
+        (drover-remote--send-chunk
+         peer "fork" nil
+         (list (list "fork" '(fake . "a") nil (lambda (&rest args) (push (cons 'a args) got)) #'ignore)
+               (list "fork" '(fake . "b") nil (lambda (&rest args) (push (cons 'b args) got)) #'ignore)
+               (list "fork" '(fake . "c") nil (lambda (&rest args) (push (cons 'c args) got)) #'ignore))))
+      (should (equal (reverse got) '((a nil ["fake" "f"]) (b) (c nil "text")))))))
+
+(ert-deftest drover-remote-test-session-ops-asked ()
+  "A peer's session forks, compacts, gives its prompts back and is summarized only as its owner offers."
+  (let ((peer (drover-remote--peer-make :name "core" :caps '("actions" "session-ops") :state 'open :granted 'act
+                                        :ops (make-hash-table :test #'equal)))
+        (session (drover-session-create :backend 'remote:core :id '(fake . "a") :host "core")))
+    ;; Past the 16 ops an older drover kept.
+    (drover-remote--note-ops peer '(fake . "a")
+                             (list :ops (vconcat (make-list 20 "send") '("fork" "compact" "withdraw" "summarize"))))
+    (dolist (action drover-remote--session-ops)
+      (should-not (drover-remote--refusal peer session action)))
+    (drover-remote--note-ops peer '(fake . "a") '(:ops ["send"]))
+    (should (equal (drover-remote--refusal peer session "fork") "core does not fork it"))
+    (should (equal (drover-remote--refusal peer session "withdraw") "core does not take back the prompts it holds unsent"))
+    (should (equal (drover-remote--refusal peer session "summarize") "core does not summarize it anew"))
+    ;; An owner of an older drover is told to update.
+    (setf (drover-remote--peer-caps peer) '("actions"))
+    (should (equal (drover-remote--refusal peer session "compact")
+                   "core runs an older drover, which does not compact its sessions for other hosts: update it"))))
+
+(ert-deftest drover-remote-test-await-record ()
+  "A record awaited is given once it arrives, or fails in time or as its peer closes."
+  (let* ((peer (drover-remote--peer-make :name "core" :records (make-hash-table :test #'equal)))
+         (record (drover-session-create :backend 'remote:core :id '(fake . "f") :host "core"))
+         (outcomes nil))
+    (drover-remote--await-record peer '(fake . "f") (lambda (got) (push got outcomes))
+                                 (lambda (why) (push why outcomes)))
+    (should-not outcomes)
+    (drover-remote--awaited-arrived peer '((fake . "f")))
+    (should-not outcomes)
+    (puthash '(fake . "f") record (drover-remote--peer-records peer))
+    (drover-remote--awaited-arrived peer '((fake . "g") (fake . "f")))
+    (should (eq (car outcomes) record))
+    (should-not (drover-remote--peer-awaited peer))
+    ;; Held already: at once.
+    (drover-remote--await-record peer '(fake . "f") (lambda (got) (push got outcomes)) #'ignore)
+    (should (equal (length outcomes) 2))
+    (drover-remote--await-record peer '(fake . "h") #'ignore (lambda (why) (push why outcomes)))
+    (drover-remote--fail-awaited peer "core closed")
+    (should (equal (car outcomes) "core closed"))
+    (let ((drover-remote-request-timeout 0.05))
+      (drover-remote--await-record peer '(fake . "h") #'ignore (lambda (why) (push why outcomes)))
+      (with-timeout (5) (while (equal (car outcomes) "core closed") (accept-process-output nil 0.02))))
+    (should (string-match-p "did not send the session's record" (car outcomes)))
+    (should-not (drover-remote--peer-awaited peer))))
+
+(ert-deftest drover-remote-test-session-ops ()
+  "Another host's session forks, compacts, gives its prompts back and is summarized there."
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir)
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-synced 2)
+    (let ((session (drover-remote-test-session "s0"))
+          (forked nil)
+          (opened nil)
+          (edited nil))
+      ;; Forked there, the fork's record given once it came.
+      (should (drover-supports-p session :fork))
+      (should-not (drover-fork-refusal session))
+      (drover-backend-call session :fork-hidden (lambda (fork) (setq forked fork)) (lambda (why) (setq forked why)))
+      (drover-remote-test-wait (lambda () forked))
+      (should (equal (drover-session-id forked) '(fake . "s0-fork")))
+      (should (equal (drover-session-title forked) "Fork of s0"))
+      ;; Forked from a list, it opens here as it comes.
+      (cl-letf (((symbol-function 'drover-open) (lambda (session &rest _) (setq opened session))))
+        (drover-fork (drover-remote-test-session "s1"))
+        (drover-remote-test-wait (lambda () opened)))
+      (should (equal (drover-session-id opened) '(fake . "s1-fork")))
+      (drover-compact (drover-remote-test-session "s1"))
+      (drover-remote-test-wait (lambda () (drover-remote-test-calls "compact")))
+      (should (equal (drover-remote-test-calls "compact") '(("compact" "s1" :false))))
+      ;; Prompts held there come here to be edited, once its record tells it holds some.
+      (should (zerop (drover-pending-prompts (drover-remote-test-session "s1"))))
+      (drover-remote-test-command "pending" :id "s1" :texts ["First" "Second"])
+      (drover-remote-test-wait (lambda () (> (drover-pending-prompts (drover-remote-test-session "s1")) 0)))
+      (cl-letf (((symbol-function 'drover-prompt-edit-for)
+                 (lambda (session text) (setq edited (list (drover-session-key session) text)))))
+        (drover-edit-pending-prompt (drover-remote-test-session "s1"))
+        (drover-remote-test-wait (lambda () edited)))
+      (should (equal edited '((remote:agent fake . "s1") "First\n\nSecond")))
+      (drover-remote-test-wait (lambda () (zerop (drover-pending-prompts (drover-remote-test-session "s1")))))
+      (should (zerop (drover-pending-prompts (drover-remote-test-session "s1"))))
+      ;; Summarized there, whatever this host's summaries.
+      (should-not drover-summary-mode)
+      (drover-remote-test-command "summaries")
+      ;; Idle, as a session at work is summarized once its turn ends.
+      (drover-remote-test-wait (lambda () (drover-supports-p (drover-remote-test-session "s0") :summarize)))
+      (should (= (drover-summarize (list (drover-remote-test-session "s0"))) 1))
+      (drover-remote-test-wait (lambda () (drover-session-brief (drover-remote-test-session "s0"))))
+      (should (equal (drover-session-brief (drover-remote-test-session "s0")) "Done: summarized on the agent")))))
+
+(ert-deftest drover-remote-test-session-ops-older-owner ()
+  "An owner of an older drover forks, compacts, gives back and summarizes nothing for a peer, which says to update it."
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir "DROVER_AGENT_CAPS=actions,bye,grant")
+    (drover-remote-test-command "sessions" :n 1)
+    (drover-remote-test-command "pending" :id "s0" :texts ["Held"])
+    (drover-remote-test-synced 1)
+    (let ((session (drover-remote-test-session "s0")))
+      (should (drover-supports-p session :send))
+      (should (string-match-p "runs on agent: agent runs an older drover, which does not fork its sessions"
+                              (drover-fork-refusal session)))
+      (should (string-match-p "older drover, which does not compact"
+                              (cadr (should-error (drover-compact session) :type 'user-error))))
+      (should (zerop (drover-pending-prompts session)))
+      (should (string-match-p "older drover, which does not summarize"
+                              (drover-unsupported-reason session :summarize)))
+      (should (zerop (drover-summarize (list session)))))))
+
 (ert-deftest drover-remote-test-opts-and-dirs ()
   "A peer reads a session's options and this host's directories, and applies options."
   (drover-remote-test-with nil

@@ -102,6 +102,9 @@
 (declare-function opencode-fetch-sessions "opencode-sessions" (query callback &optional else cursor accumulated))
 (declare-function opencode-session-delete "opencode-session" (id &optional then else))
 (declare-function opencode-pending-prompts "opencode-inbox" (id))
+(declare-function opencode-edit-pending-prompt "opencode-inbox" (&optional id session))
+(declare-function opencode-inbox-entry "opencode-inbox" (id))
+(declare-function opencode-inbox--shown "opencode-inbox" ())
 (declare-function opencode-session-fork "opencode-session" (id &optional message-id))
 (declare-function opencode-session-compact "opencode-session" (id))
 (declare-function opencode-session-last-turn "opencode-session" (id callback))
@@ -1474,6 +1477,82 @@ SESSION unless the user chose otherwise (see
 The backend's :edit-pending."
   (opencode-edit-pending-prompt nil (drover-session-id session)))
 
+;; A prompt opencode.el withdraws comes back later, once the service
+;; cancelled it, through `opencode-withdrawn-prompt-function', for its
+;; buffer and text alone: those withdrawn for another host are told
+;; apart by their session, collected while its withdrawal runs.
+
+(defvar drover-opencode--withdrawals (make-hash-table :test #'equal)
+  "The texts withdrawn for another host so far, newest first, by session.
+Its OpenCode identifier is the key.  A session is listed while
+`drover-opencode--withdraw-pending' withdraws its prompts, which
+`drover-opencode-edit-withdrawn' then keeps there.")
+
+(defconst drover-opencode--withdraw-poll 0.1
+  "Seconds between looks at the prompts being withdrawn for another host.")
+
+(defun drover-opencode--withdrawing-p (buffer ids)
+  "Return non-nil while a prompt of IDS is still being withdrawn in BUFFER.
+One left the inbox, cancelled or delivered, or whose withdrawal was
+refused, is settled; all are once BUFFER is gone."
+  (and (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (seq-some (lambda (id)
+                     (when-let* ((entry (opencode-inbox-entry id)))
+                       (plist-get (cdr entry) :withdraw)))
+                   ids))))
+
+(defun drover-opencode--withdraw-pending (session then else)
+  "Withdraw every pending prompt of SESSION, and give THEN their texts.
+As `drover-opencode--edit-pending' withdraws one, through opencode.el,
+but each, nothing read nor shown: once the service cancelled them,
+their texts, attachments on their labels, go to THEN, oldest first,
+rather than to drover's prompt.  A prompt delivered meanwhile is not
+withdrawn.  The withdrawal is waited for `drover-opencode-timeout'
+seconds at most, asynchronously; ELSE gets a message when none came
+back by then.  The backend's :withdraw-pending."
+  (let* ((id (drover-session-id session))
+         (buffer (drover-opencode--buffer session))
+         (ids (and buffer (with-current-buffer buffer
+                            (mapcar #'car (seq-remove (lambda (entry) (plist-get (cdr entry) :withdraw))
+                                                      (opencode-inbox--shown))))))
+         (deadline (+ (float-time) drover-opencode-timeout)))
+    (cond
+     ((null ids) (funcall then nil))
+     ((gethash id drover-opencode--withdrawals)
+      (funcall else "its pending prompts are being withdrawn already"))
+     (t
+      (puthash id (list nil) drover-opencode--withdrawals)
+      (dolist (prompt ids)
+        (condition-case nil
+            (opencode-edit-pending-prompt prompt id)
+          ;; Delivered meanwhile.
+          (user-error nil)))
+      (let ((timer nil))
+        (setq timer
+              (run-at-time
+               0 drover-opencode--withdraw-poll
+               (lambda ()
+                 (drover-with-reporting "OpenCode withdrawal"
+                   (let ((late (> (float-time) deadline)))
+                     (when (or late (not (drover-opencode--withdrawing-p buffer ids)))
+                       (cancel-timer timer)
+                       (let ((texts (reverse (car (gethash id drover-opencode--withdrawals)))))
+                         (remhash id drover-opencode--withdrawals)
+                         (if (and late (null texts))
+                             (funcall else "the service did not withdraw its pending prompts in time")
+                           (funcall then texts))))))))))))))
+
+(defun drover-opencode--supports (_session operation)
+  "Return non-nil when OPERATION applies to the session.
+Prompts are withdrawn for another host only while those opencode.el
+withdraws come to drover (see `drover-opencode-edit-withdrawn').  The
+backend's :supports."
+  (or (not (eq operation :withdraw-pending))
+      (and (eq (bound-and-true-p opencode-withdrawn-prompt-function) #'drover-opencode-edit-withdrawn)
+           (fboundp 'opencode-inbox--shown)
+           t)))
+
 (defvar drover-opencode--first-prompts (make-hash-table :test #'equal)
   "The first prompt of each OpenCode session read, by its identifier.")
 
@@ -2249,6 +2328,8 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :first-prompt #'drover-opencode--first-prompt
      :pending-prompts #'drover-opencode--pending-prompts
      :edit-pending #'drover-opencode--edit-pending
+     :withdraw-pending #'drover-opencode--withdraw-pending
+     :supports #'drover-opencode--supports
      :archive #'drover-opencode--archive
      :archive-confirms t
      :unarchive #'drover-opencode--unarchive
@@ -2497,7 +2578,11 @@ nil, so that a prompt withdrawn, from its buffer or from drover's menu
 \(`drover-edit-pending-prompt'), is edited in drover's prompt; set that
 option to `opencode-put-old-input' to edit it in the session's input."
   (drover-with-reporting "withdrawn prompt"
-    (drover-opencode-edit-old-input text buffer)))
+    (if-let* ((id (buffer-local-value 'opencode-session-id buffer))
+              (withdrawal (gethash id drover-opencode--withdrawals)))
+        ;; Withdrawn for another host, which edits it.
+        (push text (car withdrawal))
+      (drover-opencode-edit-old-input text buffer))))
 
 ;;;; Briefs
 

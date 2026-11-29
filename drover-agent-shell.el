@@ -552,7 +552,8 @@ shell: drover tells of it itself, if it was the user's (see
   "Submit TEXT to the initialized shell of BUFFER, queued while it is busy."
   (with-current-buffer buffer
     (if (shell-maker-busy)
-        (agent-shell-prompt-queue text)
+        (progn (agent-shell-prompt-queue text)
+               (drover-agent-shell--queue-changed buffer))
       (let ((drover-agent-shell--submitting t))
         (agent-shell-insert :shell-buffer buffer :text text :submit t :no-focus t)))))
 
@@ -606,7 +607,8 @@ THEN is told so.  The backend's :submit."
       (let* ((busy (with-current-buffer buffer (shell-maker-busy)))
              (failure (condition-case err
                           (progn (if busy
-                                     (with-current-buffer buffer (agent-shell-prompt-queue text))
+                                     (progn (with-current-buffer buffer (agent-shell-prompt-queue text))
+                                            (drover-agent-shell--queue-changed buffer))
                                    (agent-shell-insert :shell-buffer buffer :text text :submit t :no-focus t))
                                  nil)
                         (error (drover-error-message err)))))
@@ -1544,14 +1546,41 @@ SESSION (see `drover-prompt-edit-for').  The backend's :edit-pending."
                       (alist-get (completing-read "Edit the prompt: " choices nil t) choices nil nil #'equal)
                     0))
            (text (nth index queued)))
-      (with-current-buffer buffer
-        (let ((held (length (seq-filter #'stringp drover-agent-shell--held))))
-          (if (< index held)
-              (setq drover-agent-shell--held (drover-agent-shell--without text drover-agent-shell--held))
-            (map-put! agent-shell--state :pending-prompts
-                      (drover-agent-shell--without text (map-elt agent-shell--state :pending-prompts))))))
+      (drover-agent-shell--take buffer index)
       (drover-backend-changed 'agent-shell (drover-session-id session))
       (drover-prompt-edit-for session text))))
+
+(defun drover-agent-shell--take (buffer index)
+  "Take the INDEXth prompt the shell of BUFFER holds unsent out of it.
+INDEX counts as `drover-agent-shell--queued' lists them: those set
+aside first, then the queue's."
+  (with-current-buffer buffer
+    (let ((held (seq-filter #'stringp drover-agent-shell--held))
+          (text (nth index (drover-agent-shell--queued buffer))))
+      (if (length> held index)
+          (setq drover-agent-shell--held (drover-agent-shell--without text drover-agent-shell--held))
+        (map-put! agent-shell--state :pending-prompts
+                  (drover-agent-shell--without text (map-elt agent-shell--state :pending-prompts))))))
+  (drover-agent-shell--queue-changed buffer))
+
+(defun drover-agent-shell--queue-changed (buffer)
+  "Tell views that the prompts the shell of BUFFER holds unsent changed.
+Its record stays the same, but what it holds shows in lists and in
+what another host may do with it (see `drover-pending-prompts')."
+  (when-let* ((id (buffer-local-value 'drover-agent-shell--id buffer)))
+    (drover-views-changed (list (cons 'agent-shell id)))))
+
+(defun drover-agent-shell--withdraw-pending (session then _else)
+  "Withdraw every prompt the shell of SESSION holds unsent, for THEN.
+THEN gets their texts, oldest first, none for a session without a live
+shell; nothing is asked nor shown.  The backend's :withdraw-pending."
+  (let* ((buffer (drover-session-buffer session))
+         (queued (and (buffer-live-p buffer) (drover-agent-shell--queued buffer))))
+    (dotimes (_ (length queued))
+      (drover-agent-shell--take buffer 0))
+    (when queued
+      (drover-backend-changed 'agent-shell (drover-session-id session)))
+    (funcall then queued)))
 
 (defun drover-agent-shell--without (text list)
   "Return LIST without its first element `equal' to TEXT."
@@ -2029,6 +2058,7 @@ see `drover-recorded-run'.  The backend's :caches."
    :blocker #'drover-agent-shell--blocker
    :pending-prompts #'drover-agent-shell--pending-prompts
    :edit-pending #'drover-agent-shell--edit-pending
+   :withdraw-pending #'drover-agent-shell--withdraw-pending
    :submit #'drover-agent-shell--deliver)
   ;; Another package may describe Gemini CLI better: keep its registration.
   (unless (memq 'gemini-cli (drover-engines))

@@ -1276,6 +1276,55 @@ the next sent as answers come; a refusal is reported, the others done."
         (should-error (drover-edit-pending-prompt (drover-opencode-test-session "ses_2")) :type 'user-error)
         (should (equal withdrawn '((nil "ses_1"))))))))
 
+(ert-deftest drover-opencode-test-withdraw-pending ()
+  "Every pending prompt is withdrawn through opencode.el, its text given back rather than edited."
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (let ((buffer (generate-new-buffer " ses_1"))
+          (opencode-withdrawn-prompt-function #'drover-opencode-edit-withdrawn)
+          (drover-opencode--withdrawals (make-hash-table :test #'equal))
+          (asked nil)
+          (edited nil)
+          (texts 'none))
+      (unwind-protect
+          (cl-letf (((symbol-function 'drover-opencode--buffer) (lambda (_session) buffer))
+                    ((symbol-function 'opencode-inbox--shown) (lambda () opencode--inbox))
+                    ((symbol-function 'drover-prompt-edit-for) (lambda (_session text) (push text edited)))
+                    ((symbol-function 'opencode-edit-pending-prompt)
+                     (lambda (id session)
+                       (push (list id session) asked)
+                       (with-current-buffer buffer
+                         (opencode-inbox--set (assoc id opencode--inbox) :withdraw 'asked)
+                         ;; The service answers later: the first cancelled, the second delivered.
+                         (run-at-time 0.05 nil
+                                      (lambda ()
+                                        (with-current-buffer buffer
+                                          (let ((entry (assoc id opencode--inbox)))
+                                            (setq opencode--inbox (delq entry opencode--inbox))
+                                            (when (equal id "msg_1")
+                                              (funcall opencode-withdrawn-prompt-function "First" buffer))))))))))
+            (with-current-buffer buffer
+              (setq-local opencode-session-id "ses_1")
+              (setq-local opencode--inbox (list (list "msg_1" :text "First" :placed t)
+                                                (list "msg_2" :text "Second" :placed t))))
+            (let ((session (drover-opencode-test-session "ses_1")))
+              (should (drover-supports-p session :withdraw-pending))
+              (drover-backend-call session :withdraw-pending (lambda (got) (setq texts got))
+                                   (lambda (why) (setq texts why)))
+              (with-timeout (5) (while (eq texts 'none) (accept-process-output nil 0.02)))
+              (should (equal texts '("First")))
+              (should (equal (reverse asked) '(("msg_1" "ses_1") ("msg_2" "ses_1"))))
+              ;; Withdrawn for another host, it never reached drover's prompt here.
+              (should-not edited)
+              (should (zerop (hash-table-count drover-opencode--withdrawals)))
+              ;; Nothing pending: nothing withdrawn.
+              (setq texts 'none)
+              (drover-backend-call session :withdraw-pending (lambda (got) (setq texts got)) #'ignore)
+              (should-not texts)
+              ;; A function of the user's takes withdrawn prompts: none is withdrawn for another host.
+              (let ((opencode-withdrawn-prompt-function #'ignore))
+                (should-not (drover-supports-p session :withdraw-pending)))))
+        (kill-buffer buffer)))))
+
 (ert-deftest drover-opencode-test-respond-subagent ()
   "Answering a parent asking nothing answers its subagent's oldest request, in place."
   (drover-opencode-test-with
