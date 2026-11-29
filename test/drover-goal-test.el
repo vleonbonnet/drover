@@ -49,21 +49,11 @@
 
 (defun drover-goal-test-wait (predicate &optional seconds)
   "Run timers and processes until PREDICATE returns non-nil, SECONDS at most.
-SECONDS, 20 by default, leave out the time commands ran meanwhile, two
-minutes at most: with every processor busy, Git and the shell of the
-checks take seconds each to start on Windows, 16 s in a wait of a goal,
+SECONDS, 20 by default, leave out the time commands ran meanwhile (see
+`drover-test-wait-unless-busy'): under load, a wait of a goal took 16 s,
 0.4 s of it without a command running."
-  (let ((left (or seconds 20))
-        (last (float-time))
-        (deadline (+ (float-time) 120))
-        value)
-    (while (and (not (setq value (funcall predicate))) (> left 0) (< last deadline))
-      (accept-process-output nil 0.01)
-      (let ((now (float-time)))
-        (when (zerop (hash-table-count drover-command--jobs))
-          (setq left (- left (- now last))))
-        (setq last now)))
-    value))
+  (drover-test-wait-unless-busy predicate (or seconds 20)
+                                (lambda () (> (hash-table-count drover-command--jobs) 0))))
 
 (defun drover-goal-test-git (directory &rest arguments)
   "Run Git with ARGUMENTS in DIRECTORY; return its output, or fail."

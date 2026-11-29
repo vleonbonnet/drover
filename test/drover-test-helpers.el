@@ -503,6 +503,25 @@ SECONDS defaults to 10.  Return non-nil when they all ended."
       (accept-process-output nil 0.02))
     (zerop (hash-table-count drover-command--jobs))))
 
+(defun drover-test-wait-unless-busy (predicate seconds busy)
+  "Run timers and processes until PREDICATE returns non-nil; return its value.
+SECONDS at most, leaving out the time BUSY, a function, returns non-nil:
+the time programs Emacs started run, which a busy machine stretches as
+it pleases.  On Windows, with every processor busy, Git and a shell take
+seconds each to start, and ripgrep longer to read fresh files.  Two
+minutes at most in all, so that what never ends still fails."
+  (let ((left seconds)
+        (last (float-time))
+        (deadline (+ (float-time) 120))
+        value)
+    (while (and (not (setq value (funcall predicate))) (> left 0) (< last deadline))
+      (accept-process-output nil 0.01)
+      (let ((now (float-time)))
+        (unless (funcall busy)
+          (setq left (- left (- now last))))
+        (setq last now)))
+    value))
+
 (defun drover-test-wait-actions (&optional seconds)
   "Wait for the actions on several sessions to end, SECONDS at most.
 SECONDS defaults to 10.  Return non-nil when they all ended."

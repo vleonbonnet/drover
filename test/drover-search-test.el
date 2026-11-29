@@ -729,7 +729,13 @@ B only in tool calls and results; Codex's A \"axolotl\" in its prompt.
   "Return what `drover-search-text' finds for QUERY: (ID SNIPPET) of each session."
   (let ((result nil))
     (drover-search-text query (lambda (found) (setq result found)))
-    (should (drover-search-test-wait (lambda () result) 10))
+    ;; Ripgrep's time left out: a busy machine stretches it.
+    (should (drover-test-wait-unless-busy
+             (lambda () result) 10
+             (lambda () (seq-some (lambda (process)
+                                    (and (process-live-p process)
+                                         (string-prefix-p "drover-search" (process-name process))))
+                                  (process-list)))))
     (mapcar (lambda (entry) (list (drover-session-id (car entry)) (nth 1 entry)))
             (plist-get result :sessions))))
 
