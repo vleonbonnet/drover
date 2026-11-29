@@ -751,13 +751,23 @@ policy."
       (drover-claude-code--managed-file-policy)
       (drover-claude-code--registry-policy 'HKCU)))
 
+(defun drover-claude-code--same-directory-p (a b)
+  "Return non-nil when A and B, existing directories, are the same one.
+By their files' identity, inode and device, through any link or other
+spelling of their names: `file-equal-p' compares every attribute, the
+time of last access too, which another program reading the directory
+changes between the two reads."
+  (when-let* ((a (file-attributes a))
+              (b (file-attributes b)))
+    (equal (file-attribute-file-identifier a) (file-attribute-file-identifier b))))
+
 (defun drover-claude-code-settings-layers (dir)
   "Return Claude Code's settings for a session in DIR, highest precedence first.
 Each entry is (SOURCE . SETTINGS), SOURCE being `policy', `local',
 `project' or `user'.  In the home directory, the project settings are
 the user ones, read once as user settings."
   (let* ((project (expand-file-name ".claude" dir))
-         (home-p (file-equal-p project drover-claude-code-home)))
+         (home-p (drover-claude-code--same-directory-p project drover-claude-code-home)))
     (seq-filter #'cdr
                 (list (cons 'policy (drover-claude-code--policy))
                       (unless home-p

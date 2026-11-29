@@ -228,6 +228,29 @@ serves and a model without effort.")
         (should (equal (cdr (assq 'user (drover-claude-code-settings-layers project)))
                        '((a . 2))))))))
 
+(ert-deftest drover-claude-code-test-same-directory ()
+  "The home directory is known by its identity, whatever its time of last access.
+A program reading it between two reads of its attributes changed that
+time, which `file-equal-p' compared, taking the home for another
+directory."
+  (drover-test-with-homes
+    (let* ((project (expand-file-name "project/" home))
+           (attributes (symbol-function 'file-attributes))
+           (reads 0))
+      (make-directory project t)
+      (should (drover-claude-code--same-directory-p project (concat project "./")))
+      (should-not (drover-claude-code--same-directory-p project drover-claude-code-home))
+      (should-not (drover-claude-code--same-directory-p project (expand-file-name "missing/" home)))
+      ;; Each read tells a later access, as when another program reads it.
+      (cl-letf (((symbol-function 'file-attributes)
+                 (lambda (file &rest args)
+                   (let ((value (apply attributes file args)))
+                     (when value
+                       (setf (nth 4 value) (time-add (nth 4 value) (cl-incf reads))))
+                     value))))
+        (should-not (file-equal-p project project))
+        (should (drover-claude-code--same-directory-p project project))))))
+
 (ert-deftest drover-claude-code-test-registry-policy ()
   "On Windows, the machine's registry policy outranks the managed file."
   (drover-test-with-homes
