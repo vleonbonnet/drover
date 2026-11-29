@@ -1766,8 +1766,8 @@ of this host, but for its fontification.  Its name tells the host."
         (delay-mode-hooks (set-auto-mode t)))
       (setq buffer-read-only t
             default-directory (expand-file-name "~/"))
-      (font-lock-mode 1)
-      (font-lock-ensure))
+      ;; Fontified as shown, a file of 2 MB taking no wait.
+      (font-lock-mode 1))
     buffer))
 
 (defun drover-review-magit ()
