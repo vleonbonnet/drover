@@ -22,7 +22,8 @@
 ;; its host reads it from what its engine records (drover-conversation.el,
 ;; capability "conv"): the newest page of entries first, earlier pages
 ;; as the button above them asks, and what is appended as it comes,
-;; followed until the view is killed or shown anew.  Prompts and
+;; followed until the view is killed or shown anew, and again as the
+;; host's connection comes back.  Prompts and
 ;; replies are fontified as OpenCode's buffers show Markdown; thinking,
 ;; tools and what they answered are dimmed, their output cut to a few
 ;; lines; patches are diffs.  A session whose engine records nothing
@@ -312,11 +313,26 @@ read its newest page anew; a stream stopped is followed no more."
           (drover-remote-conversation--set :from (and (natnump (plist-get reply :from)) (plist-get reply :from))
                                            :more (eq (plist-get reply :more) t)))))))
 
+(defun drover-remote-conversation--state (peer state)
+  "Follow again the conversations of PEER the views show, once its STATE is open.
+The streams they followed ended with the connection: each follows on
+from where its lines end, those appended meanwhile coming first.  For
+`drover-remote-state-functions'."
+  (when (eq state 'open)
+    (dolist (buffer (buffer-list))
+      (let ((view (buffer-local-value 'drover-remote-conversation--view buffer)))
+        (when (and view (equal (plist-get view :peer) (drover-remote--peer-name peer)))
+          (with-current-buffer buffer
+            (drover-remote-conversation--set :stream nil)
+            (drover-remote-conversation--follow)))))))
+
 (add-hook 'drover-remote-conversation-functions #'drover-remote-conversation--message)
+(add-hook 'drover-remote-state-functions #'drover-remote-conversation--state)
 
 (defun drover-remote-conversation-unload-function ()
   "Stop following conversations, before drover-remote-conversation is unloaded."
   (remove-hook 'drover-remote-conversation-functions #'drover-remote-conversation--message)
+  (remove-hook 'drover-remote-state-functions #'drover-remote-conversation--state)
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (drover-remote-conversation-stop)))

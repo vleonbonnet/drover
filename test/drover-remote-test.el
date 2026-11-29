@@ -4501,6 +4501,17 @@ drover reads shows its last turn instead."
                 (drover-fixture-claude-append file (drover-fixture-claude-user id there 1790000100.0 "And to dive")))
               (should (drover-remote-test-wait (lambda () (string-search "And to dive" (buffer-string))) 10))
               (should (string-suffix-p "And to dive" (string-trim-right (buffer-string))))
+              ;; Its stream ends with the connection, and follows on once it is back, what was said meanwhile first.
+              (let ((peer (drover-remote--peer "agent"))
+                    (stream (plist-get drover-remote-conversation--view :stream)))
+                (drover-remote-test-command "drop")
+                (drover-remote-test-wait (lambda () (not (eq (drover-remote--peer-state peer) 'open))) 5)
+                (let ((drover-claude-code-home agent-claude))
+                  (drover-fixture-claude-append file (drover-fixture-claude-user id there 1790000150.0
+                                                                                 "And to climb")))
+                (should (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open))))
+                (should (drover-remote-test-wait (lambda () (string-search "And to climb" (buffer-string))) 10))
+                (should-not (equal (plist-get drover-remote-conversation--view :stream) stream)))
               ;; A page of one entry, the earlier ones a button away.
               (let ((drover-remote-conversation-page 1))
                 (drover-remote-show archived t)
@@ -4512,10 +4523,7 @@ Conversation
                   (goto-char (point-min))
                   (search-forward "[Earlier entries]")
                   (drover-remote-conversation-earlier)
-                  (should (string-match-p "The capybara swims now
-
-You .*
-And to dive" (said))))))
+                  (should (string-match-p "And to dive\n\nYou .*\nAnd to climb" (said))))))
           (kill-buffer buffer)))
       ;; A session of no engine drover reads: its last turn.
       (drover-remote-test-command "sessions" :n 1)
@@ -4529,6 +4537,56 @@ And to dive" (said))))))
               (should (drover-remote-test-wait (lambda () (string-search "Last reply" (buffer-string)))))
               (should-not drover-remote-conversation--view))
           (kill-buffer buffer))))))
+
+(ert-deftest drover-remote-test-writes-wait-for-the-peer ()
+  "Writes on a peer's headings wait, saved, while it is away, and go in order once it is back.
+One it answered, written or refused, goes; one whose request failed
+stays, first, for the next connection; past the limit, the oldest go."
+  (require 'drover-remote-writes)
+  (drover-test-with-state
+    (let ((drover-remote-writes--writes 'unread)
+          (drover-remote-writes--sending nil)
+          (peer (drover-remote--peer-make :name "viewer" :state 'reconnecting))
+          (asked nil))
+      (cl-letf (((symbol-function 'drover-remote--peer) (lambda (name) (and (equal name "viewer") peer)))
+                ((symbol-function 'drover-remote--request)
+                 (lambda (_peer message callback &rest _) (push (cons message callback) asked))))
+        (drover-remote-writes-tell "viewer" "T1" '(("DROVER_WORKTREE_2" . "/w/2")) "Attempt 2")
+        (drover-remote-writes-tell "viewer" "T1" nil "Second")
+        (should-not asked)
+        ;; Saved: read again as Emacs starts.
+        (setq drover-remote-writes--writes 'unread)
+        (should (length= (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal) 2))
+        (setf (drover-remote--peer-state peer) 'open)
+        (drover-remote-writes-deliver "viewer")
+        (should (length= asked 1))
+        (should (equal (plist-get (caar asked) :note) "Attempt 2"))
+        (should (equal (plist-get (caar asked) :props) [["DROVER_WORKTREE_2" "/w/2"]]))
+        ;; Its stream ended first: it stays, and nothing else goes until asked again.
+        (funcall (cdar asked) nil "viewer is not connected")
+        (should (length= asked 1))
+        (drover-remote-writes-deliver "viewer")
+        (should (length= asked 2))
+        (should (equal (plist-get (caar asked) :note) "Attempt 2"))
+        ;; Taken: the next goes; refused, it goes too.
+        (funcall (cdar asked) (list :ok t) nil)
+        (should (length= asked 3))
+        (should (equal (plist-get (caar asked) :note) "Second"))
+        (funcall (cdar asked) (list :refused "no") nil)
+        (should-not (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal))
+        (setq drover-remote-writes--writes 'unread)
+        (should-not (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal))
+        ;; Past the limit, the oldest go.
+        (setf (drover-remote--peer-state peer) 'closed)
+        (let ((drover-remote-writes-limit 2)
+              (warned nil))
+          (cl-letf (((symbol-function 'drover-warn) (lambda (&rest _) (setq warned t))))
+            (dotimes (index 3)
+              (drover-remote-writes-tell "viewer" "T1" nil (format "n%d" index))))
+          (should warned)
+          (should (equal (mapcar (lambda (write) (plist-get write :note))
+                                 (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal))
+                         '("n1" "n2"))))))))
 
 (ert-deftest drover-remote-test-conversation-entries ()
   "Entries another host sends are checked and bounded, and drawn by kind."

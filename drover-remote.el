@@ -468,9 +468,13 @@ prompt's attachments (:files, [NAME BASE64] each), which it keeps for
 `drover-remote-attachment-days' and gives the session's backend as its
 own attachments, or names in the prompt's text; \"fanout\": a request
 `task' of kind \"fanout\" has it fan out a task of the peer working
-in a worktree here, of the attempts the peer chose, as `drover-fanout'
-does (see `drover-fanout-remote-answer'), telling where each works in
-messages `task-write', which the peer writes on the task's heading.")
+in a worktree here, or a task's new worktree, of the attempts the peer
+chose, as `drover-fanout' does (see `drover-fanout-remote-answer'),
+telling where each works in requests `task-write', which the peer
+writes on the task's heading, kept here until it does (see
+`drover-remote-writes'); a request `fanout' tells such a fan-out drawn
+as here, and checks, diffs, summarizes, keeps and adds its attempts
+for the peer (see `drover-fanout-remote-act').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -1478,25 +1482,6 @@ session up (see `drover-wrap-up')."
     (drover-remote--event peer 'note "told: %s" text)
     (drover-remote--send connection (list :t "note" :text text))))
 
-(defun drover-remote-tell-task (name task properties note)
-  "Have the peer NAME write PROPERTIES and NOTE on the heading of its TASK.
-PROPERTIES, (NAME . VALUE) each, VALUE nil removing it, and NOTE, a
-LOGBOOK note or nil, as `drover-task-org-write' takes them: where the
-attempts of a fan-out this host runs for it work (message
-`task-write', see `drover-task-remote-write').  Return non-nil once
-sent; nothing is sent while NAME is not connected."
-  (when-let* ((peer (drover-remote--peer name))
-              (connection (drover-remote--peer-connection peer))
-              ((spyglass-connection-live-p connection)))
-    (drover-remote--event peer 'note "wrote on the heading of task %s" task)
-    (drover-remote--send connection
-                         (list :t "task-write" :task task
-                               :props (vconcat (mapcar (lambda (property)
-                                                         (vector (car property) (or (cdr property) :false)))
-                                                       properties))
-                               :note (or note :false)))
-    t))
-
 (defun drover-remote--hello (connection &optional ask)
   "Greet CONNECTION's peer; with ASK, asking it to greet back."
   (when (and ask drover-remote--state)
@@ -1708,6 +1693,9 @@ STATE is the remote layer's."
                                           :epoch (drover-remote--peer-epoch peer)
                                           :rev (drover-remote--peer-rev peer)))
     (drover-remote--resume peer)
+    ;; What this host could not write on its headings goes now.
+    (require 'drover-remote-writes)
+    (drover-remote-writes-deliver (drover-remote--peer-name peer))
     (drover-remote--reopen-mirrors peer)
     (drover-remote--oc-resume peer)
     ;; A connection that granted access while another was kept grants it no more.
@@ -7095,10 +7083,6 @@ here once listed, or told once started when the wait was stopped."
    ((equal type "cvc") (drover-remote--cv-stop connection (plist-get message :id) nil))
    ((member type '("cvd" "cve"))
     (drover-run-hook-reporting 'drover-remote-conversation-functions peer message))
-   ;; A host fanning out a task of this one tells where its attempts work.
-   ((and (equal type "task-write") peer (locate-library "drover-task"))
-    (require 'drover-task)
-    (drover-task-remote-write (drover-remote--peer-name peer) message))
    ((equal type "jobs")
     (when (featurep 'drover-remote-schedule)
       (drover-remote-schedule-on-message peer message))
@@ -7192,6 +7176,15 @@ message `chg'."
         ("prompts" (drover-remote--on-prompts message reply))
         ("permissions" (drover-remote--on-permissions message reply))
         ("task" (drover-remote--on-task peer message reply))
+        ;; A host fanning out a task of this one writes on its heading; this one acts on its fan-outs.
+        ("task-write"
+         (require 'drover-remote-writes)
+         (drover-remote-writes-on-write (drover-remote--peer-name peer) message reply))
+        ("fanout"
+         (if (not (locate-library "drover-fanout"))
+             (funcall reply nil "this host has no fan-outs")
+           (require 'drover-fanout)
+           (drover-fanout-remote-act (drover-remote--peer-name peer) (drover-remote--access peer) message reply)))
         ("opts" (drover-remote--on-opts peer key reply))
         ((or "jobs" "triggers" "schedule" "unschedule" "retry" "fire")
          (require 'drover-remote-schedule)
@@ -7243,7 +7236,9 @@ message `chg'."
 ;;;; Tasks
 
 (declare-function drover-task-remote-answer "drover-task" (peer access message reply))
-(declare-function drover-task-remote-write "drover-task" (peer message))
+(declare-function drover-remote-writes-on-write "drover-remote-writes" (name message reply))
+(declare-function drover-remote-writes-deliver "drover-remote-writes" (name))
+(declare-function drover-fanout-remote-act "drover-fanout" (peer access message reply))
 
 (defun drover-remote--on-task (peer message reply)
   "Answer PEER's MESSAGE about a task of this host, through REPLY.
