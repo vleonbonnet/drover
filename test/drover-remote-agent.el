@@ -178,6 +178,7 @@ It notes the call, changes the session as ACTION would, and confirms."
              (pcase action
                ("interrupt" (drover-remote-agent--set id (drover-remote-agent--with live :status 'idle)))
                ("mark-seen" (drover-remote-agent--set id (drover-remote-agent--with live :status 'idle)))
+               ("dismiss" (drover-remote-agent--set id (drover-remote-agent--with live :status 'working :requests nil)))
                ("archive" (when live
                             (puthash id (drover-remote-agent--with live :archived (float-time))
                                      drover-remote-agent--archived)
@@ -392,6 +393,7 @@ directory named \"fail\"; in one named \"slow\", a second later."
                                         "```elisp\n(defun drover-agent-f () 1)\n```\n")))
    :interrupt (drover-remote-agent--action "interrupt") :interrupt-confirms t
    :mark-seen (drover-remote-agent--action "mark-seen") :mark-seen-confirms t
+   :dismiss (drover-remote-agent--action "dismiss") :dismiss-confirms t
    :archive (drover-remote-agent--action "archive") :archive-confirms t
    :unarchive (drover-remote-agent--action "unarchive") :unarchive-confirms t
    :delete (drover-remote-agent--action "delete") :delete-confirms t

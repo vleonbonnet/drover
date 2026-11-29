@@ -2057,6 +2057,14 @@ PROPERTIES is a plist of:
              or t or :false, or (:dismiss t) to dismiss it.  THEN is
              called with no argument once the answer went, ELSE with a
              message, at most one of them once.
+ :dismiss    Function of a session, THEN and ELSE dismissing every
+             request the session waits on, so that a prompt goes now:
+             the agents asking are told the user dismissed them, and go
+             on.  THEN is called with no argument once the session
+             takes a prompt, ELSE with a message, at most one of them
+             once; :dismiss-confirms is set.  It is the choice `send'
+             of a prompt for a session waiting on its user (see
+             `drover-pending-check'), and `drover-dismiss'.
  :recorded   The engines whose conversations the backend lists from
              what they record themselves, such as transcripts on disk,
              rather than sessions a front end shows: a list of symbols.
@@ -2201,7 +2209,10 @@ as `drover-model' describes them: explicit choices (:agent :model
              user before anything is sent.  It runs synchronously, from
              the command.  It returns the symbol `cancel' to send
              nothing, keeping the prompt, `discard' to send nothing and
-             delete the prompt, else a token handed to :send.
+             delete the prompt, else a token handed to :send.  A
+             session waiting on its user asks what to do with the
+             prompt: `drover-pending-check' asks it, for a front end
+             that does not ask itself.
  :waits      Function of a SESSION and the TOKEN :check returned, non-nil
              when the prompt sent with TOKEN is to wait, unread, on a
              request SESSION awaits, a permission or a question, as the
@@ -2403,26 +2414,35 @@ it, and its :supports function, if any, must allow it for SESSION."
   "Return OPERATION, a keyword, as a verb for messages."
   (substring (symbol-name operation) 1))
 
+(defun drover-unsupported-message (session operation)
+  "Return why the backend of SESSION does not perform OPERATION on it, or nil.
+Nil when it does (see `drover-supports-p'); otherwise a sentence naming
+the backend that implements no OPERATION, or SESSION and what its
+backend's :unsupported tells."
+  (cond
+   ((not (functionp (drover-backend-property session operation)))
+    (format "%s sessions do not support %s"
+            (drover-backend-label session) (drover--operation-name operation)))
+   ((not (drover-supports-p session operation))
+    (let ((why (when-let* ((unsupported (drover-backend-property session :unsupported))
+                           ((functionp unsupported)))
+                 (drover-with-reporting "backend supports"
+                   (funcall unsupported session operation)))))
+      (format "%s cannot %s%s" (drover-session-display-title session)
+              (drover--operation-name operation)
+              (if (stringp why) (concat ": " (drover-bound-line why)) ""))))))
+
 (defun drover-backend-call (session operation &rest arguments)
   "Call OPERATION of SESSION's backend with SESSION and ARGUMENTS.
 Signal a `user-error' when the backend does not implement it, or when
-its :supports function says it does not apply to SESSION."
-  (let ((function (drover-backend-property session operation)))
-    (unless (functionp function)
-      (user-error "%s sessions do not support %s"
-                  (drover-backend-label session) (drover--operation-name operation)))
-    (unless (drover-supports-p session operation)
-      (let ((why (when-let* ((unsupported (drover-backend-property session :unsupported))
-                             ((functionp unsupported)))
-                   (drover-with-reporting "backend supports"
-                     (funcall unsupported session operation)))))
-        (user-error "%s cannot %s%s" (drover-session-display-title session)
-                    (drover--operation-name operation)
-                    (if (stringp why) (concat ": " (drover-bound-line why)) ""))))
-    ;; Seen, whatever asks: what crashed its agent is seen too.
-    (when (eq operation :mark-seen)
-      (drover--forget-crash session))
-    (apply function session arguments)))
+its :supports function says it does not apply to SESSION (see
+`drover-unsupported-message')."
+  (when-let* ((why (drover-unsupported-message session operation)))
+    (user-error "%s" why))
+  ;; Seen, whatever asks: what crashed its agent is seen too.
+  (when (eq operation :mark-seen)
+    (drover--forget-crash session))
+  (apply (drover-backend-property session operation) session arguments))
 
 (defun drover--start-backend (name)
   "Run the :start function of backend NAME unless it ran already.

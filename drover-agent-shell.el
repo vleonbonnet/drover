@@ -84,6 +84,7 @@
 (require 'cl-lib)
 (require 'drover-brief)
 (require 'drover-core)
+(require 'drover-pending)
 (require 'drover-model)
 (require 'drover-claude-code)
 (require 'drover-claude-code-transcripts)
@@ -124,6 +125,8 @@
 (declare-function agent-shell--prompt-input-start "ext:agent-shell-prompt" ())
 (declare-function agent-shell--prompt-queue-display "ext:agent-shell-prompt-queue" t)
 (declare-function agent-shell--prompt-queue-process-next "ext:agent-shell-prompt-queue" ())
+(declare-function agent-shell--send-permission-response "ext:agent-shell" t)
+(declare-function agent-shell-elicitation--cancel-pending "ext:agent-shell-elicitation" t)
 (declare-function agent-shell--start "ext:agent-shell" t)
 (declare-function drover-prompt-edit-for "drover-prompt" (session text))
 (declare-function agent-shell--state "ext:agent-shell" ())
@@ -575,12 +578,37 @@ shell takes it through its submission path, which reconnects first."
        (drover-warn "%s did not take the prompt (%s); it is in the kill ring"
                     (if (buffer-live-p buffer) (buffer-name buffer) "The agent shell") reason)))))
 
-(defun drover-agent-shell--send (session text _token)
-  "Submit TEXT to the shell of SESSION, as the backend's :send."
+(defun drover-agent-shell--send (session text token)
+  "Submit TEXT to the shell of SESSION, as TOKEN chose.
+TOKEN is what `drover-pending-check' returned: for a session waiting on
+its user, its requests are dismissed first, or the prompt queued behind
+them (see `drover-pending-deliver').  The backend's :send."
+  (drover-pending-deliver
+   session text token
+   (lambda ()
+     (if-let* ((buffer (drover-session-buffer session)))
+         (drover-agent-shell-send-text buffer text)
+       (drover-warn "%s is gone; the prompt is in the kill ring"
+                    (drover-session-display-title session))))))
+
+(defun drover-agent-shell--dismiss (session then else)
+  "Dismiss the requests the shell of SESSION waits on, then call THEN, or ELSE.
+Its permission requests and forms are cancelled, as interrupting the
+shell cancels them, but its turn goes on, the agent told: a prompt sent
+then waits in the shell's queue for the turn's end.  The backend's
+:dismiss."
   (if-let* ((buffer (drover-session-buffer session)))
-      (drover-agent-shell-send-text buffer text)
-    (drover-warn "%s is gone; the prompt is in the kill ring"
-                 (drover-session-display-title session))))
+      (with-current-buffer buffer
+        (let ((state (agent-shell--state)))
+          (map-do (lambda (tool-call-id tool-call)
+                    (when-let* ((request (map-elt tool-call :permission-request-id)))
+                      (agent-shell--send-permission-response
+                       :client (map-elt state :client) :request-id request :cancelled t
+                       :state state :tool-call-id tool-call-id)))
+                  (map-elt state :tool-calls))
+          (agent-shell-elicitation--cancel-pending :state state))
+        (funcall then))
+    (funcall else "the shell is gone")))
 
 ;;;; Prompts sent later
 
@@ -1787,9 +1815,10 @@ confirms (:delete-confirms)."
 
 (defun drover-agent-shell--supports (session operation)
   "Return non-nil when OPERATION applies to SESSION.
-Forking needs an agent able to fork, compacting one offering the
-command \"compact\", deleting an initialized shell, whose agent tells
-whether it can.  The backend's :supports."
+Dismissing requests needs its shell; forking an agent able to fork,
+compacting one offering the command \"compact\", deleting an
+initialized shell, whose agent tells whether it can.  The backend's
+:supports."
   (let ((buffer (drover-session-buffer session)))
     (pcase operation
       ((or :fork :fork-hidden)
@@ -1798,6 +1827,7 @@ whether it can.  The backend's :supports."
             t))
       (:compact (drover-agent-shell--offers-command-p buffer "compact"))
       (:delete (and (drover-agent-shell--acp-session buffer) t))
+      (:dismiss (and (buffer-live-p buffer) t))
       (_ t))))
 
 ;;;; Shell buffers
@@ -2022,6 +2052,10 @@ see `drover-recorded-run'.  The backend's :caches."
    :supports #'drover-agent-shell--supports
    :engines #'drover-agent-shell--engines
    :create #'drover-agent-shell--create
+   :check #'drover-pending-check
+   :waits #'drover-pending-waits
+   :dismiss #'drover-agent-shell--dismiss
+   :dismiss-confirms t
    :apply-options #'drover-agent-shell--apply-options
    :send #'drover-agent-shell--send
    :options #'drover-agent-shell--options

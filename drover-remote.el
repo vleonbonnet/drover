@@ -64,6 +64,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'drover-core)
+(require 'drover-pending)
 (require 'drover-ui)
 (require 'drover-model)
 (require 'drover-query)
@@ -350,7 +351,7 @@ that a peer running an older drover keeps working without it.")
 (defconst drover-remote-capabilities
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
-    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff")
+    "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff" "dismiss")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -436,7 +437,12 @@ was handed over (request `handoff', see `drover-remote-handoff'),
 replaces the lines /handoff of a prompt a peer asks it to (:handoff of
 an action `send'), keeps the session an item is given with (:session of
 `items-set'), and tells the status of a session's turn when its status
-shows another (:turn of a record).")
+shows another (:turn of a record); \"dismiss\": it dismisses the
+requests a session waits on for its peers (action `dismiss', offered by
+the op of that name), and takes, with a prompt (action `send'), what to
+do when its session waits on its user (:pending, \"dismiss\" to dismiss
+the requests first, \"queue\" to have it wait behind them, see
+`drover-pending').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -888,6 +894,7 @@ greys out what its access forbids, and this host checks it again."
                  (and (drover-supports-p record :delete) "delete")
                  (and (drover-supports-p record :rename) "rename")
                  (and (drover-supports-p record :requests) (drover-supports-p record :answer) "answer")
+                 (and (drover-supports-p record :dismiss) "dismiss")
                  (and (if (drover-session-archived-p record)
                           (drover-archived-takes-prompt-p record :submit)
                         (drover-supports-p record :submit))
@@ -2045,7 +2052,7 @@ last drops the sessions it did not list."
 
 (defconst drover-remote--actions
   '("interrupt" "mark-seen" "archive" "unarchive" "delete" "rename" "answer" "send" "options"
-    "wrap-up" "notify" "background-work")
+    "wrap-up" "notify" "background-work" "dismiss")
   "The actions on its sessions a host performs for its peers.")
 
 (defun drover-remote--note-ops (peer key data)
@@ -2057,7 +2064,7 @@ nothing of it, as an older drover's records."
         (set (plist-get data :set))
         (settable (drover-remote--peer-settable peer)))
     (if (vectorp ops)
-        (puthash key (seq-filter (lambda (op) (member op drover-remote--actions)) (seq-take ops 16))
+        (puthash key (seq-filter (lambda (op) (member op drover-remote--actions)) (seq-take ops 32))
                  (drover-remote--peer-ops peer))
       (remhash key (drover-remote--peer-ops peer)))
     (when settable
@@ -2380,10 +2387,14 @@ PENDING maps the owner's keys to the kinds asked, as
 (defconst drover-remote--operations
   '((:interrupt . "interrupt") (:mark-seen . "mark-seen") (:archive . "archive")
     (:unarchive . "unarchive") (:delete . "delete") (:rename . "rename")
-    (:respond . "answer") (:send . "send") (:submit . "send")
+    (:send . "send") (:submit . "send")
     (:requests . "answer") (:answer . "answer") (:apply-options . "options")
-    (:wrap-up . "wrap-up") (:set-notify . "notify") (:set-background-work . "background-work"))
-  "The operations of a peer's proxy forwarded to the owner, by action.")
+    (:wrap-up . "wrap-up") (:set-notify . "notify") (:set-background-work . "background-work")
+    (:dismiss . "dismiss"))
+  "The operations of a peer's proxy forwarded to the owner, by action.
+:respond is not: a request the owner does not answer for its peers is
+answered in the session's terminal, which this host mirrors (see
+`drover-remote--respond').")
 
 (defun drover-remote--refusal (peer &optional session action)
   "Return why PEER takes no ACTION on SESSION now, a line, or nil when it does.
@@ -2536,24 +2547,29 @@ It takes a session, THEN and ELSE, as the operations that confirm do."
                       (lambda (message)
                         (drover-warn "Could not rename %s: %s" (drover-session-display-title session) message))))
 
-(defun drover-remote--send-prompt (name session text _token &optional _attachments)
+(defun drover-remote--send-prompt (name session text token &optional _attachments)
   "Have the peer NAME submit TEXT as a prompt of SESSION, for the proxy's :send.
 The owner submits it through its backend, as it delivers a scheduled
 prompt, or queues it while the session cannot take it, which is told;
-attachments, files of this host, do not travel.  SESSION has its turn
-only once the owner took the prompt, unless the owner tells it went
-while SESSION waited on a request of the user's, which the prompt waits
-behind (see `drover-hold-handed-off')."
+attachments, files of this host, do not travel.  TOKEN, of
+`drover-pending-check', tells the owner what to do with the requests
+SESSION waits on: dismiss them first, or queue the prompt behind them.
+SESSION has its turn only once the owner took the prompt, unless the
+owner tells it went while SESSION waited on a request of the user's,
+which the prompt waits behind (see `drover-hold-handed-off')."
   (let ((title (drover-session-display-title session))
         (label (drover-host-label name))
-        (release (drover-hold-handed-off session)))
+        (release (drover-hold-handed-off session))
+        (pending (drover-pending-choice token)))
     (if (> (length text) drover-remote-prompt-limit)
         (progn
           (funcall release nil)
           (drover-warn "The prompt for %s is longer than %d characters, which go to another host at most; it is in the kill ring"
                        title drover-remote-prompt-limit))
       (let ((waited nil))
-        (drover-remote--act name "send" session (list :text (substring-no-properties text))
+        (drover-remote--act name "send" session
+                            (append (list :text (substring-no-properties text))
+                                    (and pending (list :pending (symbol-name pending))))
                             (lambda (&optional queued)
                               (funcall release (not waited))
                               (cond
@@ -2790,11 +2806,25 @@ As the action \"answer\" sends it: return a plist of :request and
   "Answer the oldest request of SESSION, a session of the peer NAME, here.
 For the proxy's :respond.  What the request asks comes from its owner,
 waited for a few seconds; the answer is read here, then the owner gives
-it through its backend, its records then telling the request answered."
+it through its backend, its records then telling the request answered.
+A request the owner does not answer for its peers, as a terminal's,
+is answered in the session's buffer here, its terminal's mirror, which
+opens (see `drover-open')."
   (let* ((peer (or (drover-remote--peer name) (user-error "%s is not a peer" name)))
          (label (drover-remote--label peer)))
-    (when-let* ((refusal (drover-remote--refusal peer session "answer")))
+    (when-let* ((refusal (drover-remote--refusal peer)))
       (user-error "%s" refusal))
+    (if (drover-remote--refusal peer session "answer")
+        (progn (drover-open session)
+               (drover-message "Answer %s in its terminal; %s answers it for no other host"
+                               (drover-session-display-title session) label))
+      (drover-remote--answer-here name peer session))))
+
+(defun drover-remote--answer-here (name peer session)
+  "Read here the answer to the oldest request of SESSION, of the peer NAME.
+PEER is NAME's; the owner gives the answer read (see
+`drover-remote--respond')."
+  (let ((label (drover-remote--label peer)))
     (pcase-let ((`(,reply ,error) (drover-remote--wait
                                    peer (list :op "requests" :key (drover-remote--wire-key session)) 10)))
       (when error
@@ -2861,17 +2891,21 @@ A string tells why they do not fit."
            (list :on (eq (plist-get args :on) t))
          "neither on nor off"))
       ("send" (let ((text (plist-get args :text))
-                    (options (drover-remote--check-options args nil)))
+                    (options (drover-remote--check-options args nil))
+                    (pending (plist-get args :pending)))
                 (cond
                  ((not (and (stringp text) (not (string-blank-p text))
                             (<= (length text) drover-remote-prompt-limit)))
                   "no prompt, or one too long")
                  ((stringp options) options)
+                 ((not (member pending '(nil :false "dismiss" "queue")))
+                  "no known way past the requests the session waits on")
                  ;; A peer holding no instruction, as a phone, has its lines /handoff replaced here.
                  (t (append (list :text (if (eq (plist-get args :handoff) t)
                                             (progn (require 'drover-remote-handoff)
                                                    (drover-remote-handoff-expand text))
                                           text))
+                            (and (stringp pending) (list :pending (intern pending)))
                             options)))))
       ("options" (drover-remote--check-options args t))
       ("answer"
@@ -3045,7 +3079,7 @@ then waits behind.  Nothing shows a window nor asks."
   (cl-flet ((then () (funcall settle t))
             (else (message) (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused"))))
     (pcase action
-      ((or "interrupt" "mark-seen")
+      ((or "interrupt" "mark-seen" "dismiss")
        (let ((operation (intern (concat ":" action))))
          (if (drover-supports-p record operation)
              (drover--call-confirming record operation #'then #'else)
@@ -3067,34 +3101,13 @@ then waits behind.  Nothing shows a window nor asks."
       ("notify" (drover-set-notify record (plist-get args :on)) (then))
       ("background-work" (drover-set-background-work record (plist-get args :on)) (then))
       ("send"
-       (let* ((options (or (plist-get args :agent) (plist-get args :model) (plist-get args :variant)))
-              ;; Read before sending: the prompt goes behind the request.
-              (waits (eq (drover-session-status record) 'waiting))
-              (sent (lambda (&rest _) (funcall settle t nil waits)))
-              (closed (and (drover-session-archived-p record)
-                           (not (drover-archived-takes-prompt-p record :submit))))
-              ;; Its turn running, the prompt waits for it to end, in this
-              ;; host's queue of prompts, saved: never typed over a turn nor lost.
-              (queued (and (drover-supports-p record :submit) (not closed)
-                           (drover-remote--queue-prompt record args drover-remote--acting-peer))))
-         (cond
-          ((not (drover-supports-p record :submit))
-           (else "it takes no prompt from another host"))
-          (closed (else "it is archived, and its front end takes no prompt without its buffer"))
-          ((stringp queued) (else queued))
-          (queued (funcall settle 'queued (cdr queued) waits))
-          ((not options)
-           (drover-unarchive-to-send record)
-           (drover-backend-call record :submit (plist-get args :text) sent
-                                (lambda (message &rest _) (else message))))
-          (t
-           ;; Its options first, as the prompt applies them before sending.
-           (drover-remote--apply-options
-            record args
-            (lambda (_ok &optional _message)
-              (drover-unarchive-to-send record)
-              (drover-backend-call record :submit (plist-get args :text) sent
-                                   (lambda (message &rest _) (else message)))))))))
+       (if (and (eq (plist-get args :pending) 'dismiss) (drover-pending-p record))
+           ;; The requests go first, so that the prompt does not wait behind them.
+           (drover-dismiss-requests record
+                                    (lambda () (drover-remote--perform-send args record settle nil))
+                                    #'else)
+         ;; Read before sending: the prompt goes behind the request.
+         (drover-remote--perform-send args record settle (drover-pending-p record))))
       ("wrap-up"
        (condition-case err
            (progn (drover-wrap-up-session record drover-remote--acting-peer)
@@ -3115,6 +3128,35 @@ then waits behind.  Nothing shows a window nor asks."
                                     (t (list :answer (plist-get args :answer))))
                               #'then #'else)))
       (_ (else "unknown action")))))
+
+(defun drover-remote--perform-send (args record settle waits)
+  "Submit the prompt ARGS carry to RECORD, this host's, then call SETTLE.
+As `drover-remote--perform' sends one, SETTLE told WAITS, non-nil when
+the prompt goes while RECORD waits on a request of the user's, which it
+then waits behind.  Its options apply first; a session that cannot take
+it now has it queued (see `drover-remote--queue-prompt')."
+  (cl-flet ((else (message) (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused"))))
+    (let* ((options (or (plist-get args :agent) (plist-get args :model) (plist-get args :variant)))
+           (sent (lambda (&rest _) (funcall settle t nil waits)))
+           (closed (and (drover-session-archived-p record)
+                        (not (drover-archived-takes-prompt-p record :submit))))
+           ;; Its turn running, the prompt waits for it to end, in this
+           ;; host's queue of prompts, saved: never typed over a turn nor lost.
+           (queued (and (drover-supports-p record :submit) (not closed)
+                        (drover-remote--queue-prompt record args drover-remote--acting-peer)))
+           (submit (lambda ()
+                     (drover-unarchive-to-send record)
+                     (drover-backend-call record :submit (plist-get args :text) sent
+                                          (lambda (message &rest _) (else message))))))
+      (cond
+       ((not (drover-supports-p record :submit))
+        (else "it takes no prompt from another host"))
+       (closed (else "it is archived, and its front end takes no prompt without its buffer"))
+       ((stringp queued) (else queued))
+       (queued (funcall settle 'queued (cdr queued) waits))
+       ((not options) (funcall submit))
+       ;; Its options first, as the prompt applies them before sending.
+       (t (drover-remote--apply-options record args (lambda (_ok &optional _message) (funcall submit))))))))
 
 (defun drover-remote--run (state)
   "Perform for a slice the actions of STATE's tasks, and come back for the rest.
@@ -7115,6 +7157,11 @@ See `drover-remote-ask'."
                             (drover-remote--act name "background-work" session
                                                 (list :on (if on t :false)) then else))
      :respond (lambda (session) (drover-remote--respond name session))
+     ;; Asked here, as of a session of this host; the owner dismisses or queues.
+     :check #'drover-pending-check
+     :waits #'drover-pending-waits
+     :dismiss (drover-remote--confirming name "dismiss")
+     :dismiss-confirms t
      :send (lambda (session text token &optional attachments)
              (drover-remote--send-prompt name session text token attachments))
      ;; Options the owner applies, before a prompt.

@@ -89,6 +89,7 @@
 ;;; Code:
 
 (require 'drover-core)
+(require 'drover-pending)
 (require 'drover-model)
 (require 'drover-claude-code)
 (require 'drover-claude-code-transcripts)
@@ -1077,9 +1078,51 @@ once it does."
        t))
 
 (defun drover-claude-code-ide--takes-input-p (buffer)
-  "Return non-nil when terminal BUFFER reads input and has nothing to submit."
+  "Return non-nil when terminal BUFFER reads input and has nothing to submit.
+It reads input once its caret shows (see `drover-claude-code-ide-ready-p')
+and its live cursor, when the terminal tells one, sits in the input box:
+a permission request or a question Claude Code shows takes the keys
+typed, while the caret of the screen before it may still show above."
   (and (drover-claude-code-ide-ready-p buffer)
-       (not (buffer-local-value 'drover-claude-code-ide--submitting buffer))))
+       (not (buffer-local-value 'drover-claude-code-ide--submitting buffer))
+       (let ((box (drover-claude-code-ide--input-box buffer)))
+         (or (null (plist-get box :cursor)) (plist-get box :box)))
+       t))
+
+(defun drover-claude-code-ide--once-input (buffer then else)
+  "Call THEN once terminal BUFFER takes input, else ELSE with why not.
+BUFFER is looked at every `drover-claude-code-ide--ready-interval'
+seconds until it does (see `drover-claude-code-ide--takes-input-p'),
+for `drover-claude-code-ide--ready-timeout' seconds at most.  ELSE gets
+why it did not, `died' when BUFFER died first, `late' when the time was
+up."
+  (let ((deadline (+ (float-time) drover-claude-code-ide--ready-timeout))
+        (timer nil))
+    (cl-flet ((ready-p ()
+                (condition-case nil
+                    (drover-claude-code-ide--takes-input-p buffer)
+                  (error nil))))
+      (cond
+       ((not (buffer-live-p buffer)) (funcall else 'died))
+       ((ready-p) (funcall then))
+       (t
+        ;; Bytes written while the CLI starts reach it in one chunk, the
+        ;; return included in the paste: wait for its input box.
+        (setq timer
+              (run-at-time
+               drover-claude-code-ide--ready-interval drover-claude-code-ide--ready-interval
+               (lambda ()
+                 (drover-with-reporting "Claude terminal"
+                   (cond
+                    ((not (buffer-live-p buffer))
+                     (cancel-timer timer)
+                     (funcall else 'died))
+                    ((ready-p)
+                     (cancel-timer timer)
+                     (funcall then))
+                    ((> (float-time) deadline)
+                     (cancel-timer timer)
+                     (funcall else 'late))))))))))))
 
 (defun drover-claude-code-ide--submit (buffer text)
   "Paste TEXT in terminal BUFFER, then submit it."
@@ -1097,50 +1140,53 @@ once it does."
 
 (defun drover-claude-code-ide-send-text (buffer text)
   "Submit TEXT as a prompt to the Claude Code session of terminal BUFFER.
-TEXT is pasted, bracketed, then submitted.  A session not ready yet
-gets it once ready (see `drover-claude-code-ide-ready-p'); after 30
-seconds, it is given up, with a message saying the prompt is in the
-kill ring."
-  (let ((name (if (buffer-live-p buffer) (buffer-name buffer) "The Claude terminal"))
-        (deadline (+ (float-time) drover-claude-code-ide--ready-timeout))
-        (timer nil))
-    (cl-flet ((send ()
-                (condition-case err
-                    (drover-claude-code-ide--submit buffer text)
-                  (error (drover-warn "%s did not take the prompt: %s; it is in the kill ring"
-                                      name (drover-error-message err))))))
-      (cond
-       ((not (buffer-live-p buffer))
-        (drover-warn "%s died before the prompt was sent; it is in the kill ring" name))
-       ((drover-claude-code-ide--takes-input-p buffer) (send))
-       (t
-        ;; Bytes written while the CLI starts reach it in one chunk, the
-        ;; return included in the paste: wait for its input box.
-        (setq timer
-              (run-at-time
-               drover-claude-code-ide--ready-interval drover-claude-code-ide--ready-interval
-               (lambda ()
-                 (drover-with-reporting "Claude terminal"
-                   (cond
-                    ((not (buffer-live-p buffer))
-                     (cancel-timer timer)
-                     (drover-warn "%s died before the prompt was sent; it is in the kill ring" name))
-                    ((condition-case nil
-                         (drover-claude-code-ide--takes-input-p buffer)
-                       (error nil))
-                     (cancel-timer timer)
-                     (send))
-                    ((> (float-time) deadline)
-                     (cancel-timer timer)
-                     (drover-warn "%s was not ready after %ds; the prompt is in the kill ring"
-                                  name drover-claude-code-ide--ready-timeout))))))))))))
+TEXT is pasted, bracketed, then submitted, once the terminal takes
+input (see `drover-claude-code-ide--once-input'); a terminal that dies
+first, or does not take it in time, has it given up, with a message
+saying the prompt is in the kill ring."
+  (let ((name (if (buffer-live-p buffer) (buffer-name buffer) "The Claude terminal")))
+    (drover-claude-code-ide--once-input
+     buffer
+     (lambda ()
+       (condition-case err
+           (drover-claude-code-ide--submit buffer text)
+         (error (drover-warn "%s did not take the prompt: %s; it is in the kill ring"
+                             name (drover-error-message err)))))
+     (lambda (why)
+       (if (eq why 'died)
+           (drover-warn "%s died before the prompt was sent; it is in the kill ring" name)
+         (drover-warn "%s was not ready after %ds; the prompt is in the kill ring"
+                      name drover-claude-code-ide--ready-timeout))))))
 
-(defun drover-claude-code-ide--send (session text _token)
-  "Submit TEXT as a prompt to SESSION, once it reads input."
-  (if-let* ((buffer (drover-claude-code-ide--buffer session)))
-      (drover-claude-code-ide-send-text buffer text)
-    (drover-warn "%s died before the prompt was sent; it is in the kill ring"
-                 (drover-session-display-title session))))
+(defun drover-claude-code-ide--send (session text token)
+  "Submit TEXT as a prompt to SESSION, once it reads input, as TOKEN chose.
+TOKEN is what `drover-pending-check' returned: for a session waiting on
+its user, its request is dismissed first, or the prompt queued behind
+it (see `drover-pending-deliver').  The backend's :send."
+  (drover-pending-deliver
+   session text token
+   (lambda ()
+     (if-let* ((buffer (drover-claude-code-ide--buffer session)))
+         (drover-claude-code-ide-send-text buffer text)
+       (drover-warn "%s died before the prompt was sent; it is in the kill ring"
+                    (drover-session-display-title session))))))
+
+(defun drover-claude-code-ide--dismiss (session then else)
+  "Dismiss the request the terminal of SESSION shows, then call THEN, or ELSE.
+Escape declines a permission request or a question, which Claude Code
+tells its model as it ends the turn.  THEN is called once the input box
+takes the keys again (see `drover-claude-code-ide--once-input'), ELSE
+with a message when it does not.  The backend's :dismiss."
+  (let ((buffer (drover-claude-code-ide--live-buffer session)))
+    (with-current-buffer buffer
+      (drover-claude-code-ide--press 'escape))
+    (drover-claude-code-ide--once-input
+     buffer then
+     (lambda (why)
+       (funcall else (if (eq why 'died)
+                         "the terminal died"
+                       (format "its input box did not come back within %ds"
+                               drover-claude-code-ide--ready-timeout)))))))
 
 ;;;; Prompts sent later
 
@@ -1845,7 +1891,7 @@ reads input, as when switching models.  The backend's :compact."
       (drover-claude-code-ide--press 'return))))
 
 (defconst drover-claude-code-ide--terminal-operations
-  '(:open :respond :interrupt :mark-seen :preview :rename :compact)
+  '(:open :respond :dismiss :interrupt :mark-seen :preview :rename :compact)
   "Operations that need the session's terminal.")
 
 (defun drover-claude-code-ide--supports (session operation)
@@ -1964,6 +2010,10 @@ With several, the most recently used."
    :supports #'drover-claude-code-ide--supports
    :engines '(claude-code)
    :create #'drover-claude-code-ide--create
+   :check #'drover-pending-check
+   :waits #'drover-pending-waits
+   :dismiss #'drover-claude-code-ide--dismiss
+   :dismiss-confirms t
    :apply-options #'drover-claude-code-ide--apply-options
    :send #'drover-claude-code-ide--send
    :options #'drover-claude-code-ide--options

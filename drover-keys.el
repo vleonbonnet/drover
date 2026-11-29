@@ -83,6 +83,7 @@
 (require 'subr-x)
 (require 'transient)
 (require 'drover-core)
+(require 'drover-pending)
 (require 'drover-model)
 (require 'drover-ui)
 (require 'opencode-look)
@@ -733,6 +734,7 @@ Drover's views inherit it; `drover-session-keys-mode' binds it in
 other lists."
   "o" #'drover-open-other-window
   "A" #'drover-respond
+  "D" #'drover-dismiss
   "<tab>" #'drover-build-and-go
   "h" #'drover-handoff
   "*" #'drover-items
@@ -2737,6 +2739,8 @@ session chosen for it, else to one asked for, unshown."
                                                                          (drover-unarchivable-p session))))))
                     ("Z" "Wrap up" drover-wrap-up
                      :inapt-if-not (lambda () (drover-dispatch-selection nil #'drover-wrap-up-p)))
+                    ("D" "Dismiss requests" drover-dismiss
+                     :inapt-if-not (lambda () (drover-dispatch-selection :dismiss #'drover-pending-p)))
                     ("G" "Goal" drover-goal :advice* drover--dispatch-goal :inapt-if-not drover-dispatch-goal-p)
                     ("h" "Hand off" drover-handoff :advice* drover--dispatch-handoff
                      :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-handoff-p)))]

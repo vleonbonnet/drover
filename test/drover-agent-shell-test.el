@@ -254,16 +254,17 @@ effort for a model without effort."
           (should (equal (drover-backend-label 'agent-shell) "agent-shell"))
           (let ((session (drover-session-create :backend 'agent-shell :id "shell-0")))
             (dolist (operation '(:sessions :open :respond :interrupt :mark-seen :preview :recap :new
-                                           :buffer :rename :create :apply-options :send :options :settable))
+                                           :buffer :rename :create :apply-options :send :options :settable
+                                           :check :waits))
               (should (drover-supports-p session operation)))
-            ;; Forking, compacting and deleting need a shell, which this
+            ;; Forking, compacting, deleting and dismissing need a shell, which this
             ;; session has not.
-            (dolist (operation '(:delete :fork :compact :supports))
+            (dolist (operation '(:delete :fork :compact :dismiss :supports))
               (should (functionp (drover-backend-property 'agent-shell operation))))
-            (dolist (operation '(:delete :fork :compact))
+            (dolist (operation '(:delete :fork :compact :dismiss))
               (should-not (drover-supports-p session operation)))
             ;; Drover archives its sessions: it has no archive of its own.
-            (dolist (operation '(:archive :unarchive :archived :check :history))
+            (dolist (operation '(:archive :unarchive :archived :history))
               (should-not (drover-supports-p session operation))))
           (should (equal (drover-backend-engines 'agent-shell) '(opencode claude-code codex)))
           (should (equal (drover-engine-label 'gemini-cli) "Gemini CLI"))

@@ -2442,12 +2442,12 @@ gave the buffer stays."
     (should (eq (cdr (drover-resumer 'claude-code)) #'drover-claude-code-ide-resume))
     (should (equal (drover-backend-label 'claude-code-ide) "Claude Code IDE"))
     (should (equal (drover-backend-engines 'claude-code-ide) '(claude-code)))
-    (dolist (operation '(:sessions :open :respond :interrupt :mark-seen :preview :recap :new :buffer
+    (dolist (operation '(:sessions :open :respond :dismiss :check :waits :interrupt :mark-seen :preview :recap :new :buffer
                                    :rename :create :apply-options :send :options :settable
                                    :delete :fork :compact :supports))
       (should (functionp (drover-backend-property 'claude-code-ide operation))))
     ;; Drover archives its sessions: it has no archive of its own.
-    (dolist (operation '(:archive :unarchive :archived :check :history))
+    (dolist (operation '(:archive :unarchive :archived :history))
       (should-not (drover-backend-property 'claude-code-ide operation)))))
 
 (ert-deftest drover-claude-code-ide-test-engine-front-end ()

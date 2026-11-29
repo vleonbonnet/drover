@@ -742,6 +742,13 @@ restart of the host's remote layer, its counters rising."
                  '(:agent nil :model (nil . "m1") :variant nil)))
   (should (equal (drover-remote--check-args "send" '(:text "go" :agent "build"))
                  '(:text "go" :agent "build" :model nil :variant nil)))
+  ;; What to do with the requests the session waits on.
+  (should (equal (drover-remote--check-args "send" '(:text "go" :pending "dismiss"))
+                 '(:text "go" :pending dismiss :agent nil :model nil :variant nil)))
+  (should (equal (drover-remote--check-args "send" '(:text "go" :pending "queue"))
+                 '(:text "go" :pending queue :agent nil :model nil :variant nil)))
+  (should (stringp (drover-remote--check-args "send" '(:text "go" :pending "ignore"))))
+  (should (stringp (drover-remote--check-args "send" '(:text "go" :pending 3))))
   (dolist (bad (list nil '(:agent :false) '(:model "opus") '(:model ["a"]) '(:model [1 2])
                      '(:variant "Not A Symbol") (list :agent (make-string 500000 ?a) :variant 3)))
     (ert-info ((format "%S" (seq-take bad 2)))
@@ -2060,6 +2067,104 @@ leading back to what holds it would print it again from each."
                              (drover-remote-test-wait (lambda () answered))
                              (should (eq answered t))
                              (should (equal (car (drover-remote-test-calls "answer")) '("answer" "s1" "once"))))))
+
+(defmacro drover-remote-test-answering (key &rest body)
+  "Run BODY with the question on a session waiting on its user answered KEY.
+The choices offered go to `offered', as their names."
+  (declare (indent 1) (debug t))
+  `(let ((offered nil))
+     (cl-letf (((symbol-function 'read-multiple-choice)
+                (lambda (_prompt choices &rest _)
+                  (setq offered (mapcar #'cadr choices))
+                  (assq ,key choices))))
+       ,@body)))
+
+(ert-deftest drover-remote-test-pending-dismiss ()
+  "A prompt sent past the requests of another host's session has its owner dismiss them, then submit it."
+  (drover-remote-test-with nil
+                           (drover-remote-test-start-full dir)
+                           (drover-remote-test-command "sessions" :n 2)
+                           (drover-remote-test-command "ask" :ids ["s1"])
+                           (drover-remote-test-synced 2 (lambda (_) (drover-session-requests (drover-remote-test-session "s1"))))
+                           (let ((session (drover-remote-test-session "s1")))
+                             (should (drover-supports-p session :dismiss))
+                             (should (member "dismiss" (gethash (drover-session-id session)
+                                                                (drover-remote--peer-ops (drover-remote--peer "agent")))))
+                             (drover-remote-test-answering ?s
+                               (let ((token (drover-backend-call session :check "Do this instead" nil)))
+                                 (should (equal offered '("send" "queue" "answer" "cancel" "discard")))
+                                 (should (equal token '(:pending dismiss)))
+                                 (should-not (drover-backend-call session :waits token))
+                                 (drover-backend-call session :send "Do this instead" token)))
+                             (drover-remote-test-wait (lambda () (drover-remote-test-calls "send")))
+                             (should (equal (mapcar (lambda (call) (list (car call) (cadr call))) (drover-remote-test-calls))
+                                            '(("dismiss" "s1") ("send" "s1"))))
+                             (should (equal (nth 2 (car (drover-remote-test-calls "send"))) "Do this instead"))
+                             (drover-remote-test-wait (lambda () (eq (drover-session-status (drover-remote-test-session "s1")) 'working)))
+                             (should-not (drover-session-requests (drover-remote-test-session "s1"))))))
+
+(ert-deftest drover-remote-test-pending-queue ()
+  "A prompt queued behind the requests goes to its owner as is, which tells it waits."
+  (drover-remote-test-with nil
+                           (drover-remote-test-start-full dir)
+                           (drover-remote-test-command "sessions" :n 2)
+                           (drover-remote-test-command "ask" :ids ["s1"])
+                           (drover-remote-test-synced 2 (lambda (_) (drover-session-requests (drover-remote-test-session "s1"))))
+                           (let ((session (drover-remote-test-session "s1"))
+                                 (messages nil))
+                             (drover-remote-test-answering ?q
+                               (let ((token (drover-backend-call session :check "Then this" nil)))
+                                 (should (equal token '(:pending queue)))
+                                 (should (drover-backend-call session :waits token))
+                                 (cl-letf (((symbol-function 'drover-message)
+                                            (lambda (format &rest args) (push (apply #'format format args) messages))))
+                                   (drover-backend-call session :send "Then this" token)
+                                   (drover-remote-test-wait (lambda () messages)))))
+                             (should (equal (mapcar #'car (drover-remote-test-calls)) '("send")))
+                             (should (string-match-p "waits on a request: the prompt goes once it is settled" (car messages)))
+                             (should (eq (drover-session-status (drover-remote-test-session "s1")) 'waiting))
+                             ;; A session waiting on nothing asks nothing.
+                             (cl-letf (((symbol-function 'read-multiple-choice) (lambda (&rest _) (error "Asked"))))
+                               (should-not (drover-backend-call (drover-remote-test-session "s0") :check "Hi" nil))))))
+
+(ert-deftest drover-remote-test-dismiss-action ()
+  "Dismissing another host's requests is its owner's action; without the op, sending past them is not offered."
+  (drover-remote-test-with nil
+                           (drover-remote-test-start-full dir)
+                           (drover-remote-test-command "sessions" :n 2)
+                           (drover-remote-test-command "ask" :ids ["s0" "s1"])
+                           (drover-remote-test-synced 2 (lambda (_) (drover-session-requests (drover-remote-test-session "s1"))))
+                           (cl-letf (((symbol-function 'drover--confirm) #'ignore))
+                             (drover-dismiss (drover-remote-test-session "s0")))
+                           (drover-remote-test-wait (lambda () (drover-remote-test-calls "dismiss")))
+                           (should (equal (car (drover-remote-test-calls "dismiss")) '("dismiss" "s0" :false)))
+                           (drover-remote-test-wait (lambda () (null (drover-session-requests (drover-remote-test-session "s0")))))
+                           ;; An owner that does not dismiss them, as an older drover.
+                           (let ((session (drover-remote-test-session "s1")))
+                             (puthash (drover-session-id session) '("send" "answer")
+                                      (drover-remote--peer-ops (drover-remote--peer "agent")))
+                             (should-not (drover-supports-p session :dismiss))
+                             (drover-remote-test-answering ?q
+                               (drover-backend-call session :check "Go" nil)
+                               (should (equal offered '("queue" "answer" "cancel" "discard")))))))
+
+(ert-deftest drover-remote-test-respond-in-terminal ()
+  "A request its owner answers for no other host is answered in the session's buffer here."
+  (drover-remote-test-with nil
+                           (drover-remote-test-start-full dir)
+                           (drover-remote-test-command "sessions" :n 1)
+                           (drover-remote-test-command "ask" :ids ["s0"])
+                           (drover-remote-test-synced 1 (lambda (_) (drover-session-requests (drover-remote-test-session "s0"))))
+                           (let ((session (drover-remote-test-session "s0"))
+                                 (opened nil))
+                             (puthash (drover-session-id session) '("send")
+                                      (drover-remote--peer-ops (drover-remote--peer "agent")))
+                             (should (drover-supports-p session :respond))
+                             (should (eq (drover-session-to-answer session) session))
+                             (cl-letf (((symbol-function 'drover-open) (lambda (target &rest _) (setq opened target))))
+                               (drover-respond session))
+                             (should (eq opened session))
+                             (should-not (drover-remote-test-calls "answer")))))
 
 (ert-deftest drover-remote-test-refused-by-access ()
   "A peer of read access acts on nothing: greyed out here, refused there whatever is asked, told once."

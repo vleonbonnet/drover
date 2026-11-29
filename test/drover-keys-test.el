@@ -146,7 +146,7 @@ The value is (PREFIX-OBJECT . SUFFIXES)."
                 drover-session-map)
     (should (equal (sort bindings (lambda (a b) (string< (car a) (car b))))
                    (sort (copy-sequence
-                          '(("o" . drover-open-other-window) ("A" . drover-respond)
+                          '(("o" . drover-open-other-window) ("A" . drover-respond) ("D" . drover-dismiss)
                             ("<tab>" . drover-build-and-go) ("h" . drover-handoff) ("*" . drover-items)
                             ("E" . drover-edit-pending-prompt) ("G" . drover-goal) ("K" . drover-interrupt) ("s" . drover-mark-seen)
                             ("w" . drover-toggle-auto-bury) ("!" . drover-toggle-notify)
@@ -756,7 +756,7 @@ which lists show too."
     ("Prompt runs" ("a" "m" "P" "e" "d"))
     ("Input" ("RET"))
     ("Conversation" ("C" "f" "H" "." "*"))
-    ("Session" ("o" "u" "c" "v" "R" "A" "<tab>" "K" "s") ("+" "g" "r" "x" "z" "Z" "G" "h")))
+    ("Session" ("o" "u" "c" "v" "R" "A" "<tab>" "K" "s") ("+" "g" "r" "x" "z" "Z" "D" "G" "h")))
   "The groups of `drover-dispatch' outside lists, and the keys of their columns.
 Neither the view settings, which apply while a list is in sight, nor the
 prompt keys editing or reading a prompt buffer show there.")

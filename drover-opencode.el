@@ -109,6 +109,8 @@
 (declare-function opencode-agent-display "opencode-display" (id &optional directory))
 (declare-function opencode-catalog-pending-p "opencode-session" (kind &optional directory))
 (declare-function opencode--sync-requests "opencode-requests" (callback))
+(declare-function opencode-awaited-requests "opencode-requests" ())
+(declare-function opencode-dismiss-awaited "opencode-requests" (requests &optional message))
 (declare-function opencode--form-find "opencode-form" (key value))
 (declare-function opencode--form-resolved "opencode-form" (id))
 (declare-function opencode--field-options "opencode-form" (field))
@@ -1376,6 +1378,22 @@ line saying why it asks, see `opencode-permission-why'."
                                      (seq-take (opencode-form-fields form) 20)))))
            (opencode-open-forms))))
 
+(defun drover-opencode--dismiss (session then else)
+  "Dismiss the requests SESSION waits on, then call THEN, or ELSE with a message.
+They are its own and those of the subagents it runs in the foreground
+\(see `opencode-awaited-requests'), loaded first, each dismissed as
+sending a prompt past them dismisses it, the agent told why (see
+`opencode-dismiss-awaited').  Nothing asks.  The backend's :dismiss."
+  (drover-opencode--in-buffer
+   session
+   (lambda ()
+     (opencode--sync-requests
+      (lambda ()
+        (drover-with-reporting "OpenCode dismiss"
+          (opencode-dismiss-awaited (opencode-awaited-requests))
+          (funcall then)))))
+   else))
+
 (defun drover-opencode--requests (session callback)
   "Call CALLBACK with what the pending requests of SESSION ask, as data.
 Its buffer, opened in the background if need be, loads them first.
@@ -2244,6 +2262,8 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :respond #'drover-opencode--respond
      :requests #'drover-opencode--requests
      :answer #'drover-opencode--answer
+     :dismiss #'drover-opencode--dismiss
+     :dismiss-confirms t
      :interrupt #'drover-opencode--interrupt
      :interrupt-confirms t
      :first-prompt #'drover-opencode--first-prompt
