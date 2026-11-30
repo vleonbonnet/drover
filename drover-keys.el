@@ -2612,7 +2612,7 @@ then hide from the commands it runs."
   :type 'sexp
   :group 'drover)
 
-(transient-define-prefix drover-dispatch ()
+(transient-define-prefix drover-dispatch (&optional arg)
   "Act on sessions of coding agents, on the session at point, or on the prompt.
 The menu lays its columns out in rows as wide as its window.  Commands
 on sessions and prompts work everywhere; session commands act on the
@@ -2647,7 +2647,11 @@ shows, that list shows each of those sessions' number on its row, in
 place of its status glyph (see `drover-list-number-rows').
 
 Send sends drover's prompt from any buffer, as from the prompt, to the
-session chosen for it, else to one asked for, unshown."
+session chosen for it, else to one asked for, unshown.
+
+A prefix argument ARG typed before the menu's key goes to the command
+chosen in it, as one typed in the menu does: \\[universal-argument] before the
+key, then h, hands off as \\[universal-argument] after it does."
   :class 'drover--menu-prefix
   :refresh-suffixes t
   [:class drover--menu-flow
@@ -2817,14 +2821,19 @@ session chosen for it, else to one asked for, unshown."
           ("9" "Open 9" drover-list-open-numbered)
           ("0" "Open last" drover-list-open-numbered)]
   drover--menu-close
-  (interactive)
+  (interactive "P")
   (setq drover--dispatch-close-keys (drover--dispatch-own-keys))
   (add-hook 'transient-setup-buffer-hook #'drover--dispatch-menu-changed)
   (add-hook 'transient-exit-hook #'drover--dispatch-menu-changed)
   (transient-setup 'drover-dispatch nil nil :scope (drover--context)
                    :display-action drover-menu-display-action)
   ;; The menu's buffer may have been made already, by a menu it replaced.
-  (drover--dispatch-number-rows))
+  (drover--dispatch-number-rows)
+  ;; Taken by the next command, the one chosen in the menu, as a prefix
+  ;; typed there would be: invoking a menu consumes the prefix typed
+  ;; before it.
+  (when arg
+    (setq prefix-arg arg)))
 
 (transient-define-prefix drover-view ()
   "Choose how drover's session lists sort, group and filter sessions.

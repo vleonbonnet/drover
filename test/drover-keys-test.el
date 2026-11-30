@@ -918,6 +918,24 @@ the prefix of the other's, which would hide it."
     (transient-remove-suffix 'drover-dispatch 'ignore)
     (transient-remove-suffix 'drover-dispatch 'ignore-error)))
 
+(ert-deftest drover-keys-test-prefix-before-the-menu ()
+  "A prefix typed before the menu's key is left for the command chosen in it, as one typed in the menu is.
+The menu, a transient prefix, took it as its own, and the command
+chosen next got none: C-u C-' h handed off as h does.  Left as
+`prefix-arg', the command loop gives it to the next command.  (In a
+keyboard macro, the command chosen got it already, so the keys do not
+show the fault: the menu's state does.)"
+  (drover-test-with-backend nil
+    (dolist (arg '((4) (16) 3 nil))
+      (let ((prefix-arg nil))
+        (unwind-protect
+            (let ((current-prefix-arg arg))
+              (call-interactively #'drover-dispatch)
+              (should (eq (oref transient--prefix command) 'drover-dispatch))
+              (should (equal prefix-arg arg)))
+          (setq prefix-arg nil)
+          (transient--emergency-exit))))))
+
 (ert-deftest drover-keys-test-dispatch-commands ()
   "Each key of the menu runs the command of the shared key tables."
   (dolist (entry '(("j" . drover-next) ("B" . drover-bury-quiet-sessions) ("b" . drover-select)
@@ -2237,3 +2255,5 @@ host standing for none."
 
 (provide 'drover-keys-test)
 ;;; drover-keys-test.el ends here
+
+
