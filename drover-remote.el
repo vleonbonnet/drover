@@ -71,7 +71,7 @@
 (require 'drover-selection)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 44))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 48))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -2451,6 +2451,33 @@ fails: a stream dropped and resumed loses no answer."
                   (if (and (consp recap) (keywordp (car recap)))
                       (drover-remote--decode-recap recap)
                     (list :failure (or error (format "%s told no recap" label))))))))))
+
+(defun drover-remote--last-reply (peer session limit callback)
+  "Fetch the last reply of SESSION whole through PEER, and call CALLBACK with it.
+As `drover-last-reply' tells it, LIMIT characters at most.  PEER is
+asked for its recap with the reply whole (the member whole of the
+request recap), which it tells with the reply's whole length when it
+cut it.  A host of an older drover ignores that and tells its recap:
+its reply is then the first lines, told as cut when it ends as one cut
+does."
+  (let ((label (drover-remote--label peer)))
+    (drover-remote--request
+     peer (list :op "recap" :key (drover-remote--wire-key session) :whole limit)
+     (lambda (reply error)
+       (let* ((recap (and (null error) (plist-get reply :recap)))
+              (recap (and (consp recap) (keywordp (car recap)) recap))
+              (text (plist-get recap :reply))
+              (failure (drover-remote--line (plist-get recap :failure))))
+         (funcall callback
+                  (cond
+                   ((null recap) (list :failure (or error (format "%s told no recap" label))))
+                   (failure (list :failure failure))
+                   ((not (stringp text)) nil)
+                   ((eq (plist-get reply :whole) t)
+                    (list :reply (string-limit (substring-no-properties text) limit)
+                          :length (drover-remote--count (plist-get recap :length))))
+                   (t (let ((text (drover-remote--text text)))
+                        (list :reply text :cut (string-suffix-p "…" text)))))))))))
 
 (defun drover-remote--decode-files (value)
   "Return VALUE, files a session changed as received, as `drover-recap' tells them.
@@ -7414,11 +7441,23 @@ message `chg'."
         ("recap"
          (if (not served)
              (funcall reply nil "no such session here")
-           (drover-recap (car served)
-                         (lambda (recap)
-                           (funcall reply (list :recap (or (drover-remote--encode-recap
-                                                            recap (drover-session-directory (car served)))
-                                                           (list :failure "no recap"))))))))
+           (if-let* ((whole (drover-remote--count (plist-get message :whole))))
+               ;; The reply whole, for a host that quotes it: no lines of a recap.
+               (drover-last-reply
+                (car served)
+                (lambda (told)
+                  (funcall reply
+                           (list :whole t
+                                 :recap (if-let* ((failure (plist-get told :failure)))
+                                            (list :failure failure)
+                                          (list :reply (or (drover-remote--plain (plist-get told :reply)) :false)
+                                                :length (or (plist-get told :length) :false))))))
+                (min whole drover-reply-limit))
+             (drover-recap (car served)
+                           (lambda (recap)
+                             (funcall reply (list :recap (or (drover-remote--encode-recap
+                                                              recap (drover-session-directory (car served)))
+                                                             (list :failure "no recap")))))))))
         ("fetch"
          (let ((kind (plist-get message :kind)))
            (if (not (member kind '("history" "archived")))
@@ -7759,6 +7798,10 @@ See `drover-remote-ask'."
               (if-let* ((peer (drover-remote--peer name)))
                   (drover-remote--recap peer session callback)
                 (funcall callback (list :failure (format "%s is not a peer" name)))))
+     :last-reply (lambda (session limit callback)
+                   (if-let* ((peer (drover-remote--peer name)))
+                       (drover-remote--last-reply peer session limit callback)
+                     (funcall callback (list :failure (format "%s is not a peer" name)))))
      :preview (lambda (session callback)
                 (if-let* ((peer (drover-remote--peer name)))
                     (drover-remote--preview peer session callback)

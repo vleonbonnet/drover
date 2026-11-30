@@ -437,6 +437,78 @@ started; asking nobody, nothing is told."
       (funcall (cdar pending) '(:reply "Done"))
       (should (equal (car results) '(later :reply "Done"))))))
 
+(ert-deftest drover-test-last-reply ()
+  "The last reply is read whole, as a recap reads it but for its length: cut at its bound, its length told."
+  (drover-test-with-backend nil
+    (let* ((long (make-string 30000 ?r))
+           (recap (list :prompt "Why?" :reply (propertize "  A reply.\n" 'face 'bold)))
+           (told nil)
+           (tell (lambda (value) (push value told)))
+           (session (drover-session-create :backend 'told :id "x")))
+      (drover-register-backend 'told :label "Told" :sessions #'ignore
+                               :recap (lambda (_session callback) (funcall callback recap)))
+      (drover-last-reply session tell)
+      (should (equal (car told) '(:reply "A reply.")))
+      (should-not (text-properties-at 0 (plist-get (car told) :reply)))
+      ;; A recap cuts it to a few lines; this does not, up to its bound.
+      (setq recap (list :reply long))
+      (should (= drover-reply-limit 20000))
+      (drover-last-reply session tell)
+      (should (equal (car told) (list :reply (make-string 20000 ?r) :length 30000)))
+      (drover-last-reply session tell 25)
+      (should (equal (car told) (list :reply (make-string 25 ?r) :length 30000)))
+      (drover-recap session tell)
+      (should (length< (plist-get (car told) :reply) 4002))
+      ;; A reply of exactly the bound is whole.
+      (setq recap (list :reply (make-string 25 ?e)))
+      (drover-last-reply session tell 25)
+      (should (equal (car told) (list :reply (make-string 25 ?e))))
+      ;; None yet, blanks alone, a failure, and what is no recap.
+      (dolist (none (list (list :prompt "Why?") (list :reply " \n\n ")))
+        (setq recap none)
+        (drover-last-reply session tell)
+        (should-not (car told)))
+      (setq recap (list :failure "The service is down"))
+      (drover-last-reply session tell)
+      (should (equal (car told) '(:failure "The service is down")))
+      (setq recap "odd")
+      (drover-last-reply session tell)
+      (should (equal (car told) '(:failure "Malformed reply")))
+      ;; A backend that tells no recap, and one whose recap signals: called back once.
+      (drover-register-backend 'bare :label "Bare" :sessions #'ignore)
+      (drover-last-reply (drover-session-create :backend 'bare :id "x") tell)
+      (should (equal (car told) '(:failure "Bare sessions tell no reply")))
+      (drover-register-backend 'broken :label "Broken" :sessions #'ignore
+                               :recap (lambda (&rest _) (error "No connection")))
+      (setq told nil)
+      (drover-last-reply (drover-session-create :backend 'broken :id "x") tell)
+      (should (equal told '((:failure "No connection"))))
+      ;; A backend reading it itself, as another host's proxy, whose recap is cut short:
+      ;; its recap is not asked, and what it tells is bounded again.
+      (let ((answer nil)
+            (asked nil)
+            (there (drover-session-create :backend 'whole :id "x")))
+        (drover-register-backend 'whole :label "Whole" :sessions #'ignore
+                                 :recap (lambda (&rest _) (ert-fail "Its recap was asked"))
+                                 :last-reply (lambda (_session limit callback)
+                                               (push limit asked)
+                                               (funcall callback answer)
+                                               (funcall callback '(:reply "Again"))))
+        (setq answer (list :reply (make-string 200 ?w) :length 70000))
+        (drover-last-reply there tell 100)
+        (should (equal asked '(100)))
+        (should (equal (car told) (list :reply (make-string 100 ?w) :length 70000)))
+        ;; Cut where it is, its length told, or untold by a host of an older drover.
+        (setq answer (list :reply (make-string 100 ?w) :length 70000))
+        (drover-last-reply there tell 100)
+        (should (equal (car told) (list :reply (make-string 100 ?w) :length 70000)))
+        (setq answer (list :reply "Start…" :cut t))
+        (drover-last-reply there tell)
+        (should (equal (car told) '(:reply "Start…" :cut t)))
+        (setq answer (list :reply "Whole." :cut nil :length nil))
+        (drover-last-reply there tell)
+        (should (equal (car told) '(:reply "Whole.")))))))
+
 (ert-deftest drover-test-unsupported-action ()
   (drover-test-with-backend nil
     (drover-register-backend 'bare :label "Bare" :sessions (lambda () nil))

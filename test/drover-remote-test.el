@@ -1440,6 +1440,45 @@ restart of the host's remote layer, its counters rising."
       (should (seq-some (lambda (session) (equal (drover-session-host session) "agent"))
                         (drover-attention-sessions))))))
 
+(ert-deftest drover-remote-test-last-reply-asked ()
+  "The last reply of another host's session is asked whole; a host of an older drover tells its first lines."
+  (let* ((session (drover-session-create :backend 'remote:core :id '(opencode . "ses_1") :host "core"))
+         (asked nil)
+         (answer nil)
+         (ask (lambda (limit)
+                (let ((told 'unanswered))
+                  (drover-remote--last-reply 'peer session limit (lambda (value) (setq told value)))
+                  told))))
+    (cl-letf (((symbol-function 'drover-remote--label) (lambda (_peer) "core"))
+              ((symbol-function 'drover-remote--request)
+               (lambda (_peer message callback &rest _)
+                 (push message asked)
+                 (apply callback answer))))
+      ;; Its host cut it at the bound asked, and tells its length.
+      (setq answer (list (list :whole t :recap (list :reply (make-string 300 ?r) :length 900)) nil))
+      (should (equal (funcall ask 300) (list :reply (make-string 300 ?r) :length 900)))
+      (should (equal (car asked) '(:op "recap" :key ["opencode" "ses_1"] :whole 300)))
+      ;; What it tells is bounded here again, whatever it tells.
+      (should (equal (funcall ask 20) (list :reply (make-string 20 ?r) :length 900)))
+      (setq answer (list (list :whole t :recap (list :reply "Whole." :length :false)) nil))
+      (should (equal (funcall ask 300) '(:reply "Whole." :length nil)))
+      ;; No reply yet, a failure there, and no answer.
+      (setq answer (list (list :whole t :recap (list :reply :false :length :false)) nil))
+      (should-not (funcall ask 300))
+      (setq answer (list (list :whole t :recap (list :failure "No transcript of this conversation")) nil))
+      (should (equal (funcall ask 300) '(:failure "No transcript of this conversation")))
+      (setq answer (list nil "core is not connected"))
+      (should (equal (funcall ask 300) '(:failure "core is not connected")))
+      (setq answer (list (list :recap "odd") nil))
+      (should (equal (funcall ask 300) '(:failure "core told no recap")))
+      ;; An older drover ignores what was asked and tells its recap: a reply it cut ends as one cut does.
+      (setq answer (list (list :recap (list :prompt "Why?" :reply "The first lines…")) nil))
+      (should (equal (funcall ask 300) '(:reply "The first lines…" :cut t)))
+      (setq answer (list (list :recap (list :prompt "Why?" :reply "A short reply.")) nil))
+      (should (equal (funcall ask 300) '(:reply "A short reply." :cut nil)))
+      (setq answer (list (list :recap (list :prompt "Why?")) nil))
+      (should-not (funcall ask 300)))))
+
 (ert-deftest drover-remote-test-recap-and-preview ()
   "Recaps and previews of another host's sessions come through it."
   (drover-remote-test-with nil
@@ -1452,6 +1491,29 @@ restart of the host's remote layer, its counters rising."
       (drover-preview session (lambda (value) (setq preview value)))
       (drover-remote-test-wait (lambda () (and recap preview)))
       (should (equal recap '(:prompt "Prompt of s1" :reply "Reply of s1" :changes (("a.el" 3 1)))))
+      ;; Its last reply comes whole, where a recap tells its first lines: cut by its host
+      ;; at the bound asked, with its length.
+      (let* ((length (plist-get (drover-remote-test-command "reply" :id "s1" :lines 1500) :length))
+             (told nil)
+             (ask (lambda (function &rest arguments)
+                    (setq told nil)
+                    (apply function session (lambda (value) (setq told (or value 'none))) arguments)
+                    (drover-remote-test-wait (lambda () told))
+                    told)))
+        (should (> length drover-reply-limit))
+        (should (length< (plist-get (funcall ask #'drover-recap) :reply) 4002))
+        (let ((whole (funcall ask #'drover-last-reply)))
+          (should (equal (plist-get whole :length) length))
+          (should (length= (plist-get whole :reply) drover-reply-limit))
+          (should (string-prefix-p "Line 1 of the reply.\nLine 2 of the reply.\n" (plist-get whole :reply))))
+        (should (equal (funcall ask #'drover-last-reply 41)
+                       (list :reply "Line 1 of the reply.\nLine 2 of the reply." :length length)))
+        ;; One within the bound is whole, and one that replied nothing has none.
+        (drover-remote-test-command "reply" :id "s1" :text "Done.\nAll of it.")
+        (should (equal (funcall ask #'drover-last-reply) '(:reply "Done.\nAll of it.")))
+        (drover-remote-test-command "reply" :id "s1")
+        (should (eq (funcall ask #'drover-last-reply) 'none)))
+      (drover-remote-test-command "reply" :id "s1" :text "Reply of s1")
                              (should (string-prefix-p "# Preview of s1\n" preview))
       ;; Opening it shows what its host tells.
       (save-window-excursion

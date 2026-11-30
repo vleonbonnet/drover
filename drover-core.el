@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 47
+(defconst drover-core-generation 48
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -357,6 +357,13 @@ long as it shows."
 
 (defconst drover-text-lines 40
   "Lines at most of a text of several lines drover takes in.")
+
+(defconst drover-reply-limit 20000
+  "Characters at most of a session's last reply read whole.
+What `drover-last-reply' tells of it, for what quotes the reply rather
+than shows its first lines: a piece of a session quoted for another
+host travels within the same bound (see
+`drover-remote-handoff-piece-limit').")
 
 (defconst drover-background-limit 20
   "Lines at most of the work a record tells its ended turn left running.
@@ -2060,7 +2067,14 @@ PROPERTIES is a plist of:
  :recap      Function of a session and a CALLBACK fetching a recap of
              its last turn, and calling CALLBACK once with it, possibly
              before returning; it must never wait.  See `drover-recap'
-             for the recap.
+             for the recap.  Its reply is the agent's, whole.
+ :last-reply Function of a session, a LIMIT and a CALLBACK fetching the
+             session's last reply whole, for a backend whose :recap
+             tells a reply cut short, as another host's proxy, whose
+             recaps travel bounded: it calls CALLBACK once, as :recap
+             does, with a plist of :reply, LIMIT characters of it at
+             most, and :length, its whole length when that is more, or
+             of :failure.  See `drover-last-reply'.
  :review     Function of a session, a SCOPE and a CALLBACK fetching the
              changes the session made, for a backend whose sessions
              run elsewhere, as another host's: drover finds those of
@@ -8860,6 +8874,62 @@ failing from the start, calls CALLBACK with a failure at once."
             (error (deliver (list :failure (drover-error-message err)))))
         (deliver (list :failure (format "%s sessions tell no recap"
                                         (drover-backend-label session))))))))
+
+(defun drover-last-reply (session callback &optional limit)
+  "Fetch the last reply of SESSION, whole, and call CALLBACK with it.
+The agent's newest reply of the session's last turn, what it said last
+to the user, as `drover-recap' reads it; but LIMIT characters of it,
+`drover-reply-limit' by default, where a recap tells its first lines.
+CALLBACK gets a plist:
+
+ :reply    The reply, as text, cut to LIMIT characters when it holds
+           more; nil when the session replied nothing yet.
+ :length   The characters the whole reply holds, when :reply is cut.
+ :cut      Non-nil when :reply is cut and nothing tells its whole
+           length, as what a host of an older drover tells.
+ :failure  Why nothing could be read, a line, instead of the others.
+
+A backend with :last-reply reads it itself, as the proxy of another
+host asks that host; otherwise the reply is its :recap's (see
+`drover-register-backend').  CALLBACK is called once, possibly before
+this returns, an error it signals reported briefly; nothing is waited
+for."
+  (let ((limit (or limit drover-reply-limit))
+        (called nil))
+    (cl-flet ((deliver (told)
+                (unless called
+                  (setq called t)
+                  ;; Often called back from a process or a timer.
+                  (drover-with-reporting "last reply"
+                    (funcall
+                     callback
+                     (let* ((failure (and (listp told) (plist-get told :failure)))
+                            (reply (and (listp told) (not failure) (plist-get told :reply)))
+                            (reply (and (stringp reply) (string-trim (substring-no-properties reply))))
+                            (reply (and reply (not (string-empty-p reply)) reply))
+                            (length (and (listp told) (plist-get told :length))))
+                       (cond
+                        ((not (listp told)) (list :failure "Malformed reply"))
+                        (failure (list :failure (or (drover-bound-line (format "%s" failure)) "failed")))
+                        ((null reply) nil)
+                        ((length> reply limit)
+                         (list :reply (string-trim-right (string-limit reply limit))
+                               :length (if (and (natnump length) (length< reply length))
+                                           length
+                                         (length reply))))
+                        ((and (natnump length) (length< reply length))
+                         (list :reply reply :length length))
+                        ((plist-get told :cut) (list :reply reply :cut t))
+                        (t (list :reply reply)))))))))
+      (let ((whole (drover-backend-property session :last-reply))
+            (recap (drover-backend-property session :recap)))
+        (condition-case err
+            (cond
+             ((functionp whole) (funcall whole session limit #'deliver))
+             ((functionp recap) (funcall recap session #'deliver))
+             (t (deliver (list :failure (format "%s sessions tell no reply"
+                                                (drover-backend-label session))))))
+          (error (deliver (list :failure (drover-error-message err)))))))))
 
 (defun drover-rename (session title)
   "Rename SESSION to TITLE.

@@ -174,6 +174,10 @@
 (defvar drover-remote-agent--commands nil
   "The slash commands the fake backend's sessions offer, names: \"commands\" sets them.")
 
+(defvar drover-remote-agent--replies (make-hash-table :test #'equal)
+  "The last reply of sessions told one, by identifier; `none' for one that replied nothing.
+A session not told replied \"Reply of ID\".")
+
 (defvar drover-remote-agent--blockers (make-hash-table :test #'equal)
   "Why a session's buffer cannot take a prompt now, by identifier: \"blocker\" sets it.")
 
@@ -421,9 +425,12 @@ directory named \"fail\"; in one named \"slow\", a second later."
                                           drover-remote-agent--order)))
    :session (lambda (id) (gethash id drover-remote-agent--sessions))
    :recap (lambda (session callback)
-            (funcall callback (list :prompt (concat "Prompt of " (drover-session-id session))
-                                    :reply (concat "Reply of " (drover-session-id session))
-                                    :changes (list (list "a.el" 3 1)))))
+            (let ((reply (gethash (drover-session-id session) drover-remote-agent--replies)))
+              (funcall callback (list :prompt (concat "Prompt of " (drover-session-id session))
+                                      :reply (cond ((eq reply 'none) nil)
+                                                   (reply)
+                                                   (t (concat "Reply of " (drover-session-id session))))
+                                      :changes (list (list "a.el" 3 1))))))
    :preview (lambda (session callback)
               (funcall callback (concat "# Preview of " (drover-session-id session)
                                         "\n\nSome **bold** text and `code`.\n\n"
@@ -888,6 +895,15 @@ noted, and their cancellations."
                                                       (symbol-name (car (plist-get item :sent)))
                                                     :false)))
                                         (plist-get list :items)))))))
+      ("reply"
+       ;; The last reply of session ID from now on: TEXT, else LINES
+       ;; lines \"Line N of the reply.\", else none.  Answered its length.
+       (let ((text (or (plist-get args :text)
+                       (when-let* ((lines (plist-get args :lines)))
+                         (mapconcat (lambda (number) (format "Line %d of the reply." number))
+                                    (number-sequence 1 lines) "\n")))))
+         (puthash (plist-get args :id) (or text 'none) drover-remote-agent--replies)
+         (funcall reply (list :length (length text)))))
       ("notices"
        ;; The notices pending for session ID: each as [TEXT HELD].
        (let ((record (drover-index-session (cons 'fake (plist-get args :id)))))
