@@ -568,6 +568,49 @@ now."
   (when-let* ((index (drover-codex-rollouts--current-index)))
     (drover-transcript-keyed-file index id)))
 
+(defun drover-codex-rollouts--fold-call (record pending)
+  "Return the calls waiting after RECORD, of a rollout, given PENDING.
+For `drover-transcript-pending-call': a call of a function, of a custom
+tool or of the shell is added, one whose output came removed, and a
+message of the user ends them all, its turn being another.  A
+function's arguments, recorded as JSON text, are read; a custom tool's
+input is its one argument, input, and a shell's its command."
+  (let ((payload (and (equal (alist-get 'type record) "response_item") (alist-get 'payload record))))
+    (pcase (alist-get 'type payload)
+      ((or "function_call" "custom_tool_call" "local_shell_call")
+       (if-let* ((id (alist-get 'call_id payload))
+                 ((stringp id)))
+           (cons (list id
+                       (or (alist-get 'name payload) "shell")
+                       (pcase (alist-get 'type payload)
+                         ("function_call"
+                          (let ((arguments (alist-get 'arguments payload)))
+                            (or (and (stringp arguments)
+                                     (condition-case nil
+                                         (let ((read (json-parse-string arguments :object-type 'alist
+                                                                        :array-type 'list :null-object nil
+                                                                        :false-object :false)))
+                                           (and (consp read) (consp (car read)) read))
+                                       (error nil)))
+                                (and (stringp arguments) (list (cons 'arguments arguments))))))
+                         ("custom_tool_call"
+                          (and (stringp (alist-get 'input payload)) (list (cons 'input (alist-get 'input payload)))))
+                         (_ (when-let* ((command (alist-get 'command (alist-get 'action payload))))
+                              (list (cons 'command command))))))
+                 pending)
+         pending))
+      ((or "function_call_output" "custom_tool_call_output" "local_shell_call_output")
+       (seq-remove (lambda (call) (equal (car call) (alist-get 'call_id payload))) pending))
+      ("message" (if (equal (alist-get 'role payload) "user") nil pending))
+      (_ pending))))
+
+(defun drover-codex-rollouts-pending-call (id)
+  "Return the call conversation ID waits on, as its rollout tells, or nil.
+As `drover-request-call' makes it.  The backend's :pending-call."
+  (when-let* ((file (drover-codex-rollouts--file id))
+              (call (drover-transcript-pending-call file #'drover-codex-rollouts--fold-call)))
+    (drover-request-call (car call) (cdr call) (drover-call-resources (cdr call)))))
+
 (defun drover-codex-rollouts--data (id)
   "Return what was read of conversation ID, or nil."
   (when-let* ((file (drover-codex-rollouts--file id)))
@@ -917,6 +960,7 @@ The first time, note it: replies before count as seen (see
    :recorded '(codex)
    :recorded-times #'drover-codex-rollouts--times
    :recorded-run #'drover-codex-rollouts--recorded-run
+   :pending-call #'drover-codex-rollouts-pending-call
    :recorded-seen #'drover-codex-rollouts--recorded-seen
    :recorded-deleted #'drover-codex-rollouts-delete-subagents
    :start #'drover-codex-rollouts--start

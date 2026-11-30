@@ -289,6 +289,52 @@ have drover's own heartbeat; a test of silent peers sets
          (bytes (spyglass-channel-encode (drover-remote-encode-record key record parent))))
     (drover-remote-decode-record (spyglass-channel-decode bytes) "core" 'remote:core (or offset 0))))
 
+(ert-deftest drover-remote-test-request-call-travels ()
+  "A permission's call travels with its record: the tool's name, its arguments and what it acts on, bounded."
+  (skip-unless (drover-remote-test--available-p))
+  (let* ((record (drover-session-create
+                  :backend 'claude-code-ide :id "terminal-1" :title "Clean the build" :status 'waiting
+                  :engine 'claude-code :engine-id "8e8bf949-3d1e-4b41-a6ad-08bb657c7c57"
+                  :requests (list (append (list :kind 'permission :summary "Claude needs your permission to use Bash")
+                                          (drover-request-call "Bash"
+                                                               '((command . "rm -rf build") (description . "Clean")
+                                                                 (timeout . 5000) (run_in_background . :false))
+                                                               '("rm -rf build")))
+                                  (list :kind 'question :summary "Which?"))))
+         (wire (drover-remote-encode-record (drover-session-key record) record nil))
+         (json (json-parse-string (decode-coding-string (spyglass-channel-encode wire) 'utf-8)
+                                  :object-type 'alist :false-object :false)))
+    ;; As a phone receives it: an object a request, the call's fields beside its kind and summary.
+    (should (equal (append (alist-get 'requests json) nil)
+                   '(((kind . "permission") (summary . "Claude needs your permission to use Bash")
+                      (action . "Bash") (resources . ["rm -rf build"])
+                      (input (command . "rm -rf build") (description . "Clean") (timeout . 5000)
+                             (run_in_background . :false)))
+                     ((kind . "question") (summary . "Which?")))))
+    ;; And as a host keeps it.
+    (should (equal (drover-session-requests (drover-remote-test--roundtrip record))
+                   '((:kind permission :summary "Claude needs your permission to use Bash" :action "Bash"
+                      :input (("command" . "rm -rf build") ("description" . "Clean") ("timeout" . 5000)
+                              ("run_in_background" . :false))
+                      :resources ("rm -rf build"))
+                     (:kind question :summary "Which?"))))
+    ;; What a peer sends is checked and bounded: names that are none, too many arguments, long values.
+    (let ((call (drover-remote--read-call
+                 (list :kind "permission" :action (make-string 500 ?a)
+                       :resources (vconcat (make-list 30 (make-string 900 ?r)) [7])
+                       :input (append (list :ok "fine" (intern ":bad name") "dropped" :nested (list :a 1)
+                                            :long (make-string 9000 ?x))
+                                      (mapcan (lambda (index) (list (intern (format ":k%d" index)) index))
+                                              (number-sequence 1 40)))))))
+      (should (length< (plist-get call :action) 202))
+      (should (length= (plist-get call :resources) 8))
+      (should (length< (car (plist-get call :resources)) 402))
+      (should (length= (plist-get call :input) drover-call-arguments))
+      (should (equal (alist-get "ok" (plist-get call :input) nil nil #'equal) "fine"))
+      (should-not (assoc "bad name" (plist-get call :input)))
+      (should (length< (alist-get "long" (plist-get call :input) nil nil #'equal) (+ 2 drover-call-argument-limit))))
+    (should-not (drover-remote--read-call (list :kind "permission" :summary "Edit" :input "no" :resources "no")))))
+
 (ert-deftest drover-remote-test-record-roundtrip ()
   "Every slot travels, faces kept and sanitized, times moved by the clock offset."
   (skip-unless (drover-remote-test--available-p))

@@ -131,6 +131,61 @@ killed after."
                (json-parse-string (drover-fixture-claude-summary "s" "/work/" 1790000000.0)
                                   :object-type 'alist :null-object nil :false-object nil))))
 
+(ert-deftest drover-claude-code-transcripts-test-pending-call ()
+  "The call a conversation waits on is its newest call without a result: its tool, its arguments, what it acts on."
+  (drover-claude-code-transcripts-test-with
+    (let* ((project (expand-file-name "work/" home))
+           (file (drover-fixture-claude "t1" project))
+           (call (lambda (id name &rest input)
+                   (drover-fixture-line :type "assistant" :sessionId "t1" :isSidechain :false
+                                        :message (list :role "assistant"
+                                                       :content (vector (list :type "text" :text "Let me do that.")
+                                                                        (list :type "tool_use" :id id :name name
+                                                                              :input input))))))
+           (result (lambda (id)
+                     (drover-fixture-line :type "user" :sessionId "t1" :isSidechain :false
+                                          :message (list :role "user"
+                                                         :content (vector (list :type "tool_result" :tool_use_id id
+                                                                                :content "ok")))))))
+      (drover-claude-code-transcripts-test-scan)
+      ;; No call made: nothing.
+      (should-not (drover-pending-call 'claude-code "t1"))
+      ;; A call made, no result yet: the permission the terminal asks is for it.
+      (drover-fixture-claude-append file (funcall call "toolu_1" "Bash" :command "rm -rf build" :description "Clean"
+                                                  :timeout 5000 :run_in_background :false))
+      (should (equal (drover-pending-call 'claude-code "t1")
+                     '(:action "Bash"
+                       :input (("command" . "rm -rf build") ("description" . "Clean") ("timeout" . 5000)
+                               ("run_in_background" . :false))
+                       :resources ("rm -rf build"))))
+      ;; Its result recorded: nothing waits.
+      (drover-fixture-claude-append file (funcall result "toolu_1"))
+      (should-not (drover-pending-call 'claude-code "t1"))
+      ;; Two calls made together, the first answered: the second waits.  A subagent's are not this conversation's.
+      (drover-fixture-claude-append
+       file
+       (funcall call "toolu_2" "Read" :file_path "/work/a.el")
+       (funcall call "toolu_3" "Edit" :file_path "/work/b.el" :old_string "a" :new_string (make-string 5000 ?b)
+                :edits (vector (list :line 1 :text "x")))
+       (drover-fixture-line :type "assistant" :sessionId "t1" :isSidechain t
+                            :message (list :role "assistant"
+                                           :content (vector (list :type "tool_use" :id "toolu_side" :name "Grep"
+                                                                  :input (list :pattern "x")))))
+       (funcall result "toolu_2"))
+      (let ((waits (drover-pending-call 'claude-code "t1")))
+        (should (equal (plist-get waits :action) "Edit"))
+        (should (equal (plist-get waits :resources) '("/work/b.el")))
+        (should (equal (mapcar #'car (plist-get waits :input)) '("file_path" "old_string" "new_string" "edits")))
+        ;; An argument is bounded, and one that is no text travels as JSON.
+        (should (length< (alist-get "new_string" (plist-get waits :input) nil nil #'equal)
+                         (+ 2 drover-call-argument-limit)))
+        (should (equal (alist-get "edits" (plist-get waits :input) nil nil #'equal) "[{\"line\":1,\"text\":\"x\"}]")))
+      ;; A prompt of the user after it: its turn is another, and the call waits no more.
+      (drover-fixture-claude-append file (drover-fixture-claude-user "t1" project 1790000100.0 "Never mind"))
+      (should-not (drover-pending-call 'claude-code "t1"))
+      ;; A conversation drover knows nothing of tells none.
+      (should-not (drover-pending-call 'claude-code "nope")))))
+
 (ert-deftest drover-claude-code-transcripts-test-titles ()
   "The title the user gave wins over the one the CLI generated, the newest of each."
   (drover-claude-code-transcripts-test-with

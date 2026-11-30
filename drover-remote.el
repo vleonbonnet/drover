@@ -892,6 +892,39 @@ Nothing is noted when every session was acted on."
        (or (floatp value) (<= (abs value) 9007199254740991))
        value))
 
+(defun drover-remote--wire-call (request)
+  "Return what REQUEST, of a record, tells of the call that asks, as it travels.
+A plist to add to the request: action, the tool's name; input, its
+arguments, an object of names and values, a string, a number or a
+boolean each; resources, what it acts on, strings.  Each only when
+REQUEST tells it, bounded again as `drover-request-call' bounds them:
+the names an OpenCode permission gives the same things, so that whoever
+shows one shows the other."
+  (when-let* ((call (drover-request-call (plist-get request :action) (plist-get request :input)
+                                         (plist-get request :resources))))
+    (append (and (plist-get call :action) (list :action (plist-get call :action)))
+            (and (plist-get call :resources) (list :resources (vconcat (plist-get call :resources))))
+            (and (plist-get call :input)
+                 (list :input (mapcan (lambda (pair)
+                                        (list (intern (concat ":" (car pair))) (cdr pair)))
+                                      (plist-get call :input)))))))
+
+(defun drover-remote--read-call (request)
+  "Return what REQUEST, of a record received, tells of the call that asks.
+A plist of :action, :input and :resources, as `drover-request-call'
+makes it of what a peer sent (see `drover-remote--wire-call'), each
+checked and bounded; nil when it tells none."
+  (let ((input (plist-get request :input))
+        (resources (plist-get request :resources))
+        (pairs nil))
+    (when (and (consp input) (keywordp (car input)))
+      (while (and input (keywordp (car input)))
+        (push (cons (substring (symbol-name (car input)) 1) (cadr input)) pairs)
+        (setq input (cddr input))))
+    (drover-request-call (drover-remote--line (plist-get request :action) 200)
+                         (nreverse pairs)
+                         (and (vectorp resources) (seq-filter #'stringp (append resources nil))))))
+
 (defun drover-remote--plain (value)
   "Return VALUE, a string, without properties, or nil when it is not one."
   (and (stringp value) (substring-no-properties value)))
@@ -953,10 +986,12 @@ identifier cannot travel."
              (let ((requests (seq-filter #'consp (seq-take (drover-session-requests record) 20))))
                (and requests
                     (vconcat (mapcar (lambda (request)
-                                       (list :kind (if (eq (plist-get request :kind) 'question)
-                                                       "question" "permission")
-                                             :summary (or (drover-remote--plain (plist-get request :summary))
-                                                          "")))
+                                       (append
+                                        (list :kind (if (eq (plist-get request :kind) 'question)
+                                                        "question" "permission")
+                                              :summary (or (drover-remote--plain (plist-get request :summary))
+                                                           ""))
+                                        (drover-remote--wire-call request)))
                                      requests)))))
         (put :since (drover-remote--number (drover-session-since record)))
         (put :updated (drover-remote--number (drover-session-updated record)))
@@ -1198,11 +1233,13 @@ minus this host's.  Nil when DATA names no session."
                     (and (vectorp requests)
                          (delq nil (mapcar (lambda (request)
                                              (and (consp request) (keywordp (car request))
-                                                  (list :kind (if (equal (plist-get request :kind) "question")
-                                                                  'question 'permission)
-                                                        :summary (or (drover-remote--text
-                                                                      (plist-get request :summary))
-                                                                     ""))))
+                                                  (append
+                                                   (list :kind (if (equal (plist-get request :kind) "question")
+                                                                   'question 'permission)
+                                                         :summary (or (drover-remote--text
+                                                                       (plist-get request :summary))
+                                                                      ""))
+                                                   (drover-remote--read-call request))))
                                            (seq-take requests 20)))))
         :since (drover-remote--time (plist-get data :since) offset)
         :updated (drover-remote--time (plist-get data :updated) offset)

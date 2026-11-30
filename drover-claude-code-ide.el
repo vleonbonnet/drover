@@ -893,12 +893,18 @@ Drover asks it as the user looks at the terminal (see
       (drover-backend-changed 'claude-code-ide))))
 
 (defun drover-claude-code-ide--request (record)
-  "Return the request a `blocked' program status RECORD stands for."
+  "Return the request a `blocked' program status RECORD stands for.
+A permission tells the call that asks too, the tool's name and its
+arguments, as the conversation of the current terminal records it (see
+`drover-pending-call'): the terminal shows it, and tells drover a
+message alone."
   (let ((kind (plist-get record :kind)))
-    (list :kind (if (eq kind 'question) 'question 'permission)
-          :summary (or (plist-get record :msg)
-                       (plist-get record :title)
-                       (symbol-name (or kind 'permission))))))
+    (append (list :kind (if (eq kind 'question) 'question 'permission)
+                  :summary (or (plist-get record :msg)
+                               (plist-get record :title)
+                               (symbol-name (or kind 'permission))))
+            (and (not (eq kind 'question))
+                 (drover-pending-call 'claude-code drover-claude-code-ide-session-id)))))
 
 (defun drover-claude-code-ide--status (buffer)
   "Return the status of terminal BUFFER, as (STATUS REQUESTS DETAIL BACKGROUND).

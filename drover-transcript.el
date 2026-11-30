@@ -637,6 +637,52 @@ start.  Head and tail are inserted once when they overlap."
           (drover-transcript-insert file (- size window) size)
           tail)))))
 
+(defconst drover-transcript-call-window (* 8 drover-transcript-window)
+  "Bytes of the end of a file read for the call its newest turn waits on.
+A call's arguments are recorded whole, a file written tens of
+kilobytes long.")
+
+(defvar drover-transcript--pending-calls (make-hash-table :test #'equal)
+  "The call each file's newest turn waits on, as last read, by file.
+Each is (STAMP . CALL), STAMP the file's size and time then.")
+
+(defun drover-transcript-pending-call (file fold)
+  "Return the call the newest turn recorded in FILE waits on, or nil.
+FILE holds a JSON object a line.  FOLD is called with each object of
+its end, an alist, oldest first, and the calls waiting so far, newest
+first, each (ID NAME INPUT), and returns those waiting after it: a call
+made is added, one answered removed.  The oldest still waiting is
+returned, as (NAME . INPUT).  The end of FILE is read,
+`drover-transcript-call-window' bytes, once for each state of FILE."
+  (when-let* ((attributes (and (stringp file) (file-attributes file)))
+              (stamp (list (file-attribute-size attributes) (file-attribute-modification-time attributes))))
+    (let ((known (gethash file drover-transcript--pending-calls)))
+      (if (equal (car known) stamp)
+          (cdr known)
+        (let ((pending nil)
+              (size (file-attribute-size attributes)))
+          (with-temp-buffer
+            (let ((beg (max 0 (- size drover-transcript-call-window))))
+              (drover-transcript-insert file beg size)
+              (goto-char (point-min))
+              ;; A line cut at the start of the window is no record.
+              (when (> beg 0)
+                (forward-line 1)))
+            (while (not (eobp))
+              (when (eq (char-after) ?{)
+                (when-let* ((record (condition-case nil
+                                        (json-parse-string
+                                         (buffer-substring-no-properties (point) (line-end-position))
+                                         :object-type 'alist :array-type 'list
+                                         :null-object nil :false-object :false)
+                                      (error nil))))
+                  (setq pending (funcall fold record pending))))
+              (forward-line 1)))
+          (let* ((oldest (car (last pending)))
+                 (call (and oldest (cons (nth 1 oldest) (nth 2 oldest)))))
+            (puthash file (cons stamp call) drover-transcript--pending-calls)
+            call))))))
+
 (defun drover-transcript--bytes (beg end)
   "Return how many bytes of its file the text from BEG to END took.
 It was decoded as UTF-8: the bytes of a character cut, left undecoded,
