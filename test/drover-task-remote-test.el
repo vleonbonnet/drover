@@ -396,11 +396,11 @@ nothing else; a goal takes full access."
             (let ((warned nil))
               (cl-letf (((symbol-function 'drover-warn)
                          (lambda (format-string &rest args) (push (apply #'format format-string args) warned))))
-                (drover-task-remote-write "agent" (list :task "T6-FAN" :props [["DROVER_HOST_3" "elsewhere"]]
-                                                        :note "Moved"))
-                (drover-task-remote-write "agent" (list :task "T6-FAN" :props [["DROVER_GOAL_CHECKS" "rm -rf /"]]
-                                                        :note :false))
-                (drover-task-remote-write "other" (list :task "T6-FAN" :props [] :note "Hello")))
+                (drover-task-remote-write "agent" 'read (list :task "T6-FAN" :props [["DROVER_HOST_3" "elsewhere"]]
+                                                              :note "Moved"))
+                (drover-task-remote-write "agent" 'read (list :task "T6-FAN" :props [["DROVER_GOAL_CHECKS" "rm -rf /"]]
+                                                              :note :false))
+                (drover-task-remote-write "other" 'read (list :task "T6-FAN" :props [] :note "Hello")))
               (should (length= warned 3))
               (should (string-match-p "may not write on the heading of task T6-FAN" (car warned)))
               (should-not (org-entry-get (drover-task-org-marker "T6-FAN") "DROVER_HOST_3"))
@@ -528,6 +528,179 @@ attempts, and keeps one, the others going, telling the heading here."
                         (should-not (org-entry-get marker "DROVER_WORKTREE_3"))
                         (should-not (file-directory-p first)))))
                 (kill-buffer buffer)))))))))
+
+;;;; Headings, wherever they are held
+
+(defmacro drover-task-remote-test-writing (&rest body)
+  "Run BODY as a host fanning out tasks of its peers, writing on their headings.
+In `drover-remote-test-with', with a state and ID locations of its own,
+empty: this host holds no heading but those BODY visits.  No write is
+kept at first; `asked' holds the requests about headings asked of
+peers, (PEER . OP) each, newest first."
+  (declare (indent 0) (debug t))
+  `(drover-remote-test-with nil
+     (drover-test-with-state
+       (let ((drover-remote-writes--writes 'unread)
+             (drover-remote-writes--sending nil)
+             (drover-remote-writes--retries nil)
+             (org-id-locations (make-hash-table :test #'equal))
+             (org-id-locations-file (expand-file-name "id-locations" dir))
+             (org-agenda-files nil)
+             (asked nil))
+         (let ((record (lambda (peer message &rest _)
+                         (when (member (plist-get message :op) '("heading" "task-write"))
+                           (push (cons (drover-remote--peer-name peer) (plist-get message :op)) asked)))))
+           (advice-add 'drover-remote--request :before record)
+           (unwind-protect
+               (progn ,@body)
+             (advice-remove 'drover-remote--request record)))))))
+
+(defun drover-task-remote-test-heading (id &optional host)
+  "Return the Org heading of the task ID, its first attempt on HOST if given."
+  (format "* TODO Task %s\n:PROPERTIES:\n:ID: %s\n%s:END:\n" id id
+          (if host (format ":DROVER_WORKTREE: /w/1\n:DROVER_HOST: %s\n" host) "")))
+
+(defun drover-task-remote-test-write (task peer &optional note)
+  "Write where attempt 2 of TASK works, and NOTE, as a fan-out of it this host runs for PEER.
+NOTE is \"Attempt 2 of TASK\" by default.  Return what
+`drover-fanout--write' returns."
+  (require 'drover-fanout)
+  (drover-fanout--write (list :task task :peer peer :title (concat "Task " task))
+                        (list (cons "DROVER_WORKTREE_2" "/w/2") (cons "DROVER_HOST_2" drover-host))
+                        (or note (format "Attempt 2 of %s" task))))
+
+(defun drover-task-remote-test-holds-p (file text)
+  "Return non-nil when FILE, of a peer, holds TEXT and attempt 2's worktree."
+  (let ((content (with-temp-buffer (insert-file-contents file) (buffer-string))))
+    (and (string-search text content)
+         (string-match-p "^[ \t]*:DROVER_WORKTREE_2:[ \t]+/w/2$" content))))
+
+(defun drover-task-remote-test-delivered-p (file task text)
+  "Return non-nil once FILE, of a peer, holds TEXT, and no write of TASK waits."
+  (and (not (drover-remote-writes--next task))
+       (not (member task drover-remote-writes--sending))
+       (drover-task-remote-test-holds-p file text)))
+
+(ert-deftest drover-task-remote-test-write-for-another ()
+  "A peer writes on a heading here the attempts it runs for another host only with act or full access.
+Only the properties of the attempts it runs, as for the hosts it was
+asked by; without :for, as an older drover writes, as before."
+  (drover-task-test-with-org (drover-task-remote-test-heading "T9")
+    (let ((write (list :task "T9" :for "phone" :note "Attempt 2"
+                       :props [["DROVER_WORKTREE_2" "/w/2"] ["DROVER_HOST_2" "core"]]))
+          (warned nil))
+      (cl-letf (((symbol-function 'drover-warn) (lambda (&rest args) (push (apply #'format args) warned))))
+        (should (string-match-p "runs none of its attempts, and has read access here"
+                                (drover-task-remote-write "core" 'read write)))
+        (should (drover-task-remote-write "core" 'act (plist-put (copy-sequence write) :for :false)))
+        (should (string-match-p "no attempt of its"
+                                (drover-task-remote-write "core" 'act (plist-put (copy-sequence write) :props
+                                                                                 [["DROVER_HOST_2" "reaver"]]))))
+        (should-not (org-entry-get (drover-task-org-marker "T9") "DROVER_WORKTREE_2"))
+        (should (length= warned 3))
+        (should-not (drover-task-remote-write "core" 'act write))
+        (should-not (drover-task-remote-write "reaver" 'full (list :task "T9" :for "phone" :props [] :note "Hi"))))
+      (should (equal (org-entry-get (drover-task-org-marker "T9") "DROVER_WORKTREE_2") "/w/2"))
+      (should (string-search "Attempt 2" (buffer-string)))
+      (should (string-search "Hi" (buffer-string))))))
+
+(ert-deftest drover-task-remote-test-headings-here-or-asker ()
+  "A fan-out run for a peer writes on its task's heading here when this host holds it, else on the peer that asked.
+That peer, telling the capability \"headings\", is asked whether it
+holds the heading first; a heading held nowhere waits."
+  (require 'drover-remote-writes)
+  (drover-task-remote-test-writing
+    (with-environment-variables (("DROVER_AGENT_HEADINGS" "1"))
+      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+    (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "headings"))))
+    (let ((file (plist-get (drover-remote-test-command
+                            "org" :name "tasks.org"
+                            :text (concat (drover-task-remote-test-heading "T-ASK" "viewer")
+                                          (drover-task-remote-test-heading "T-HERE")))
+                           :file)))
+      ;; Held here too: written here, nothing asked.
+      (drover-task-test-with-org (drover-task-remote-test-heading "T-HERE")
+        (should (drover-task-remote-test-write "T-HERE" "agent"))
+        (should (equal (org-entry-get (drover-task-org-marker "T-HERE") "DROVER_WORKTREE_2") "/w/2"))
+        (should (string-search "Attempt 2 of T-HERE" (buffer-string))))
+      (should-not asked)
+      (should-not (drover-remote-writes--next "T-HERE"))
+      ;; Held by the peer that asked: asked, then written there.
+      (drover-task-remote-test-write "T-ASK" "agent")
+      (should (drover-remote-test-wait
+                 (lambda () (drover-task-remote-test-delivered-p file "T-ASK" "Attempt 2 of T-ASK")) 30))
+      (should (equal (reverse asked) '(("agent" . "heading") ("agent" . "task-write"))))
+      (should-not (drover-remote-writes--next "T-ASK"))
+      (should-not (drover-task-remote-test-holds-p file "Attempt 2 of T-HERE"))
+      ;; Held nowhere: asked, and kept.
+      (setq asked nil)
+      (drover-task-remote-test-write "T-NONE" "agent")
+      (should (drover-remote-test-wait (lambda () (and asked (not (member "T-NONE" drover-remote-writes--sending))))
+                                       30))
+      (should (equal asked '(("agent" . "heading"))))
+      (should (drover-remote-writes--next "T-NONE")))))
+
+(ert-deftest drover-task-remote-test-headings-third-peer ()
+  "The heading of a task fanned out for a phone's app is written by the Emacs holding it, once that connects.
+The app, a viewer telling no \"headings\", is never asked.  The Emacs
+holding the heading owns no sessions: it registers no backend, loads
+no list, is not subscribed to, and takes the writes of a peer of act
+access for another host."
+  (require 'drover-remote-writes)
+  (drover-task-remote-test-writing
+    (with-environment-variables (("DROVER_AGENT_CAPS" "viewer,actions,task,fanout"))
+      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+    (should (drover-remote-test-wait (lambda () (drover-remote--viewer-p (drover-remote--peer "agent")))))
+    ;; No holder connected: kept.
+    (drover-task-remote-test-write "T-PHONE" "agent")
+    (should-not asked)
+    (should (drover-remote-writes--next "T-PHONE"))
+    ;; The phone's Emacs holds it, the file in its ID locations, not visited.
+    (let* ((home (file-name-as-directory (expand-file-name "holder" dir)))
+           (file (expand-file-name "tasks.org" home)))
+      (drover-test-write file (drover-task-remote-test-heading "T-PHONE"))
+      (drover-test-write (expand-file-name "id-locations" home) (prin1-to-string (list (list file "T-PHONE"))))
+      (let ((registration (with-environment-variables (("DROVER_AGENT_BARE" "1") ("DROVER_AGENT_HEADINGS" "1")
+                                                       ("DROVER_AGENT_ACCESS" "act"))
+                            (drover-remote-test-start-another dir "holder"))))
+        (setopt drover-remote-peers (append drover-remote-peers `(("holder" :dial t :local ,registration))))
+        (drover-remote-reconfigure))
+      (should (drover-remote-test-wait
+                 (lambda () (drover-task-remote-test-delivered-p file "T-PHONE" "Attempt 2 of T-PHONE")) 30))
+      (should-not (drover-remote-writes--next "T-PHONE"))
+      (should (equal (reverse asked) '(("holder" . "heading") ("holder" . "task-write"))))
+      ;; Connected, it takes the next at once.
+      (setq asked nil)
+      (drover-task-remote-test-write "T-PHONE" "agent" "Attempt 2 failed")
+      (should (drover-remote-test-wait
+                 (lambda () (drover-task-remote-test-delivered-p file "T-PHONE" "Attempt 2 failed")) 30))
+      (should (equal (reverse asked) '(("holder" . "heading") ("holder" . "task-write"))))
+      ;; Owning no sessions: told, not subscribed to, nothing of a desktop loaded.
+      (let ((holder (drover-remote--peer "holder")))
+        (should (drover-remote--capable-p holder "viewer"))
+        (should (seq-some (lambda (event) (string-match-p "a viewer, owning no sessions" (nth 2 event)))
+                          (drover-remote--peer-history holder)))
+        (should-not (drover-remote--peer-epoch holder)))
+      (let ((drover-remote-test-agent-name "holder"))
+        (dolist (feature '("drover-list" "drover-notify" "drover-fanout"))
+          (should-not (eq (plist-get (drover-remote-test-command "feature" :name feature) :loaded) t)))))))
+
+(ert-deftest drover-task-remote-test-headings-older-peer ()
+  "An older drover of a desktop that asked a fan-out gets the writes on its heading unasked, as before."
+  (require 'drover-remote-writes)
+  (drover-task-remote-test-writing
+    (with-environment-variables (("DROVER_AGENT_CAPS" (string-join (remove "headings" drover-remote-capabilities) ","))
+                                 ("DROVER_AGENT_HEADINGS" "1"))
+      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+    (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "fanout"))))
+    (should-not (drover-remote--capable-p (drover-remote--peer "agent") "headings"))
+    (let ((file (plist-get (drover-remote-test-command "org" :name "tasks.org"
+                                                       :text (drover-task-remote-test-heading "T-OLD" "viewer"))
+                           :file)))
+      (drover-task-remote-test-write "T-OLD" "agent")
+      (should (drover-remote-test-wait
+                 (lambda () (drover-task-remote-test-delivered-p file "T-OLD" "Attempt 2 of T-OLD")) 30))
+      (should (equal asked '(("agent" . "task-write")))))))
 
 (provide 'drover-task-remote-test)
 ;;; drover-task-remote-test.el ends here

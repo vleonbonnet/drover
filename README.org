@@ -1187,7 +1187,7 @@ Each attempt gets a worktree of its own, all from the same base: the first is th
 
 The fan-outs are kept in =fanouts.eld= of =drover-state-directory=, those whose attempt was not kept and the newest 100 kept, and =drover-fanout-mode= follows them, turned on as a fan-out starts, and as drover starts while one has no attempt kept; a ladder whose goal ends while drover is not loaded goes on as the goal ends, through the goal's own record.
 
-A task working on another host, one granting this host =act= access or =full= (a goal takes =full=), fans out there: the attempts are chosen here, of the harnesses, models, efforts and agents that host offers in the task's worktree, and whether each runs under a goal of the repository's checks there; the host makes their worktrees from the task's base and starts their sessions, in no window, and writes where each works on the heading here, with its notes, as =DROVER_WORKTREE_2=, =DROVER_HOST_2= and so on; what it writes while this host is not connected waits there, saved, and comes once it is.  A task not started yet fans out on another host with =C-u C-' &=, which asks its host, how it works and its base, as =C-u C-' n= does: that host makes its first worktree as a task's.  =C-' &= then compares the attempts here, =*drover attempts: TITLE on HOST*=, as that host draws them, with the comparison's keys acting there: =RET= and =R= open and review an attempt's session, =d= shows how two differ, =c= runs the checks and =k= keeps one (=full= access), =j= has that host's cheap model summarize them, =+= (or =C-u C-' &=) adds attempts, of what that host offers, and =g= asks anew; it is drawn again by itself as the attempts change there.  This host writes on the heading only what a host it asked, or that runs one of the task's attempts, tells of the attempts' places.
+A task working on another host, one granting this host =act= access or =full= (a goal takes =full=), fans out there: the attempts are chosen here, of the harnesses, models, efforts and agents that host offers in the task's worktree, and whether each runs under a goal of the repository's checks there; the host makes their worktrees from the task's base and starts their sessions, in no window, and writes where each works on the task's heading, with its notes, as =DROVER_WORKTREE_2=, =DROVER_HOST_2= and so on, wherever the heading is held: there, when that host holds it itself; else here, when this host holds it; else on another connected host holding it, such as the Emacs of a phone (see [[*The Emacs of a phone][The Emacs of a phone]]), never the phone's app, which holds no Org file.  What no host holding the heading took waits there, saved, and goes once one connects.  A task not started yet fans out on another host with =C-u C-' &=, which asks its host, how it works and its base, as =C-u C-' n= does: that host makes its first worktree as a task's.  =C-' &= then compares the attempts here, =*drover attempts: TITLE on HOST*=, as that host draws them, with the comparison's keys acting there: =RET= and =R= open and review an attempt's session, =d= shows how two differ, =c= runs the checks and =k= keeps one (=full= access), =j= has that host's cheap model summarize them, =+= (or =C-u C-' &=) adds attempts, of what that host offers, and =g= asks anew; it is drawn again by itself as the attempts change there.  This host writes on the heading only what a host it asked, or that runs one of the task's attempts, or that it grants =act= or =full= access and that fans the task out for another host, tells of the attempts' places.
 
 * Org links
 
@@ -1330,6 +1330,24 @@ A front end also fits its buffers into the keys. A list of sessions sets =drover
 #+end_src
 
 A peer's =:access= says what it may do with this host's sessions: =read=, =act= (all but deleting), =full=, or =none=, which serves it nothing while this host still views it (see [[*Aiur and its peers][Aiur and its peers]]). A peer with =:viewer= owns no sessions, as the Android client: this host serves it its sessions, never subscribes to it, and lists it in no group, column nor filter; =:heartbeat= gives its connections heartbeats of their own, (INTERVAL . TIMEOUT), and =:resume= how long a connection it made waits for it to come back, its mirrors resuming, a phone closing its streams when its application leaves the screen.
+
+** The Emacs of a phone
+
+An Emacs on a phone, holding your Org files (Emacs on Android reaches them through the system's document providers), runs drover as a peer owning no sessions: it holds the headings of tasks, and writes there what the hosts' fan-outs tell, for a fan-out you asked from the phone's app, which holds no Org file, as for one asked from any host.  It runs =drover-remote-mode= with no front end, no backend and no list: it dials the hosts through SSH, its =:program= the SSH client the phone runs, and tells them it owns no sessions (=drover-remote-viewer=), so that they never subscribe to it nor list it.  It finds a task's heading as drover finds one anywhere, in the file =org-id-locations= names for its ID or an Org buffer, never by searching.
+
+#+begin_src emacs-lisp
+  ;; In the phone's Emacs: a name of its own, not the app's.
+  (setopt drover-host "adept-emacs"
+         drover-remote-viewer t
+         ;; No conversation of an engine recorded there to list.
+         drover-transcript-engines nil
+         drover-remote-peers
+         '(("core" :dial t :program "~/../lib/libssh.so" :access act)
+           ("reaver" :dial t :program "~/../lib/libssh.so" :access act)))
+  (drover-remote-mode 1)
+#+end_src
+
+Each host lists it among its peers, such as =("adept-emacs" :access read)=.  The phone's Emacs grants the hosts =act= access: a host writes on a heading it holds what a fan-out it runs for another host tells only with =act= or =full= (see [[*Fan-outs][Fan-outs]]).
 
 ** Pushes to a phone
 

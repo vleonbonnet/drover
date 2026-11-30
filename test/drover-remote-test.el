@@ -70,25 +70,30 @@ Return PREDICATE's last value; TIMEOUT defaults to 20 seconds."
   "The host name of the agent.")
 
 (defvar drover-remote-test--agent nil
-  "The process of the agent, or nil.")
+  "The process of the agent, or nil.
+It holds its host's name (`host'), its directory, DROVER_AGENT_DIR
+\(`dir'), and the lines it printed, newest first (`lines').")
 
-(defvar drover-remote-test--agent-directory nil
-  "The directory of the agent, DROVER_AGENT_DIR, or nil.")
+(defvar drover-remote-test--others nil
+  "The processes of the agents started beside the agent, as it holds them.")
 
-(defvar drover-remote-test--agent-output nil
-  "What the agent printed, newest first, as lines.")
-
-(defvar drover-remote-test--agent-pending ""
-  "What the agent printed after its last full line.")
-
-(defun drover-remote-test--agent-filter (_process output)
-  "Keep the lines of OUTPUT, from the agent."
-  (let ((text (concat drover-remote-test--agent-pending output)))
+(defun drover-remote-test--agent-filter (process output)
+  "Keep the lines of OUTPUT on PROCESS, an agent, newest first."
+  (let ((text (concat (process-get process 'pending) output))
+        (lines (process-get process 'lines)))
     (while (string-match "\n" text)
-      (push (string-trim-right (substring text 0 (match-beginning 0)) "\r")
-            drover-remote-test--agent-output)
+      (push (string-trim-right (substring text 0 (match-beginning 0)) "\r") lines)
       (setq text (substring text (match-end 0))))
-    (setq drover-remote-test--agent-pending text)))
+    (process-put process 'lines lines)
+    (process-put process 'pending text)))
+
+(defun drover-remote-test--ready (process seconds)
+  "Wait SECONDS at most for the agent PROCESS to listen; signal an error if it does not."
+  (let ((ready (lambda () (seq-some (lambda (line) (string-prefix-p "DROVER-AGENT READY" line))
+                                    (process-get process 'lines)))))
+    (drover-remote-test-wait (lambda () (or (funcall ready) (not (process-live-p process)))) seconds)
+    (unless (funcall ready)
+      (error "The agent did not start: %S" (seq-take (process-get process 'lines) 20)))))
 
 (defun drover-remote-test--load-path ()
   "Return the -L arguments the agent needs: drover, its tests, opencode.el, spyglass."
@@ -97,64 +102,80 @@ Return PREDICATE's last value; TIMEOUT defaults to 20 seconds."
             ;; What reviews load: magit-section and what it needs.
             "magit-section" "compat" "cond-let" "llama")))
 
-(defun drover-remote-test-start-agent (dir &optional host peers)
-  "Start the agent as HOST, \"agent\" by default, in DIR's \"agent/\", knowing PEERS.
-PEERS is a comma-separated list of the names of hosts it knows.
-Return the agent's registration file once it listens."
-  (setq dir (file-name-as-directory (expand-file-name "agent" dir)))
+(defun drover-remote-test--launch (dir host peers)
+  "Start an agent as HOST in DIR, knowing PEERS; return its process once it listens.
+PEERS is a comma-separated list of the names of hosts it knows."
+  (setq dir (file-name-as-directory dir))
   (make-directory dir t)
   ;; Left by an agent that was killed before it quit.
   (when (file-exists-p (expand-file-name "quit" dir))
     (delete-file (expand-file-name "quit" dir)))
-  (setq drover-remote-test--agent-directory dir
-        drover-remote-test--agent-output nil
-        drover-remote-test--agent-pending "")
-  (let ((process-environment (append (list (concat "DROVER_AGENT_DIR=" dir)
-                                           (concat "DROVER_AGENT_HOST=" (or host "agent"))
-                                           (concat "DROVER_AGENT_PEERS=" (or peers "")))
-                                     process-environment)))
-    (setq drover-remote-test--agent
-          (make-process
-           :name "drover-agent" :connection-type 'pipe :noquery t
-           :command (list "sh" "-c"
-                          (concat "trap '' PIPE; exec timeout 300 "
-                                  (mapconcat #'shell-quote-argument
-                                             (append (list (expand-file-name invocation-name
-                                                                             invocation-directory)
-                                                           "-Q" "--batch")
-                                                     (drover-remote-test--load-path)
-                                                     (list "--eval" "(setq load-prefer-newer t)"
-                                                           "-l" "drover-remote-agent"
-                                                           "-f" "drover-remote-agent-main"))
-                                             " ")))
-           :filter #'drover-remote-test--agent-filter)))
-  (drover-remote-test-wait (lambda () (or (seq-some (lambda (line) (string-prefix-p "DROVER-AGENT READY" line))
-                                                    drover-remote-test--agent-output)
-                                          (not (process-live-p drover-remote-test--agent))))
-                           60)
-  (unless (seq-some (lambda (line) (string-prefix-p "DROVER-AGENT READY" line))
-                    drover-remote-test--agent-output)
-    (error "The agent did not start: %S" (seq-take drover-remote-test--agent-output 20)))
-  (expand-file-name "server.json" dir))
+  (let* ((process-environment (append (list (concat "DROVER_AGENT_DIR=" dir)
+                                            (concat "DROVER_AGENT_HOST=" host)
+                                            (concat "DROVER_AGENT_PEERS=" (or peers "")))
+                                      process-environment))
+         (process (make-process
+                   :name (concat "drover-" host) :connection-type 'pipe :noquery t
+                   :command (list "sh" "-c"
+                                  (concat "trap '' PIPE; exec timeout 300 "
+                                          (mapconcat #'shell-quote-argument
+                                                     (append (list (expand-file-name invocation-name
+                                                                                     invocation-directory)
+                                                                   "-Q" "--batch")
+                                                             (drover-remote-test--load-path)
+                                                             (list "--eval" "(setq load-prefer-newer t)"
+                                                                   "-l" "drover-remote-agent"
+                                                                   "-f" "drover-remote-agent-main"))
+                                                     " ")))
+                   :filter #'drover-remote-test--agent-filter)))
+    (process-put process 'host host)
+    (process-put process 'dir dir)
+    (drover-remote-test--ready process 60)
+    process))
+
+(defun drover-remote-test-start-agent (dir &optional host peers)
+  "Start the agent as HOST, \"agent\" by default, in DIR's \"agent/\", knowing PEERS.
+PEERS is a comma-separated list of the names of hosts it knows.
+Return the agent's registration file once it listens."
+  (setq drover-remote-test--agent
+        (drover-remote-test--launch (expand-file-name "agent" dir) (or host "agent") peers))
+  (expand-file-name "server.json" (process-get drover-remote-test--agent 'dir)))
+
+(defun drover-remote-test-start-another (dir host &optional peers)
+  "Start another agent beside the agent, as HOST, in DIR's HOST/, knowing PEERS.
+Commands go to it with `drover-remote-test-agent-name' bound to HOST;
+`drover-remote-test-stop-agent' stops it too.  Return its registration
+file once it listens."
+  (let ((process (drover-remote-test--launch (expand-file-name host dir) host peers)))
+    (push process drover-remote-test--others)
+    (expand-file-name "server.json" (process-get process 'dir))))
+
+(defun drover-remote-test--stop (process)
+  "Stop the agent PROCESS: asked to quit, through its link or else its file, else killed.
+With DROVER_REMOTE_TEST_DEBUG set, print what it printed."
+  (let ((drover-remote-test-agent-name (or (process-get process 'host) drover-remote-test-agent-name))
+        (dir (process-get process 'dir)))
+    (when (getenv "DROVER_REMOTE_TEST_DEBUG")
+      (message "%s said:\n%s" drover-remote-test-agent-name
+               (string-join (reverse (process-get process 'lines)) "\n")))
+    (when (process-live-p process)
+      (when (and (drover-remote--current) (drover-remote-test--agent-connection))
+        (ignore-errors (drover-remote-test-command "quit"))
+        (drover-remote-test-wait (lambda () (not (process-live-p process))) 5))
+      ;; Its Emacs exits as told, running `kill-emacs-hook', which
+      ;; deletes its temporary files: a signal would skip it on Windows.
+      (when (and dir (process-live-p process))
+        (write-region "" nil (expand-file-name "quit" dir) nil 'silent)
+        (drover-remote-test-wait (lambda () (not (process-live-p process))) 5))
+      (when (process-live-p process)
+        (delete-process process)))))
 
 (defun drover-remote-test-stop-agent ()
-  "Stop the agent: asked to quit, through its link or else its file, else killed.
-With DROVER_REMOTE_TEST_DEBUG set, print what it printed."
-  (when (getenv "DROVER_REMOTE_TEST_DEBUG")
-    (message "agent said:\n%s" (string-join (reverse drover-remote-test--agent-output) "\n")))
-  (when (process-live-p drover-remote-test--agent)
-    (when (and (drover-remote--current) (drover-remote-test--agent-connection))
-      (ignore-errors (drover-remote-test-command "quit"))
-      (drover-remote-test-wait (lambda () (not (process-live-p drover-remote-test--agent))) 5))
-    ;; Its Emacs exits as told, running `kill-emacs-hook', which
-    ;; deletes its temporary files: a signal would skip it on Windows.
-    (when (and drover-remote-test--agent-directory (process-live-p drover-remote-test--agent))
-      (write-region "" nil (expand-file-name "quit" drover-remote-test--agent-directory) nil 'silent)
-      (drover-remote-test-wait (lambda () (not (process-live-p drover-remote-test--agent))) 5))
-    (when (process-live-p drover-remote-test--agent)
-      (delete-process drover-remote-test--agent)))
+  "Stop the agent and those started beside it (see `drover-remote-test--stop')."
+  (dolist (process (delq nil (cons drover-remote-test--agent drover-remote-test--others)))
+    (drover-remote-test--stop process))
   (setq drover-remote-test--agent nil
-        drover-remote-test--agent-directory nil))
+        drover-remote-test--others nil))
 
 (defun drover-remote-test--agent-connection ()
   "Return a live connection to the agent's Emacs."
@@ -4552,36 +4573,43 @@ Conversation
           (kill-buffer buffer))))))
 
 (ert-deftest drover-remote-test-writes-wait-for-the-peer ()
-  "Writes on a peer's headings wait, saved, while it is away, and go in order once it is back.
+  "Writes on a task's heading wait, saved, while no holder is connected, and go in order once one is.
 One it answered, written or refused, goes; one whose request failed
 stays, first, and goes again after a while; past the limit, the oldest
-go."
+go.  Those an older drover kept by peer are read by task.  The peer
+here is an older drover of a desktop that asked the fan-out: it takes
+the writes unasked."
   (require 'drover-remote-writes)
   (drover-test-with-state
     (let ((drover-remote-writes--writes 'unread)
           (drover-remote-writes--sending nil)
           (drover-remote-writes--retries nil)
           (drover-remote-writes-backoff '(0.05))
-          (peer (drover-remote--peer-make :name "viewer" :state 'reconnecting))
+          (peer (drover-remote--peer-make :name "viewer" :state 'reconnecting :caps '("task" "fanout")))
           (asked nil))
       (cl-letf (((symbol-function 'drover-remote--peer) (lambda (name) (and (equal name "viewer") peer)))
+                ((symbol-function 'drover-remote--peers) (lambda () (list peer)))
+                ;; This host holds no heading.
+                ((symbol-function 'drover-remote-writes--write-here) #'ignore)
                 ((symbol-function 'drover-remote--request)
                  (lambda (_peer message callback &rest _) (push (cons message callback) asked))))
-        (drover-remote-writes-tell "viewer" "T1" '(("DROVER_WORKTREE_2" . "/w/2")) "Attempt 2")
-        (drover-remote-writes-tell "viewer" "T1" nil "Second")
+        (drover-remote-writes-tell "T1" "viewer" '(("DROVER_WORKTREE_2" . "/w/2")) "Attempt 2")
+        (drover-remote-writes-tell "T1" "viewer" nil "Second")
         (should-not asked)
         ;; Saved: read again as Emacs starts.
         (setq drover-remote-writes--writes 'unread)
-        (should (length= (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal) 2))
+        (should (length= (alist-get "T1" (drover-remote-writes--load) nil nil #'equal) 2))
         (setf (drover-remote--peer-state peer) 'open)
-        (drover-remote-writes-deliver "viewer")
+        (drover-remote-writes-deliver)
         (should (length= asked 1))
+        (should (equal (plist-get (caar asked) :op) "task-write"))
+        (should (equal (plist-get (caar asked) :for) "viewer"))
         (should (equal (plist-get (caar asked) :note) "Attempt 2"))
         (should (equal (plist-get (caar asked) :props) [["DROVER_WORKTREE_2" "/w/2"]]))
         ;; Its request failed: it stays, and goes again after a while, the peer still connected.
         (funcall (cdar asked) nil "viewer did not answer in 60s")
         (should (length= asked 1))
-        (should (timerp (cadr (assoc "viewer" drover-remote-writes--retries))))
+        (should (timerp (cadr (assoc "T1" drover-remote-writes--retries))))
         (should (drover-remote-test-wait (lambda () (length= asked 2)) 2))
         (should (equal (plist-get (caar asked) :note) "Attempt 2"))
         ;; Taken: the next goes; refused, it goes too.
@@ -4589,19 +4617,30 @@ go."
         (should (length= asked 3))
         (should (equal (plist-get (caar asked) :note) "Second"))
         (funcall (cdar asked) (list :refused "no") nil)
-        (should-not (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal))
+        (should-not (alist-get "T1" (drover-remote-writes--load) nil nil #'equal))
         (setq drover-remote-writes--writes 'unread)
-        (should-not (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal))
+        (should-not (alist-get "T1" (drover-remote-writes--load) nil nil #'equal))
+        ;; Version 1 kept them by peer, each naming its task.
+        (drover-write-data (drover-remote-writes-file) "Old writes" 1 :writes
+                           '(("viewer" (:task "T2" :props (("DROVER_BRANCH_2" . "b")) :note nil)
+                              (:task "T3" :props nil :note "Three")
+                              (:task "T2" :props nil :note "Two"))))
+        (setq drover-remote-writes--writes 'unread)
+        (should (equal (drover-remote-writes--load)
+                       '(("T2" (:for "viewer" :props (("DROVER_BRANCH_2" . "b")) :note nil)
+                          (:for "viewer" :props nil :note "Two"))
+                         ("T3" (:for "viewer" :props nil :note "Three")))))
         ;; Past the limit, the oldest go.
+        (setq drover-remote-writes--writes nil)
         (setf (drover-remote--peer-state peer) 'closed)
         (let ((drover-remote-writes-limit 2)
               (warned nil))
           (cl-letf (((symbol-function 'drover-warn) (lambda (&rest _) (setq warned t))))
             (dotimes (index 3)
-              (drover-remote-writes-tell "viewer" "T1" nil (format "n%d" index))))
+              (drover-remote-writes-tell "T1" "viewer" nil (format "n%d" index))))
           (should warned)
           (should (equal (mapcar (lambda (write) (plist-get write :note))
-                                 (alist-get "viewer" (drover-remote-writes--load) nil nil #'equal))
+                                 (alist-get "T1" (drover-remote-writes--load) nil nil #'equal))
                          '("n1" "n2"))))))))
 
 (ert-deftest drover-remote-test-conversation-entries ()

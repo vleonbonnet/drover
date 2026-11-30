@@ -49,7 +49,11 @@
 ;; which Claude Code's hooks take on command.  With DROVER_AGENT_ORG set,
 ;; it loads Org and its modules before it listens: done by its first
 ;; command, that took Emacs 11 s with every processor busy, past the
-;; heartbeat's timeout, and its peer dropped it.
+;; heartbeat's timeout, and its peer dropped it.  With
+;; DROVER_AGENT_HEADINGS set, it loads drover's tasks too, for the
+;; headings of its Org files other hosts write; with DROVER_AGENT_BARE,
+;; it registers no backend and owns no sessions, telling so
+;; (`drover-remote-viewer'), as the Emacs of a phone holding Org files.
 ;; Its fake sessions fork in no window, the fork a session of their own,
 ;; compact, and hold prompts unsent, which "pending" sets and its
 ;; backend takes back.
@@ -1382,13 +1386,19 @@ A batch Emacs waiting longer does not wake for timers armed meanwhile."
     (require 'drover-repo)
     (setopt drover-repo-generate-function (lambda (_prompt _system callback)
                                             (funcall callback (list :failure "no model in tests"))))
-    (drover-remote-agent--register)
+    (if (getenv "DROVER_AGENT_BARE")
+        (setq drover-remote-viewer t)
+      (drover-remote-agent--register))
     (when (getenv "DROVER_AGENT_OPENCODE")
       (drover-remote-agent--opencode))
     (when (getenv "DROVER_AGENT_ORG")
       ;; Org's mode loads `org-modules', its link types, as it first starts.
       (require 'org)
       (with-temp-buffer (org-mode)))
+    (when (getenv "DROVER_AGENT_HEADINGS")
+      (require 'org)
+      (with-temp-buffer (org-mode))
+      (require 'drover-task))
     (when-let* ((checkout (getenv "DROVER_AGENT_TASKS")))
       ;; A repository whose tasks it starts and finishes for its peers,
       ;; in sessions of its fake backend.

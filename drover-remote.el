@@ -218,7 +218,8 @@ NAME is the host's name, its `drover-host' there.  PROPERTIES is a plist:
  :viewer        Non-nil for a host owning no sessions, as a phone: this
                 Emacs never subscribes to it, lists it in no view, and
                 clones nothing to it.  A host whose drover tells the
-                capability \"viewer\" is one too.
+                capability \"viewer\" is one too, as an Emacs setting
+                `drover-remote-viewer' does.
  :heartbeat     Heartbeats of its connections, (INTERVAL . TIMEOUT) in
                 seconds, instead of `drover-remote-heartbeat': a phone
                 on a mobile network may be given longer.
@@ -244,6 +245,14 @@ A host connecting under a name not here is refused, unless
 (defcustom drover-remote-ssh-program "ssh"
   "The SSH program reaching peers whose :program is not set."
   :type 'string
+  :group 'drover-remote)
+
+(defcustom drover-remote-viewer nil
+  "Non-nil when this Emacs owns no sessions, as the Emacs of a phone.
+It tells its peers so (the capability \"viewer\"): they never subscribe
+to it nor list it, as they would a peer configured :viewer there.  It
+still views theirs, and writes the headings of their tasks it holds."
+  :type 'boolean
   :group 'drover-remote)
 
 (defcustom drover-remote-accept-unknown nil
@@ -350,7 +359,7 @@ that a peer running an older drover keeps working without it.")
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
-    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout")
+    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -475,7 +484,13 @@ writes on the task's heading, kept here until it does (see
 `drover-remote-writes'); a request `fanout' tells such a fan-out drawn
 as here, and checks, diffs, summarizes, keeps and adds its attempts
 for the peer (see `drover-fanout-remote-act'), telling it in a message
-`fanout-changed' as such a fan-out changes.")
+`fanout-changed' as such a fan-out changes; \"headings\": it writes the
+headings of tasks for its peers, whichever asked the fan-out: it tells
+whether it holds the heading of a task (request `heading'), and takes
+its writes (`task-write', :for naming the host the fan-out runs for)
+from a peer of act or full access, as `drover-task-remote-write'
+allows (see `drover-remote-writes').  Told with them, \"viewer\" says
+this Emacs owns no sessions (see `drover-remote-viewer').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -1694,14 +1709,15 @@ STATE is the remote layer's."
                                           :epoch (drover-remote--peer-epoch peer)
                                           :rev (drover-remote--peer-rev peer)))
     (drover-remote--resume peer)
-    ;; What this host could not write on its headings goes now.
-    (require 'drover-remote-writes)
-    (drover-remote-writes-deliver (drover-remote--peer-name peer))
     (drover-remote--reopen-mirrors peer)
     (drover-remote--oc-resume peer)
     ;; A connection that granted access while another was kept grants it no more.
     (when (plist-get (gethash connection (drover-remote--state-hellos state)) :granted)
-      (drover-remote--follow peer))))
+      (drover-remote--follow peer)))
+  ;; What no host holding their headings took goes now, to a viewer too:
+  ;; the Emacs of a phone holds headings.
+  (require 'drover-remote-writes)
+  (drover-remote-writes-deliver))
 
 (defun drover-remote--follow (peer)
   "Follow what PEER tells as it changes, on the connection kept with it.
@@ -7180,10 +7196,13 @@ message `chg'."
         ("prompts" (drover-remote--on-prompts message reply))
         ("permissions" (drover-remote--on-permissions message reply))
         ("task" (drover-remote--on-task peer message reply))
-        ;; A host fanning out a task of this one writes on its heading; this one acts on its fan-outs.
+        ;; A host fanning out a task writes on its heading, held here; this one acts on its fan-outs.
+        ("heading"
+         (require 'drover-remote-writes)
+         (drover-remote-writes-on-heading message reply))
         ("task-write"
          (require 'drover-remote-writes)
-         (drover-remote-writes-on-write (drover-remote--peer-name peer) message reply))
+         (drover-remote-writes-on-write (drover-remote--peer-name peer) (drover-remote--access peer) message reply))
         ("fanout"
          (if (not (locate-library "drover-fanout"))
              (funcall reply nil "this host has no fan-outs")
@@ -7240,8 +7259,9 @@ message `chg'."
 ;;;; Tasks
 
 (declare-function drover-task-remote-answer "drover-task" (peer access message reply))
-(declare-function drover-remote-writes-on-write "drover-remote-writes" (name message reply))
-(declare-function drover-remote-writes-deliver "drover-remote-writes" (name))
+(declare-function drover-remote-writes-on-write "drover-remote-writes" (name access message reply))
+(declare-function drover-remote-writes-on-heading "drover-remote-writes" (message reply))
+(declare-function drover-remote-writes-deliver "drover-remote-writes" (&optional task))
 (declare-function drover-remote-fanout-changed "drover-remote-fanout" (host task))
 (declare-function drover-fanout-remote-act "drover-fanout" (peer access message reply))
 
@@ -8644,12 +8664,15 @@ That is when opencode.el, loaded, reaches its service through sockets."
        (drover-remote-push-available-p)))
 
 (defun drover-remote--capabilities ()
-  "Return the capabilities this host tells its peers, as a vector of strings."
+  "Return the capabilities this host tells its peers, as a vector of strings.
+\"viewer\" among them for an Emacs owning no sessions (see
+`drover-remote-viewer')."
   (vconcat (seq-remove (lambda (capability)
                          (or (and (equal capability "mirror") (not (drover-remote--mirrors-p)))
                              (and (equal capability "opencode") (not (drover-remote--serves-opencode-p)))
                              (and (equal capability "push") (not (drover-remote--pushes-p)))))
-                       drover-remote-capabilities)))
+                       drover-remote-capabilities)
+           (and drover-remote-viewer (not (member "viewer" drover-remote-capabilities)) '("viewer"))))
 
 ;;;;; Here, viewing a peer's sessions
 

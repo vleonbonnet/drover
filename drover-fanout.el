@@ -87,7 +87,7 @@
 (declare-function drover-prompt--host-targets "drover-prompt" (host &optional wait))
 (declare-function drover-prompt--host-engines "drover-prompt" (host directory &optional wait))
 (declare-function drover-remote-ask-task "drover-remote" (name request callback &optional seconds))
-(declare-function drover-remote-writes-tell "drover-remote-writes" (name task properties note))
+(declare-function drover-remote-writes-tell "drover-remote-writes" (task for properties note))
 (declare-function drover-remote-writes-changed "drover-remote-writes" (name task))
 (declare-function drover-remote--startable "drover-remote" ())
 (declare-function drover-remote--faced "drover-remote" (value))
@@ -825,9 +825,9 @@ See `drover-fanout-start'."
 ;; sessions and the checks of its repository are that host's.  The
 ;; attempts are chosen here, of what that host offers; the host makes
 ;; them, as `drover-fanout--launch' does here, and writes where each
-;; works on the task's heading through this host (see
-;; `drover-task-remote-write'), the heading being this host's.  It
-;; compares and keeps them itself.
+;; works on the task's heading wherever it is held: there, through this
+;; host, or through another holding it (see `drover-remote-writes').
+;; It compares and keeps them itself.
 
 (defun drover-fanout--wire-choice (choice)
   "Return CHOICE, an attempt's, as a request to another host carries it."
@@ -874,7 +874,7 @@ task not started yet, the plan of its place there (see
 attempts, of what that host offers, and whether each runs under a goal
 of its repository's checks there are asked here; the host makes their
 worktrees and starts their sessions, in no window, writing where each
-works on the heading, through this host (see `drover-task-remote-write')."
+works on the heading wherever it is held (see `drover-remote-writes')."
   (require 'drover-remote)
   (require 'drover-prompt)
   (let* ((host (plist-get plan :host))
@@ -1303,21 +1303,19 @@ stops the others, which have no base."
   "Write PROPERTIES and NOTE on the heading of FANOUT's task, at MARKER if given.
 As `drover-task-org-write' takes them.  The heading is this host's,
 found by its ID, unless FANOUT runs for the task of a peer, its :peer,
-which writes them on its own, kept until it does (see
-`drover-remote-writes-tell').  Return
-non-nil once written or sent."
-  (let ((title (plist-get fanout :title)))
+whose heading is written wherever it is held, here or on a peer, kept
+until it is (see `drover-remote-writes-tell').  Return non-nil once
+written or kept."
+  (let ((title (plist-get fanout :title))
+        (task (plist-get fanout :task)))
     (condition-case err
         (if-let* ((peer (plist-get fanout :peer)))
             (progn
               (require 'drover-remote-writes)
-              (drover-remote-writes-tell peer (plist-get fanout :task) properties note))
-          (if-let* ((marker (or marker (drover-task-org-marker (plist-get fanout :task)))))
-              (progn (drover-task-org-write marker properties note)
-                     (drover-task-read marker)
-                     t)
-            (drover-warn "Fan-out of %s: its heading is not found, nothing written on it" title)
-            nil))
+              (drover-remote-writes-tell task peer properties note))
+          (or (drover-task-write task properties note marker)
+              (progn (drover-warn "Fan-out of %s: its heading is not found, nothing written on it" title)
+                     nil)))
       (error (drover-warn "Fan-out of %s: nothing written on its heading: %s" title (drover-error-message err))
              nil))))
 

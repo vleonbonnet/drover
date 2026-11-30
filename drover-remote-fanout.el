@@ -19,8 +19,9 @@
 
 ;; A task working on another host fans out there (see `drover-fanout'):
 ;; that host, the owner, makes the attempts' worktrees and runs their
-;; sessions, and the task's heading stays on this host, the viewer,
-;; which the owner writes on through it (see `drover-remote-writes').
+;; sessions, and the task's heading stays wherever it is held, on this
+;; host, the viewer, or another, which the owner writes on through the
+;; host holding it (see `drover-remote-writes').
 ;;
 ;; The viewer compares the attempts in a comparison of its own
 ;; (`drover-remote-attempts-mode'), drawn as the owner draws its own and

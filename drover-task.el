@@ -3401,6 +3401,20 @@ REPLY takes the answer, or nil and why it is refused."
 
 ;;;; What other hosts write on headings
 
+(defun drover-task-write (id properties &optional note marker)
+  "Write PROPERTIES and NOTE on the heading of task ID, when this host holds it.
+At MARKER when given, else where `drover-task-org-marker' finds it, as
+`drover-task-org-write' takes them; what the heading tells is read
+anew.  Return non-nil once written, nil when this host holds no
+heading of ID."
+  (when-let* ((at (or marker (drover-task-org-marker id))))
+    (unwind-protect
+        (progn (drover-task-org-write at properties note)
+               (drover-task-read at id)
+               t)
+      (unless (eq at marker)
+        (set-marker at nil)))))
+
 (defvar drover-task--remote-writers (make-hash-table :test #'equal)
   "The tasks peers may write the attempts of on their headings, by (ID . PEER).
 Those asked to fan out since Emacs started (see `drover-fanout').")
@@ -3415,15 +3429,29 @@ As a host fanning out a task of this one makes its attempts: see
   (concat "\\`" (regexp-opt drover-task-attempt-property-names) "\\(?:_[2-9]\\|_[1-9][0-9]\\)?\\'")
   "What the name of a property a peer writes on a heading may be.")
 
-(defun drover-task-remote-write (peer message)
-  "Write on its task's heading what PEER says of the attempts it runs.
+(defun drover-task-remote-held-p (message)
+  "Return non-nil when this host holds the heading of the task MESSAGE names.
+Its ID is :task; the heading is found as `drover-task-org-marker' finds
+it, in the file the ID locations name or a buffer visiting one:
+nothing is searched."
+  (when-let* ((id (drover-task--remote-string (plist-get message :task) 200))
+              (marker (drover-task-org-marker id)))
+    (set-marker marker nil)
+    t))
+
+(defun drover-task-remote-write (peer access message)
+  "Write on its task's heading what PEER, of ACCESS, says of the attempts it runs.
 MESSAGE holds the task's ID (:task), properties (:props, [NAME VALUE]
-each, VALUE false removing it) and a LOGBOOK note (:note).  Only the
+each, VALUE false removing it), a LOGBOOK note (:note) and the host the
+fan-out runs for (:for), which an older drover leaves out.  Only the
 properties of attempts' places, DROVER_HOST naming PEER, on the
 heading of a task PEER was asked to fan out, or one of whose attempts
-works there already; anything else is refused whole, and told.  Return
-nil once written, else why not, a line."
+works there already, or, for a peer of act or full access, of a task
+it fans out for another host, this host holding its heading; anything
+else is refused whole, and told.  Return nil once written, else why
+not, a line."
   (let* ((id (drover-task--remote-string (plist-get message :task) 200))
+         (for (drover-task--remote-string (plist-get message :for) 200))
          (marker (and id (drover-task-org-marker id)))
          (raw (plist-get message :props))
          (properties (and (vectorp raw) (length< raw 100)
@@ -3437,23 +3465,27 @@ nil once written, else why not, a line."
                                          (cons (aref pair 0) (and (stringp (aref pair 1)) (aref pair 1)))))
                                   raw)))
          (note (and (stringp (plist-get message :note)) (drover-bound-text (plist-get message :note) 20 4000))))
-    (if-let* ((why (cond
-                    ((not marker) (format "the heading of task %s is not found here" id))
-                    ((not (or (gethash (cons id peer) drover-task--remote-writers)
-                              (seq-some (lambda (attempt) (equal (plist-get attempt :host) peer))
-                                        (plist-get (drover-task-read marker id) :attempts))))
-                     (format "it may not write on the heading of task %s: it runs none of its attempts" id))
-                    ((or (memq nil properties) (not (listp properties))
-                         (seq-some (lambda (property)
-                                     (and (string-prefix-p "DROVER_HOST" (car property)) (cdr property)
-                                          (not (equal (cdr property) peer))))
-                                   properties))
-                     (format "what it wrote on the heading of task %s is no attempt of its" id)))))
-        (progn (drover-warn "%s: %s, refused" peer why)
-               why)
-      (drover-task-org-write marker properties note)
-      (drover-task-read marker)
-      nil)))
+    (unwind-protect
+        (if-let* ((why (cond
+                        ((not marker) (format "the heading of task %s is not found here" id))
+                        ((not (or (gethash (cons id peer) drover-task--remote-writers)
+                                  (seq-some (lambda (attempt) (equal (plist-get attempt :host) peer))
+                                            (plist-get (drover-task-read marker id) :attempts))
+                                  (and for (memq access '(act full)))))
+                         (format "it may not write on the heading of task %s: it runs none of its attempts%s" id
+                                 (if for (format ", and has %s access here" access) "")))
+                        ((or (memq nil properties) (not (listp properties))
+                             (seq-some (lambda (property)
+                                         (and (string-prefix-p "DROVER_HOST" (car property)) (cdr property)
+                                              (not (equal (cdr property) peer))))
+                                       properties))
+                         (format "what it wrote on the heading of task %s is no attempt of its" id)))))
+            (progn (drover-warn "%s: %s, refused" peer why)
+                   why)
+          (drover-task-write id properties note marker)
+          nil)
+      (when marker
+        (set-marker marker nil)))))
 
 ;;;; The mode
 

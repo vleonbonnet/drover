@@ -208,9 +208,7 @@ With BACK, the agent will be told to dial this host back."
      ;; Warnings fail drover's files alone: the others' are their own.
      (format "cd %s && timeout 300 %s -Q --batch -L . -f batch-byte-compile opencode-common.el opencode-look.el opencode-transport.el opencode-service.el spyglass*.el 2>&1 && timeout 300 %s -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile drover-core.el drover-ui.el drover-remote.el drover-model.el drover-command.el drover-transcript.el drover-claude-code.el drover-claude-code-transcripts.el 2>&1"
              dir emacs emacs))
-    (setq drover-remote-test--agent-output nil
-          drover-remote-test--agent-pending ""
-          drover-remote-test--agent
+    (setq drover-remote-test--agent
           (make-process
            :name "drover-agent" :connection-type 'pipe :noquery t
            :command (list (drover-remote-bench--ssh) "-o" "BatchMode=yes" drover-remote-bench--remote
@@ -221,13 +219,8 @@ With BACK, the agent will be told to dial this host back."
                                         (t ""))
                                   emacs))
            :filter #'drover-remote-test--agent-filter))
-    (drover-remote-test-wait (lambda () (or (seq-some (lambda (line) (string-prefix-p "DROVER-AGENT READY" line))
-                                                      drover-remote-test--agent-output)
-                                            (not (process-live-p drover-remote-test--agent))))
-                             120)
-    (unless (seq-some (lambda (line) (string-prefix-p "DROVER-AGENT READY" line))
-                      drover-remote-test--agent-output)
-      (error "The agent did not start: %S" drover-remote-test--agent-output))
+    (process-put drover-remote-test--agent 'host drover-remote-test-agent-name)
+    (drover-remote-test--ready drover-remote-test--agent 120)
     (concat dir "/server.json")))
 
 ;;;; Mirrors
