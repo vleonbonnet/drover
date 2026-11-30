@@ -73,7 +73,7 @@
 (require 'drover-task)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 20))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
   (load "drover-core" nil t))
 
 (declare-function drover-usage-session-totals "drover-usage" (session))
@@ -809,7 +809,7 @@ Its :on-end, a function of drover, is then called with GOAL."
 (defun drover-goal--wait-turn (goal session)
   "Have GOAL wait for the end of the turn of SESSION, from now."
   (setf (plist-get goal :mark) (float-time))
-  (drover-goal--run-put goal :active (and session (memq (drover-session-status session) drover-active-statuses) t))
+  (drover-goal--run-put goal :active (and session (drover-session-turn-active-p session) t))
   (drover-goal--set goal 'waiting))
 
 (defun drover-goal--deliver (goal text)
@@ -842,7 +842,7 @@ A session out of `drover-active-statuses' ended it once seen in a turn
 since the goal began waiting, or when its status changed and it did
 something since."
   (let ((mark (or (plist-get goal :mark) 0)))
-    (and (not (memq (drover-session-status session) drover-active-statuses))
+    (and (not (drover-session-turn-active-p session))
          (or (plist-get (drover-goal--run goal) :active)
              (and (> (or (drover-session-since session) 0) mark)
                   (> (or (drover-session-updated session) 0) mark))))))
@@ -855,7 +855,7 @@ On `drover-changed-hook'."
       (dolist (goal (seq-filter (lambda (goal) (memq (plist-get goal :state) '(waiting sending)))
                                 (drover-goal--table-goals drover-goal--table)))
         (when-let* ((session (drover-goal--session goal)))
-          (when (memq (drover-session-status session) drover-active-statuses)
+          (when (drover-session-turn-active-p session)
             (drover-goal--run-put goal :active t))
           (cond
            ((and (eq (plist-get goal :kind) 'criterion) (drover-goal--over-budget-p goal))
@@ -866,7 +866,7 @@ On `drover-changed-hook'."
 (defun drover-goal--turn-ended (goal session)
   "Act on the end of the turn of SESSION, under GOAL."
   (cond
-   ((eq (drover-session-status session) 'failed)
+   ((eq (drover-session-turn-status session) 'failed)
     (drover-goal--pause goal (format "the turn failed%s"
                                      (if-let* ((detail (drover-session-detail session)))
                                          (concat ": " (drover-bound-line detail 200))
@@ -1009,7 +1009,7 @@ A failure pauses GOAL."
   "Stop the harness's goal of SESSION and GOAL, at REASON, a limit."
   (when (drover-supports-p session :goal-command)
     (funcall (drover-backend-property session :goal-command) session 'pause nil #'ignore #'ignore))
-  (when (and (memq (drover-session-status session) drover-active-statuses)
+  (when (and (drover-session-turn-active-p session)
              (drover-supports-p session :interrupt))
     (drover-interrupt (list session)))
   (drover-goal--end goal 'given-up reason))
@@ -1252,7 +1252,7 @@ See `drover-goal-start'."
                                                   (run-at-time 60 60 #'drover-goal--poll (plist-get goal :id))))))
    ((or (and prompt (not (string-blank-p prompt))) (plist-get goal :baseline))
     (drover-goal--deliver goal (drover-goal--kickoff goal prompt)))
-   ((memq (drover-session-status session) drover-active-statuses)
+   ((drover-session-turn-active-p session)
     (drover-goal--wait-turn goal session))
    (t (drover-goal--check goal))))
 
@@ -1318,7 +1318,7 @@ the checks run now."
      ((eq (plist-get goal :kind) 'criterion)
       (drover-goal--harness goal session 'resume nil (lambda () (drover-goal--wait-turn goal session)))
       (drover-goal--run-put goal :timer (run-at-time 60 60 #'drover-goal--poll (plist-get goal :id))))
-     ((memq (drover-session-status session) drover-active-statuses)
+     ((drover-session-turn-active-p session)
       (drover-goal--wait-turn goal session))
      (t (drover-goal--check goal)))))
 
@@ -1464,7 +1464,7 @@ LABEL names the harness judging a criterion."
 DERIVED is (CHECKS SETUP NOTE), as `drover-goal--checks-for' returns
 it; BASELINE-P offers a baseline; TASK, (MARKER . INFO), the task
 SESSION serves, or nil.  Return the properties of `drover-goal-start'."
-  (let* ((active (memq (drover-session-status session) drover-active-statuses))
+  (let* ((active (drover-session-turn-active-p session))
          (confirmed (if (and (eq kind 'criterion) (null (car derived)))
                         (list nil nil nil)
                       (progn
@@ -1500,7 +1500,7 @@ for the session's directory there, and the goal runs there."
            (task (drover-goal--task-context session))
            (directory (file-name-as-directory (drover-session-local-directory session)))
            (derived (drover-goal--checks-for directory (cdr task)))
-           (active (memq (drover-session-status session) drover-active-statuses))
+           (active (drover-session-turn-active-p session))
            (baseline-p (and (eq kind 'check) (not active) (drover-goal--fresh-p directory))))
       (apply #'drover-goal-start session (drover-goal--ask session kind directory derived baseline-p task)))))
 
@@ -1514,7 +1514,7 @@ for the session's directory there, and the goal runs there."
          (directory (plist-get facts :directory))
          (derived (list (or (drover-goal--heading-checks (cdr task)) (plist-get facts :checks))
                         (plist-get facts :setup) (plist-get facts :note)))
-         (active (memq (drover-session-status session) drover-active-statuses))
+         (active (drover-session-turn-active-p session))
          (baseline-p (and (eq kind 'check) (not active) (plist-get facts :fresh)))
          (goal (drover-remote-goal-set session (drover-goal--ask session kind directory derived baseline-p task))))
     (drover-message "Goal set on %s, on %s: %s" (plist-get goal :title) (drover-host-label host)

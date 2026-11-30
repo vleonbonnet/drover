@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 46
+(defconst drover-core-generation 47
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -1037,9 +1037,18 @@ alone, to its peers, its phones and its desktop."
        (not (drover-backend-property (drover-session-backend session) :remote))))
 
 (defun drover-session-active-p (session)
-  "Return non-nil when SESSION is in the middle of a turn.
-See `drover-active-statuses'."
+  "Return non-nil when SESSION shows in the middle of a turn.
+See `drover-active-statuses'.  What waits for its turn reads
+`drover-session-turn-active-p': work an ended turn left running shows
+as working when the user chose so."
   (memq (drover-session-status session) drover-active-statuses))
+
+(defun drover-session-turn-active-p (session)
+  "Return non-nil when the turn of SESSION has not ended, whatever it shows.
+Its turn's status is one of `drover-active-statuses' (see
+`drover-session-turn-status'): what waits for a turn to end, or acts on
+a turn running, reads this."
+  (memq (drover-session-turn-status session) drover-active-statuses))
 
 (defun drover-retry-detail (attempt at message)
   "Return the line telling that a session waits to retry a failed request.
@@ -6353,8 +6362,10 @@ signal a `user-error', or return nil when NOERROR is non-nil."
         (list session))))
 
 (defun drover--running-p (session)
-  "Return non-nil when SESSION runs a turn, which can be interrupted."
-  (drover-session-active-p session))
+  "Return non-nil when SESSION runs a turn, which can be interrupted.
+Its turn, not what it shows (see `drover-session-turn-active-p'): work
+left running after its turn is no turn to interrupt."
+  (drover-session-turn-active-p session))
 
 (defun drover--ended-unseen-p (session)
   "Return non-nil when SESSION ended a turn the user did not see."

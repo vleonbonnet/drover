@@ -61,7 +61,7 @@
 (require 'drover-links)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
   (load "drover-core" nil t))
 
 (declare-function anvil-server-register-tool "ext:anvil-server" (handler &rest properties))
@@ -1614,7 +1614,7 @@ MCP Parameters:
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--session key))
          (key (drover-session-key session)))
-    (if (not (drover-session-active-p session))
+    (if (not (drover-session-turn-active-p session))
         (drover-anvil--json `((outcome . "idle") (key . ,(drover-anvil-key-string session))
                               (note . "No turn runs")))
       (unless (drover-supports-p session :interrupt)

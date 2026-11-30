@@ -2429,6 +2429,21 @@ its session showed as working, as chosen with J, its turn done."
         (should (eq (drover-session-turn-status a) 'done))
         (should-not (drover-session-working-p a))
         (should-not (drover-session-turn-open-p a))
+        ;; Nor do goals, fan-outs, what it changed and K: no turn runs to wait for or interrupt.
+        (should (drover-session-active-p a))
+        (should-not (drover-session-turn-active-p a))
+        (should-not (drover--running-p a))
+        (require 'drover-goal)
+        (should (drover-goal--ended-p (list :mark 0) (let ((copy (copy-sequence a)))
+                                                      (setf (drover-session-since copy) 6.0
+                                                            (drover-session-updated copy) 6.0)
+                                                      copy)))
+        (require 'drover-changes)
+        (cl-letf (((symbol-function 'drover-changes--entry) #'ignore)
+                  ((symbol-function 'drover-changes--reading-p) #'ignore))
+          (should (drover-changes--due-p a "e-a")))
+        (should (drover-session-turn-active-p b))
+        (should (drover--running-p b))
         ;; Its result is not in: a caller waiting for it waits on.
         (should (drover-session-busy-p a))
         ;; A turn that runs is one, chosen or not.

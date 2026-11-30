@@ -72,7 +72,7 @@
 (require 'drover-goal)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
   (load "drover-core" nil t))
 
 (declare-function drover-usage-session-totals "drover-usage" (session))
@@ -1631,7 +1631,7 @@ Those of fan-outs without a goal; what shows them is told.  On
                     (when (or (eq changed t) (member (drover-session-key session) changed))
                       (setq shown t))
                     (unless (plist-get fanout :goal)
-                      (if (memq (drover-session-status session) drover-active-statuses)
+                      (if (drover-session-turn-active-p session)
                           (drover-fanout--run-put fanout attempt :active t)
                         (when (plist-get (drover-fanout--run fanout attempt) :active)
                           (drover-fanout--run-put fanout attempt :active nil)
@@ -2189,7 +2189,7 @@ see `drover-remote-fanout-compare'."
   "Return how long ATTEMPT of FANOUT ran, SESSION its session, or nil."
   (when-let* ((start (plist-get attempt :started)))
     (let* ((goal (and (plist-get attempt :goal) (drover-goal--find (plist-get attempt :goal))))
-           (end (cond ((and session (memq (drover-session-status session) drover-active-statuses)) (float-time))
+           (end (cond ((and session (drover-session-turn-active-p session)) (float-time))
                       ((and goal (plist-get goal :ended)))
                       ((and session (drover-session-updated session)))
                       ((plist-get fanout :ended))

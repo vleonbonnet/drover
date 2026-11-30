@@ -65,7 +65,7 @@
 (require 'drover-task-git)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 24))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-tell-peer "drover-remote" (name text))
@@ -882,7 +882,7 @@ asks, `drover-wrap-up--recap-attempts' at most."
                                                  (drover-bound-line (plist-get recap :failure) 200))))
      ((drover-wrap-up--keyword-line reply)
       (drover-wrap-up--keep entry record (concat "the agent asks: " (drover-wrap-up--keyword-line reply))))
-     ((or (eq (drover-session-status record) 'failed) (plist-get recap :error))
+     ((or (eq (drover-session-turn-status record) 'failed) (plist-get recap :error))
       (drover-wrap-up--keep entry record
                             (concat "its cleanup failed"
                                     (if-let* ((error (or (plist-get recap :error) (drover-session-detail record))))

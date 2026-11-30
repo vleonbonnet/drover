@@ -53,7 +53,7 @@
 (require 'drover-model)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 22))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
   (load "drover-core" nil t))
 
 (defgroup drover-changes nil
@@ -381,7 +381,7 @@ activity, or a turn this Emacs saw it work since; it did not fail to
 be read at its time of last activity, and is not being read: once read,
 it is looked at again."
   (let ((updated (drover-session-updated session)))
-    (and (not (drover-session-active-p session))
+    (and (not (drover-session-turn-active-p session))
          (let ((entry (drover-changes--entry session)))
            (or (null entry)
                (not (equal (plist-get entry :updated) updated))
@@ -395,7 +395,7 @@ Note that it works, while it does: its changes are read again once its
 turn ends."
   (when-let* ((spec (drover-changes--spec session)))
     (let ((conversation (plist-get spec :conversation)))
-      (when (drover-session-active-p session)
+      (when (drover-session-turn-active-p session)
         (puthash conversation t drover-changes--active)
         (remhash conversation drover-changes--queue))
       (when (drover-changes--due-p session conversation)
@@ -465,7 +465,7 @@ From a timer."
           ;; As the session stands now, unless it works again.
           (let* ((session (drover-index-session (plist-get (cdr entry) :key)))
                  (spec (if session (drover-changes--spec session) (cdr entry))))
-            (unless (or (null spec) (and session (drover-session-active-p session)))
+            (unless (or (null spec) (and session (drover-session-turn-active-p session)))
               (drover-changes--read-changes spec))))))
     (drover-changes--arm)))
 

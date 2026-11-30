@@ -98,7 +98,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 43))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
   (load "drover-core" nil t))
 
 ;; Drover does not require claude-code-ide, so this file compiles
@@ -1888,7 +1888,7 @@ Only once its turn ended, as far as its status tells, and its interface
 reads input, as when switching models.  The backend's :compact."
   (let ((buffer (drover-claude-code-ide--live-buffer session))
         (title (drover-session-display-title session)))
-    (when (drover-session-active-p session)
+    (when (drover-session-turn-active-p session)
       (user-error "%s is in the middle of a turn; compact it once the turn ends" title))
     (unless (drover-claude-code-ide--takes-input-p buffer)
       (user-error "%s does not read input yet" title))
@@ -1907,7 +1907,7 @@ terminal, which a session archived may have lost, compacting and
 renaming a turn over too, as slash commands typed; forking and deleting
 need its conversation, which a terminal not started by drover tells
 once Claude Code recorded it.  The backend's :supports."
-  (cond ((and (memq operation '(:compact :rename)) (drover-session-active-p session))
+  (cond ((and (memq operation '(:compact :rename)) (drover-session-turn-active-p session))
          ;; Typed as slash commands, they wait for the turn to end.
          nil)
         ((memq operation drover-claude-code-ide--terminal-operations)
@@ -1935,7 +1935,7 @@ backend's :rename."
         (title (string-trim (replace-regexp-in-string "[ \t\n\r\f\v]+" " " title))))
     (when (string-empty-p title)
       (user-error "A session needs a title"))
-    (when (drover-session-active-p session)
+    (when (drover-session-turn-active-p session)
       (user-error "%s is in the middle of a turn; rename it once the turn ends" name))
     (when-let* ((blocker (drover-claude-code-ide--blocker session)))
       (user-error "%s cannot take /rename now: %s" name blocker))
