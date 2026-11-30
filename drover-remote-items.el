@@ -88,6 +88,7 @@
 (declare-function drover-items--session-keys "drover-items" (key))
 (declare-function drover-items--serving-table "drover-items" ())
 (declare-function drover-items--needs-place-p "drover-items" (item))
+(declare-function drover-items-goes "drover-items" (item))
 (declare-function drover-items--table-lists "drover-items" (cl-x) t)
 (declare-function drover-items-heading-told "drover-items" (item))
 (declare-function drover-items-sessions "drover-items" (item))
@@ -259,7 +260,11 @@ SESSIONS when given, as `drover-items-sessions' tells them."
             :h (text (plist-get item :heading))
             :ht (text (car told))
             :hf (if (cdr told) t :false)
-            :g (if (plist-get item :goes) (symbol-name (plist-get item :goes)) :false)
+            ;; What the user chose; "taken", which nobody chooses, for one another session took:
+            ;; the first of its sessions, :ss.
+            :g (cond ((eq (drover-items-goes item) 'taken) "taken")
+                     ((plist-get item :goes) (symbol-name (plist-get item :goes)))
+                     (t :false))
             :pl (if place
                     (list :uri (or (drover-remote--plain (plist-get place :uri)) "")
                           :name (or (drover-remote--plain (plist-get place :name)) "")
@@ -1045,6 +1050,7 @@ lists of `drover-items')."
              :updated (drover-remote--time (plist-get data :u) offset)
              :there (list :host name
                           :found (eq (plist-get data :hf) t)
+                          :taken (equal (plist-get data :g) "taken")
                           :sessions (drover-remote-items--decode-sessions name (plist-get data :ss))))))))
 
 (defun drover-remote-items--told-digest (value)

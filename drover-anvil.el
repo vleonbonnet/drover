@@ -2272,6 +2272,7 @@ MCP Parameters:
 (declare-function drover-items-item-status "drover-items" (item))
 (declare-function drover-items-goes "drover-items" (item))
 (declare-function drover-items-chosen-by "drover-items" (item))
+(declare-function drover-items-taker "drover-items" (item))
 (declare-function drover-items-link-text "drover-items" (item))
 (declare-function drover-items-table "drover-items" (items &optional faces))
 (defvar drover-items-limit)
@@ -2355,8 +2356,12 @@ where its work was done."
                       `((id . ,id)
                         (title . ,(drover-anvil--line (car told) 300))
                         (found . ,(if (cdr told) t :json-false))))))
-       (session . ,(when-let* ((session (plist-get item :session)))
-                     (drover-anvil--line (drover-items-session-link session) 300)))
+       ;; The session that took it: the one it records, or the one its host told so.
+       (session . ,(if-let* ((session (plist-get item :session)))
+                       (drover-anvil--line (drover-items-session-link session) 300)
+                     (when-let* ((taker (drover-items-taker item))
+                                 ((drover-session-backend taker)))
+                       (drover-anvil--link taker))))
        (sessions . ,(when-let* ((sessions (drover-items-sessions item)))
                       (vconcat (mapcar (lambda (session)
                                          (drover-anvil--compact
@@ -2540,9 +2545,10 @@ passed."
   "Return the list of items of the session KEY, the caller's by default.
 Each item with its number, title, status, link, next step, note, its
 heading, the session it records and those serving its heading, those
-archived since too, where
-the user said it goes, and the place of its heading once the user chose
-one.  An item with a heading takes the heading's status.  With table,
+archived since too, where it goes, the user's choice or `taken' for one
+another session took (see `drover-items-goes'), and the place of its
+heading once the user chose one.  An item with a heading takes the
+heading's status.  With table,
 the list as the Markdown table drover shows the user (see
 `drover-items-table').  The list of a session of another host is read
 from its host, which keeps it.
@@ -2667,7 +2673,7 @@ MCP Parameters:
      :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.  When the call gives the caller's list as a whole, adding an item or giving every item it holds, drover shows the user the list itself, as a table in the session's view, and the answer's show is true: write nothing of the list after the call.  The argument review is accepted and ignored.")
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
-     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one it records and those serving its heading), where the user said it goes, and the place of its heading.  Also table, the list as the Markdown table drover shows the user.")
+     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Also table, the list as the Markdown table drover shows the user.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))

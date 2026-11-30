@@ -838,7 +838,7 @@ It shows the items, one line each, cut to the window's width as the sidebar cuts
 | Part of a line       | What it shows                                                                                                      |
 |----------------------+--------------------------------------------------------------------------------------------------------------------|
 | first icon           | its status, in the face of that status (=drover-items-status-icons=)                                               |
-| second icon          | where the item goes, when it leaves the session: a subagent, a new session, a fork, later (=drover-items-destination-icons=).  Nothing for an item that stays here, or that is done or decided; the numbers and titles stay aligned |
+| second icon          | where the item goes, when it leaves the session: a subagent, a new session, a fork, later, or another session, for an item a session took already (=drover-items-destination-icons=).  Nothing for an item that stays here, or that is done or decided; the numbers and titles stay aligned |
 | number               | its number, dimmed                                                                                                 |
 | title                | its title, cut to the room left; dimmed for an item done or decided                                                |
 | end of the line      | the glyphs of its sessions, the one that took it and those that serve its heading, as lists draw their statuses; the archive's glyph, dimmed, for one archived; three at most, then how many more.  The tooltip of each names its session and tells how it stands |
@@ -852,6 +852,9 @@ The icon of where an item goes shows highlighted while the session is still to b
 | new session | =nf-md-chat_plus_outline=    | =scheduled= | =nf-md-clock_outline= (U+F0954)       |
 | fork        | =nf-md-source_fork=          | =done=      | =nf-md-check_circle= (U+F05E0)        |
 | later       | =nf-md-bookmark_outline=     | =decided=   | =nf-md-check_circle= (U+F05E0)        |
+| another session | =nf-md-chat_outline=     |             |                                       |
+
+An item another session took went to that session.  Nobody chooses that: a piece of the session sent to another session records it (see [[*Handing a piece off][Handing a piece off]]), and so does an agent that names the =session= of an item.  The item then goes to =another session=, not =here=, wherever drover tells where it goes: its icon in the side list, dimmed, since nothing is left to tell its session; =Goes: another session: Rework the cache= in its details; the icon after its status in the table; =Goes: another session,= followed by the session's link, in a quote; =goes= =taken= in the tools' answers and to peers.  The session it went to, one started for it or one that ran already, is the first of its sessions.  =<right>= and =<left>= still send it elsewhere, from =here=; said to stay, it is still with the session that took it.
 
 The icons of statuses (=drover-items-status-icons=) are the same wherever drover shows a list: the side list, the table in the conversation, the message of Claude Code's hook.  An item done and one decided share an icon; the table tells them apart by the word after the icon, and the side list in the details of an item (=TAB=).
 
@@ -897,6 +900,7 @@ A list waits for no review.  It did at first: an agent asked for one with the ar
     Goes: later
     Next: Restart the Mac's Emacs, or reapply the changed block of 73176f7
   - Item 18, open: Mac SSH drops: cause
+    Goes: another session, [[agent-session://core/opencode/ses_2][SSH drops]] (working)
     Sessions: [[agent-session://core/opencode/ses_2][SSH drops]] (working)
     Note: Seen twice on the VPN
 #+end_example
@@ -1033,7 +1037,7 @@ For each source you answer yes for, drover does three things, without asking the
 | What                     | How                                                                                                                                                                                                 |
 |--------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | finds the piece's item   | the host's cheap model (see [[*The cheap model of a host][The cheap model of a host]]) is given the quoted text and the titles of the source's items that are not done                                |
-| notes the session        | the item records the session that took the piece, and shows it with its live status; an item that has a heading has the session linked to the heading as its task instead (see [[*Tasks][Tasks]]) |
+| notes the session        | the item records the session that took the piece, shows it with its live status, and goes to =another session= from then on; an item that has a heading has the session linked to the heading as its task too (see [[*Tasks][Tasks]]) |
 | tells the source         | the source gets a notice, which starts no turn (see [[*Notices][Notices]])                                                                                                                           |
 
 A piece that no item is about becomes a new item, open, titled from the first line of the quote, 80 characters at most.  So does a piece when the model fails or does not answer within a minute (=drover-items-match-timeout=).  A session without a list gets one.  No review is asked.  Emacs never waits for the model: the echo area tells what was noted once it is.  A session quoted on a line of a list (=Agent session: …=) quotes no text, so it is no source.
@@ -1548,7 +1552,7 @@ The tool refuses the whole call, and names each item refused, when a field is wr
 
 Both tools serve a session of another host, by its key, such as =remote:core/opencode/ses_1=.  They go through that host, which keeps the list: =drover-session-items-set= gives it the items, and that host checks them against its own Org files, its own files and the sessions it knows, keeps them and answers.  Its refusal names each item, as this host's does.  =drover-session-items= reads the list there.  A host that is not connected, that grants no =act= access for a change, or that runs an older drover is refused by name; for an older drover, the refusal says to update it there.
 
-=drover-session-items= returns the list of a session, the caller's by default.  Each item tells its number (=id=), =title=, =status=, =link=, =next=, =note=, =heading= (its ID, title, and whether drover found it), the =session= it records, by its link, its =sessions= (the one it records, then those serving its heading, each with its key, link, title and status, and =archived= for one archived since), where it goes (=goes=: =keep=, =subagent=, =session=, =fork= or =save=, or =none= for an item done or decided), whether you chose that (=chosen_by=: =user=, or =default= while it stays unchosen), the =place= of its heading, and when it was =sent=.  The tool waits up to ten seconds for the archived sessions that a harness is fetching.
+=drover-session-items= returns the list of a session, the caller's by default.  Each item tells its number (=id=), =title=, =status=, =link=, =next=, =note=, =heading= (its ID, title, and whether drover found it), the =session= it records, by its link, its =sessions= (the one it records, then those serving its heading, each with its key, link, title and status, and =archived= for one archived since), where it goes (=goes=: =keep=, =subagent=, =session=, =fork= or =save=; =taken= for an item another session took, which =session= names and =sessions= begins with; or =none= for an item done or decided), whether you chose that (=chosen_by=: =user=, =default= while it stays unchosen, or =handoff= for one taken), the =place= of its heading, and when it was =sent=.  The tool waits up to ten seconds for the archived sessions that a harness is fetching.
 
 Both tools also return =table=: the list as the Markdown table drover shows you in the conversation (see [[*The list in the conversation][The list in the conversation]]).  The agent prints nothing of it.  A session without a list has no table.
 
