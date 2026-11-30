@@ -61,7 +61,7 @@
 (require 'drover-transcript)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
   (load "drover-core" nil t))
 
 (declare-function w32-read-registry "w32fns.c" (root key &optional name))
@@ -1347,7 +1347,7 @@ FILE, so that the hook never takes it half written."
                        (session . ,id)
                        (notices . ,(vconcat (mapcar (lambda (notice)
                                                       `((id . ,(plist-get notice :id))
-                                                        (text . ,(plist-get notice :text))
+                                                        (text . ,(drover-notice-text notice))
                                                         (at . ,(plist-get notice :at))))
                                                     notices))))))
             (let ((coding-system-for-write 'no-conversion))

@@ -61,7 +61,7 @@
 (require 'drover-links)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
   (load "drover-core" nil t))
 
 (declare-function anvil-server-register-tool "ext:anvil-server" (handler &rest properties))
@@ -2267,7 +2267,8 @@ MCP Parameters:
 (declare-function drover-remote-items-give "drover-remote-items" (session given callback))
 (declare-function drover-remote-items-refusal "drover-remote-items" (session &optional action))
 (declare-function drover-remote-handoff-refusal "drover-remote-handoff" (session))
-(declare-function drover-items-sessions "drover-items" (item))
+(declare-function drover-items-sessions-cut "drover-items" (item limit to))
+(defvar drover-items-sessions-told)
 (declare-function drover-items-session-link "drover-items" (session))
 (declare-function drover-items--session-given "drover-items" (text))
 (declare-function drover-items-item-status "drover-items" (item))
@@ -2339,10 +2340,12 @@ checked too (see `drover-remote-items-refusal')."
   "Return ITEM, of a list of `drover-items', as data the tools answer with.
 Its sessions, the one it records and those serving its heading, are
 told with their status, one archived as such: it took the item, and is
-where its work was done."
+where its work was done.  `drover-items-sessions-told' at most:
+sessions_left_out tells how many more."
   (let ((told (drover-items-heading-told item))
         (sent (plist-get item :sent))
-        (place (plist-get item :place)))
+        (place (plist-get item :place))
+        (cut (drover-items-sessions-cut item drover-items-sessions-told "in a tool's answer")))
     (drover-anvil--compact
      `((id . ,(plist-get item :id))
        (title . ,(plist-get item :title))
@@ -2361,7 +2364,7 @@ where its work was done."
                      (when-let* ((taker (drover-items-taker item))
                                  ((drover-session-backend taker)))
                        (drover-anvil--link taker))))
-       (sessions . ,(when-let* ((sessions (drover-items-sessions item)))
+       (sessions . ,(when-let* ((sessions (car cut)))
                       (vconcat (mapcar (lambda (session)
                                          (drover-anvil--compact
                                           ;; One another host told, which this host cannot name, has no key.
@@ -2372,7 +2375,8 @@ where its work was done."
                                             (title . ,(drover-anvil--line (drover-session-display-title session) 160))
                                             (status . ,(symbol-name (drover-session-status session)))
                                             (archived . ,(and (drover-session-archived session) t)))))
-                                       (seq-take sessions 10)))))
+                                       sessions))))
+       (sessions_left_out . ,(and (> (cdr cut) 0) (cdr cut)))
        (goes . ,(symbol-name (or (drover-items-goes item) 'none)))
        (chosen_by . ,(symbol-name (drover-items-chosen-by item)))
        (place . ,(and place (drover-anvil--compact `((uri . ,(plist-get place :uri)) (name . ,(plist-get place :name))))))
@@ -2679,7 +2683,7 @@ MCP Parameters:
      :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  A list holds as many items as you give it: give every item, and merge or drop none to make it shorter.  Give an item's id to update it; the items not given stay.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept, every item of it; its table is cut past a number of characters, and table_left_out then tells how many items the table leaves out.  When the call gives the caller's list as a whole, adding an item or giving every item it holds, drover shows the user the list itself, as a table in the session's view, and the answer's show is true: write nothing of the list after the call.  The argument review is accepted and ignored.")
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
-     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Every item is returned, however many.  Also table, the list as the Markdown table drover shows the user, cut past a number of characters: table_left_out then tells how many items the table leaves out.")
+     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading, ten at most: sessions_left_out then tells how many more), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Every item is returned, however many.  Also table, the list as the Markdown table drover shows the user, cut past a number of characters: table_left_out then tells how many items the table leaves out.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))

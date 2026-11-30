@@ -95,7 +95,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
   (load "drover-core" nil t))
 
 ;; Recent additions to opencode.el.
@@ -2075,7 +2075,7 @@ identifiers of those being posted are returned.  The backend's :notice."
                :directory (or (plist-get (opencode-state-get id) :directory) (drover-session-directory session))
                :buffer nil
                ;; No metadata: opencode.el reads a source or a job there as a job's end.
-               :body `((text . ,(plist-get notice :text))
+               :body `((text . ,(drover-notice-text notice))
                        (description . "Notice from drover")
                        (delivery . "steer")
                        (resume . :false))

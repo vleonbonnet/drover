@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 45
+(defconst drover-core-generation 46
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -6006,6 +6006,40 @@ message is a warning of type `drover', FORMAT-STRING and ARGS as for
 `format-message', the message bounded (see `drover-format-message')."
   (display-warning 'drover (apply #'drover-format-message format-string args) :warning))
 
+;; A cap keeps a count of things bounded by dropping or leaving out the
+;; others: it says so, rather than lose them unseen.  Reached once, it
+;; is reached again and again, as a list read every few seconds: one
+;; warning per occasion's KEY, such as a list and its cap, comes at most
+;; once in `drover-error-interval' seconds.
+
+(defconst drover-dropped-named 3
+  "Things at most a warning of a cap names, the others counted.")
+
+(defun drover-dropped-names (names &optional count)
+  "Return NAMES, strings naming what a cap dropped, as a warning names them.
+The first `drover-dropped-named', each quoted on a line of 60
+characters at most, then how many more of COUNT, by default how many
+NAMES there are."
+  (let* ((count (or count (length names)))
+         (named (mapcar (lambda (name)
+                          (format "\"%s\"" (or (drover-bound-line (format "%s" (or name "")) 60) "")))
+                        (seq-take names drover-dropped-named)))
+         (more (- count (length named))))
+    (concat (string-join named ", ")
+            (cond ((<= more 0) "")
+                  (named (format " and %d more" more))
+                  (t (format "%d" more))))))
+
+(defun drover-warn-dropped (key format-string &rest args)
+  "Warn, as `drover-warn', that a cap dropped or left out what ARGS name.
+KEY names the occasion, such as the cap and the list it bounds: a
+warning of one KEY comes once in `drover-error-interval' seconds at
+most.  FORMAT-STRING and ARGS are as for `format-message'.  Return
+non-nil when it warned."
+  (when (drover--report-due-p (cons 'dropped key))
+    (apply #'drover-warn format-string args)
+    t))
+
 (defun drover-run-steps (steps then &optional else)
   "Run asynchronous STEPS in order, then call THEN with no argument.
 STEPS is a list of (LABEL . FUNCTION): FUNCTION is called with NEXT, a
@@ -8177,7 +8211,8 @@ session at point."
 (defconst drover-notices-conversation-limit 12
   "Notices pending for one conversation at most, the newest.
 Together they stay within the 10,000 characters one hook of Claude Code
-may add to a prompt.")
+may add to a prompt.  Past them the oldest is dropped, warned of, and
+the agent told how many went (see `drover-notice-text').")
 
 (defconst drover-notices-limit 500
   "Notices pending at most, the newest.")
@@ -8189,7 +8224,7 @@ may add to a prompt.")
          :documentation "The layout it was made of, see `drover-layout'.")
   (pending (make-hash-table :test #'equal)
            :documentation "The notices of each conversation, oldest first, by its key.
-Each a plist of :id, :text, :at and :held (see `drover-notice').")
+Each a plist of :id, :text, :at, :held and :dropped (see `drover-notice').")
   (loaded nil :documentation "Non-nil once the file was read.")
   (unreadable nil :documentation "Non-nil when the file did not read, and is never written over."))
 
@@ -8233,15 +8268,16 @@ A file that does not read is told of, and never written over."
           (dolist (entry (drover-read-data (drover-notices-file) drover-notices--version :conversations))
             (pcase entry
               (`(,(and key (pred drover--notify-key-p)) . ,(and kept (pred proper-list-p)))
-               (when-let* ((kept (seq-take (seq-filter #'drover--notice-p kept)
-                                           drover-notices-conversation-limit)))
+               (when-let* ((kept (drover--notices-trim key (seq-filter #'drover--notice-p kept) nil)))
                  (puthash key
                           (mapcar (lambda (notice)
                                     (list :id (drover-bound-line (plist-get notice :id) 80)
                                           :text (drover-bound-text (plist-get notice :text) drover-notice-lines
                                                                    drover-notice-limit)
                                           :at (plist-get notice :at)
-                                          :held (and (plist-get notice :held) t)))
+                                          :held (and (plist-get notice :held) t)
+                                          :dropped (let ((dropped (plist-get notice :dropped)))
+                                                     (and (natnump dropped) (> dropped 0) dropped))))
                                   kept)
                           (drover--notices-pending notices))))))
         (error (setf (drover--notices-unreadable notices) t)
@@ -8275,9 +8311,43 @@ A file that does not read is told of, and never written over."
   "Return the notices pending for the conversation KEY, oldest first.
 KEY is the key of a conversation of this host (see
 `drover--conversation-key').  Each is a plist of :id, :text, :at, when
-it was given, and :held, non-nil while a front end holds it, to deliver
-it itself.  The list is a copy."
+it was given, :held, non-nil while a front end holds it, to deliver it
+itself, and :dropped, how many older notices were dropped before it
+\(see `drover-notice-text', which front ends deliver).  The list is a
+copy."
   (copy-tree (gethash key (drover--notices-table))))
+
+(defun drover-notice-text (notice)
+  "Return the text of NOTICE as it reaches the agent.
+After a line telling how many older notices were dropped before it,
+when some were (its :dropped): the agent learns that it missed some."
+  (let ((dropped (plist-get notice :dropped)))
+    (if (and (natnump dropped) (> dropped 0))
+        (format "(%d older notice%s went unsent: drover keeps %d pending at most.)\n%s"
+                dropped (if (= dropped 1) "" "s") drover-notices-conversation-limit
+                (plist-get notice :text))
+      (plist-get notice :text))))
+
+(defun drover--notices-trim (key notices title)
+  "Return NOTICES, those pending for the conversation KEY, the newest kept.
+`drover-notices-conversation-limit' at most: the oldest past it are
+dropped, warned of, naming the conversation by TITLE, else KEY, and
+the oldest kept counts them in its :dropped, with those they counted."
+  (let ((cut (- (length notices) drover-notices-conversation-limit)))
+    (if (<= cut 0)
+        notices
+      (let* ((dropped (seq-take notices cut))
+             (kept (mapcar #'copy-sequence (nthcdr cut notices)))
+             (count (apply #'+ cut (mapcar (lambda (notice) (or (plist-get notice :dropped) 0)) dropped))))
+        (setcar kept (plist-put (car kept) :dropped (+ count (or (plist-get (car kept) :dropped) 0))))
+        (drover-warn-dropped
+         (list 'notices key)
+         "Drover dropped the %s pending for %s, past %d: %s"
+         (if (= cut 1) "oldest notice" (format "%d oldest notices" cut))
+         (if title (format "\"%s\"" (drover-bound-line (format "%s" title) 60)) (format "%s" key))
+         drover-notices-conversation-limit
+         (drover-dropped-names (mapcar (lambda (notice) (plist-get notice :text)) dropped)))
+        kept))))
 
 (defun drover--notices-put (key notices)
   "Keep NOTICES as those pending for the conversation KEY, and write the file."
@@ -8349,8 +8419,9 @@ are its host's to keep: signal an error."
          (notices (gethash key (drover--notices-table))))
     (when (string-empty-p text)
       (error "An empty notice tells nothing"))
-    (drover--notices-put key (last (append notices (list (list :id id :text text :at (float-time) :held nil)))
-                                   drover-notices-conversation-limit))
+    (drover--notices-put key (drover--notices-trim
+                              key (append notices (list (list :id id :text text :at (float-time) :held nil)))
+                              (drover-session-display-title session)))
     (drover--notices-offer session)
     id))
 
@@ -8377,11 +8448,11 @@ end would read them as its argument.  They wait for the next prompt."
               (cons text nil)
             (drover--notices-put key (seq-filter (lambda (notice) (plist-get notice :held)) notices))
             (cons (concat (string-trim-right text) "\n\n"
-                          (mapconcat (lambda (notice) (plist-get notice :text)) riding "\n\n"))
+                          (mapconcat #'drover-notice-text riding "\n\n"))
                   (lambda ()
                     (drover--notices-put
-                     key (last (append riding (gethash key (drover--notices-table)))
-                               drover-notices-conversation-limit))))))))))
+                     key (drover--notices-trim key (append riding (gethash key (drover--notices-table)))
+                                               (drover-session-display-title session)))))))))))
 
 ;;;;; Commands
 

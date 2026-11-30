@@ -4757,6 +4757,41 @@ OPTION-KEYS), and one submitted calls its :then."
         (should (equal (with-temp-buffer (insert-file-contents (drover-notices-file)) (buffer-string))
                        "(:version 99"))))))
 
+(ert-deftest drover-test-notice-dropped-told ()
+  "Past its notices, a conversation drops the oldest, warned of once in a while, and its agent told how many went."
+  (drover-test-with-notices
+    (let ((warnings nil)
+          (drover-error-interval 60)
+          (title (drover-session-display-title a)))
+      (clrhash drover--errors-reported)
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments)
+                   (push (apply #'format-message format-string arguments) warnings))))
+        (dotimes (index drover-notices-conversation-limit)
+          (drover-notice a (format "Fact %d." index)))
+        (should-not warnings)
+        ;; Two past the limit: the first warned of, the second within the interval not.
+        (drover-notice a "Fact 12.")
+        (drover-notice a "Fact 13.")
+        (should (equal warnings
+                       (list (format "Drover dropped the oldest notice pending for \"%s\", past 12: \"Fact 0.\"" title))))
+        (should (equal (car (drover-test-notice-texts a)) "Fact 2."))
+        (should (= (plist-get (car (drover-notices-pending (drover--conversation-key a))) :dropped) 2))
+        ;; Each occasion warns once the interval passed, naming what went.
+        (let ((drover-error-interval 0))
+          (drover-notice a "Fact 14.")
+          (should (equal (car warnings)
+                         (format "Drover dropped the oldest notice pending for \"%s\", past 12: \"Fact 2.\"" title))))
+        (should (= (plist-get (car (drover-notices-pending (drover--conversation-key a))) :dropped) 3))
+        ;; Across a restart, then with the next prompt: the agent learns how many went.
+        (setq drover--notices nil)
+        (funcall (drover-backend-property 'fake :send) a "Go on" nil)
+        (should (string-prefix-p
+                 "Go on\n\n(3 older notices went unsent: drover keeps 12 pending at most.)\nFact 3.\n\nFact 4."
+                 (nth 2 (car drover-test-calls))))
+        (should-not (drover-test-notice-texts a))
+        (should (length= warnings 2))))))
+
 (ert-deftest drover-test-notice-of-another-host ()
   "The notices of another host's session are its host's: its proxy carries none, and keeps none."
   (drover-test-with-notices

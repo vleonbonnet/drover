@@ -70,6 +70,10 @@
 (require 'drover-core)
 (require 'drover-remote)
 
+;; Reloaded into an Emacs running an older drover, load its core anew.
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
+  (load "drover-core" nil t))
+
 (declare-function spyglass-connection-clock-offset "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-live-p "ext:spyglass-conn" (connection))
 (declare-function drover-items-load "drover-items" ())
@@ -126,14 +130,16 @@
 
 (defconst drover-remote-items-sessions-limit 10
   "Sessions a host tells of an item at most.
-The one that took it, then those serving its heading.")
+The one that took it, then those serving its heading.  The others are
+left out, warned of, and counted in the item told (:sx).")
 
 (defconst drover-remote-items-places-limit 30
   "Headings at most a host offers a peer as places.")
 
 (defconst drover-remote-items-watched-limit 100
   "The lists of this host followed for peers at most, those they read last.
-See `drover-remote-items--watched'.")
+See `drover-remote-items--watched'.  The one read longest ago is no
+longer followed past them, which is warned of.")
 
 (defvar drover-remote-items-check-delay 1
   "Seconds before the followers are told of a list its sessions changed.
@@ -200,9 +206,9 @@ told when it would be told otherwise though nothing changed the list
 kept: :digest, the digest last told the followers (see
 `drover-remote-items--digest'); :read, when a peer read it last; and, as
 of that read, :serial, `drover-fetched-serial', :keys, the keys of the
-sessions told with its items, and :headings, the Org IDs of their
-headings.  `drover-remote-items-watched-limit' at most, those read
-last.")
+sessions told with its items, :headings, the Org IDs of their
+headings, and :title, the title of its session, to name it.
+`drover-remote-items-watched-limit' at most, those read last.")
 
 (defvar drover-remote-items--checks nil
   "The keys of the watched lists to tell the followers of when told otherwise now.")
@@ -241,41 +247,57 @@ A line; changing a list takes `act' access, as sending a prompt does."
   "Return ITEM, of a list of this host, as it travels to peers.
 With the status this host computes of it, what it found of its heading
 and its sessions, the one that took it and those serving its heading:
-SESSIONS when given, as `drover-items-sessions' tells them."
-  (let ((told (drover-items-heading-told item))
-        (link (plist-get item :link))
-        (place (plist-get item :place))
-        (sent (plist-get item :sent))
-        (sessions (or sessions (drover-items-sessions item))))
+SESSIONS when given, as `drover-items-sessions' tells them,
+`drover-remote-items-sessions-limit' at most: :sx tells how many more,
+when some are left out, as warned."
+  (let* ((told (drover-items-heading-told item))
+         (link (plist-get item :link))
+         (place (plist-get item :place))
+         (sent (plist-get item :sent))
+         (sessions (or sessions (drover-items-sessions item)))
+         (left (max 0 (- (length sessions) drover-remote-items-sessions-limit))))
+    (when (> left 0)
+      (drover-warn-dropped
+       (list 'item-sessions "telling peers" (plist-get item :id) (plist-get item :title)
+             (and (drover-session-backend (car sessions)) (drover-session-key (car sessions))))
+       "Drover left out %d of the %d sessions of item %s, \"%s\", %s: %s"
+       left (length sessions) (plist-get item :id)
+       (drover-bound-line (format "%s" (or (plist-get item :title) "")) 60)
+       "telling peers"
+       (drover-dropped-names (mapcar #'drover-session-display-title
+                                     (nthcdr drover-remote-items-sessions-limit sessions)))))
     (cl-flet ((text (value) (or (drover-remote--plain value) :false)))
-      (list :n (plist-get item :id)
-            :ti (or (drover-remote--plain (plist-get item :title)) "")
-            :st (symbol-name (drover-items-item-status item))
-            :ln (if (and link (stringp (car link)))
-                    (vector (drover-remote--plain (car link)) (text (cdr link)))
-                  :false)
-            :nx (text (plist-get item :next))
-            :nt (text (plist-get item :note))
-            :h (text (plist-get item :heading))
-            :ht (text (car told))
-            :hf (if (cdr told) t :false)
-            ;; What the user chose; "taken", which nobody chooses, for one another session took:
-            ;; the first of its sessions, :ss.
-            :g (cond ((eq (drover-items-goes item) 'taken) "taken")
-                     ((plist-get item :goes) (symbol-name (plist-get item :goes)))
-                     (t :false))
-            :pl (if place
-                    (list :uri (or (drover-remote--plain (plist-get place :uri)) "")
-                          :name (or (drover-remote--plain (plist-get place :name)) "")
-                          :id (text (plist-get place :id)))
-                  :false)
-            :sn (if (and sent (symbolp (car sent)) (drover-remote--number (cdr sent)))
-                    (vector (symbol-name (car sent)) (cdr sent))
-                  :false)
-            :ss (vconcat (mapcar #'drover-remote-items--wire-session
-                                 (seq-take sessions drover-remote-items-sessions-limit)))
-            :c (or (drover-remote--number (plist-get item :created)) :false)
-            :u (or (drover-remote--number (plist-get item :updated)) :false)))))
+      (append
+       (list :n (plist-get item :id)
+             :ti (or (drover-remote--plain (plist-get item :title)) "")
+             :st (symbol-name (drover-items-item-status item))
+             :ln (if (and link (stringp (car link)))
+                     (vector (drover-remote--plain (car link)) (text (cdr link)))
+                   :false)
+             :nx (text (plist-get item :next))
+             :nt (text (plist-get item :note))
+             :h (text (plist-get item :heading))
+             :ht (text (car told))
+             :hf (if (cdr told) t :false)
+             ;; What the user chose; "taken", which nobody chooses, for one another session took:
+             ;; the first of its sessions, :ss.
+             :g (cond ((eq (drover-items-goes item) 'taken) "taken")
+                      ((plist-get item :goes) (symbol-name (plist-get item :goes)))
+                      (t :false))
+             :pl (if place
+                     (list :uri (or (drover-remote--plain (plist-get place :uri)) "")
+                           :name (or (drover-remote--plain (plist-get place :name)) "")
+                           :id (text (plist-get place :id)))
+                   :false)
+             :sn (if (and sent (symbolp (car sent)) (drover-remote--number (cdr sent)))
+                     (vector (symbol-name (car sent)) (cdr sent))
+                   :false)
+             :ss (vconcat (mapcar #'drover-remote-items--wire-session
+                                  (seq-take sessions drover-remote-items-sessions-limit)))
+             :c (or (drover-remote--number (plist-get item :created)) :false)
+             :u (or (drover-remote--number (plist-get item :updated)) :false))
+       ;; Only when some are left out: a list told otherwise is read again.
+       (and (> left 0) (list :sx left))))))
 
 (defun drover-remote-items--digest (updated items)
   "Return the digest of a list as told: UPDATED and ITEMS, as they travel.
@@ -334,8 +356,9 @@ lists peers read."
              (setq drover-remote-items--checks nil)
              nil)))
 
-(defun drover-remote-items--watch (key told)
+(defun drover-remote-items--watch (key told &optional title)
   "Note that a peer read the list of the conversation KEY, told TOLD.
+TITLE is its session's, naming it should it be followed no more.
 TOLD is of `drover-remote-items--told-list'.  The followers are told
 from then on when the list would be told otherwise: its headings are
 looked at every few seconds (see `drover-items-followed-functions'), and
@@ -350,7 +373,8 @@ it, the others do not."
                        :read (float-time)
                        :serial (plist-get told :serial)
                        :keys (plist-get told :keys)
-                       :headings (plist-get told :headings))
+                       :headings (plist-get told :headings)
+                       :title (or title (and watch (plist-get watch :title))))
              drover-remote-items--watched)
     (when (> (hash-table-count drover-remote-items--watched) drover-remote-items-watched-limit)
       (let ((oldest nil))
@@ -360,7 +384,13 @@ it, the others do not."
                      (setq oldest (cons other (plist-get watch :read)))))
                  drover-remote-items--watched)
         (when oldest
-          (remhash (car oldest) drover-remote-items--watched))))
+          (let ((title (plist-get (gethash (car oldest) drover-remote-items--watched) :title)))
+            (remhash (car oldest) drover-remote-items--watched)
+            (drover-warn-dropped
+             '(items-watched)
+             "Drover no longer tells peers when the list of items of %s changes: it follows %d lists for them at most, and they read that one longest ago"
+             (if title (format "\"%s\"" (drover-bound-line (format "%s" title) 60)) (format "%s" (car oldest)))
+             drover-remote-items-watched-limit)))))
     (add-hook 'drover-items-followed-functions #'drover-remote-items--followed-keys)
     (drover-items-keep-fresh)))
 
@@ -423,7 +453,8 @@ changes, in messages `items'."
                               (let* ((record (or (car (drover-remote--served key)) record))
                                      (list (or (drover-items-list-of record) list))
                                      (told (drover-remote-items--told-list list)))
-                                (drover-remote-items--watch (plist-get list :key) told)
+                                (drover-remote-items--watch (plist-get list :key) told
+                                                            (drover-session-display-title record))
                                 (funcall reply
                                          (list :list (drover-remote-items--wire-list
                                                       record list
@@ -1051,7 +1082,9 @@ lists of `drover-items')."
              :there (list :host name
                           :found (eq (plist-get data :hf) t)
                           :taken (equal (plist-get data :g) "taken")
-                          :sessions (drover-remote-items--decode-sessions name (plist-get data :ss))))))))
+                          :sessions (drover-remote-items--decode-sessions name (plist-get data :ss))
+                          :left (let ((left (plist-get data :sx)))
+                                  (and (natnump left) (< left 1000000) (> left 0) left))))))))
 
 (defun drover-remote-items--told-digest (value)
   "Return VALUE, the digest a host told of a list, when it is one, else nil."

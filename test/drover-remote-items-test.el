@@ -354,6 +354,79 @@ once it settled; a job that failed signals its message."
                    (vector (list :i 1 :title "A" :status "open" :link t :next "" :note "" :id 4 :unknown ["priority"])
                            (list :i 2 :malformed t))))))
 
+(ert-deftest drover-remote-items-test-sessions-left-out ()
+  "An item's sessions past ten are left out, warned of once a while, and counted where they are told.
+In a quote, in a tool's answer, to peers, and by a peer telling them."
+  (require 'drover-items)
+  (let* ((sessions (cl-loop for index from 1 to 13
+                            collect (drover-session-create :backend 'fake :id (format "s%d" index)
+                                                           :title (format "Session %d" index) :status 'idle)))
+         (item (list :id 3 :title "Fix the login" :status 'open))
+         (warnings nil)
+         (drover-error-interval 60)
+         (sessions-of (symbol-function 'drover-items-sessions)))
+    (clrhash drover--errors-reported)
+    (cl-letf (((symbol-function 'drover-items-sessions)
+               (lambda (it) (if (drover-items--there it) (funcall sessions-of it) sessions)))
+              ((symbol-function 'drover-warn)
+               (lambda (format-string &rest arguments)
+                 (push (apply #'format-message format-string arguments) warnings))))
+      (let ((left (concat "left out 3 of the 13 sessions of item 3, \"Fix the login\", %s: "
+                          "\"Session 11\", \"Session 12\", \"Session 13\"")))
+        ;; A quote names ten, and how many more.
+        (let ((quote (drover-items--quote-item item)))
+          (should (string-match-p "  Sessions: .*Session 10[^;\n]*; and 3 more, left out$" quote))
+          (should-not (string-search "Session 11" quote)))
+        (drover-items--quote-item item)
+        (should (equal warnings (list (concat "Drover " (format left "in a quote")))))
+        ;; A tool's answer, sessions_left_out.
+        (let ((data (drover-anvil--item-data item)))
+          (should (length= (alist-get 'sessions data) 10))
+          (should (= (alist-get 'sessions_left_out data) 3)))
+        (should (equal (car warnings) (concat "Drover " (format left "in a tool's answer"))))
+        ;; Peers, :sx, which a peer reads as those left out, and tells in its own answers.
+        (let* ((wire (drover-remote-items--wire-item item sessions))
+               (told (drover-remote-items--decode-item
+                      "core" (json-parse-string (json-serialize wire) :object-type 'plist :null-object nil
+                                                :false-object :false)
+                      0)))
+          (should (length= (plist-get wire :ss) 10))
+          (should (= (plist-get wire :sx) 3))
+          (should (equal (car warnings) (concat "Drover " (format left "telling peers"))))
+          (should (= (plist-get (drover-items--there told) :left) 3))
+          (should (= (cdr (drover-items-sessions-cut told 10 "in a quote")) 3))
+          (should (string-match-p "; and 3 more, left out$" (drover-items--quote-item told)))
+          ;; Ten or fewer: nothing told of it.
+          (let ((sessions (seq-take sessions 10)))
+            (should-not (plist-member (drover-remote-items--wire-item item sessions) :sx))))
+        (should (length= warnings 3))))))
+
+(ert-deftest drover-remote-items-test-watched-dropped ()
+  "Past the lists followed for peers, the one they read longest ago is followed no more, as warned once a while."
+  (let ((drover-remote-items--watched (make-hash-table :test #'equal))
+        (drover-error-interval 60)
+        (warnings nil))
+    (clrhash drover--errors-reported)
+    (cl-letf (((symbol-function 'drover-items-keep-fresh) #'ignore)
+              ((symbol-function 'drover-warn)
+               (lambda (format-string &rest arguments)
+                 (push (apply #'format-message format-string arguments) warnings))))
+      (dotimes (index (+ drover-remote-items-watched-limit 2))
+        (drover-remote-items--watch (cons 'fake (format "conv-%d" index))
+                                    (list :digest (format "d%d" index))
+                                    (format "List %d" index))
+        (puthash (cons 'fake (format "conv-%d" index))
+                 (plist-put (gethash (cons 'fake (format "conv-%d" index)) drover-remote-items--watched)
+                            :read (float index))
+                 drover-remote-items--watched))
+      (should (= (hash-table-count drover-remote-items--watched) drover-remote-items-watched-limit))
+      (should-not (gethash '(fake . "conv-0") drover-remote-items--watched))
+      (should-not (gethash '(fake . "conv-1") drover-remote-items--watched))
+      (should (equal warnings
+                     (list (concat "Drover no longer tells peers when the list of items of \"List 0\" changes: "
+                                   "it follows 100 lists for them at most, and they read that one longest ago")))))
+    (remove-hook 'drover-items-followed-functions #'drover-remote-items--followed-keys)))
+
 (ert-deftest drover-remote-items-test-nothing-loaded ()
   "A host keeping no list answers that it has none, loading nothing to keep one."
   (drover-remote-items-test-with nil

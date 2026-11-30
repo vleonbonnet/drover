@@ -82,7 +82,7 @@
 (require 'drover-handoff)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-items-list "drover-remote-items" (key))
@@ -842,6 +842,33 @@ does (see `drover-items--told-session')."
             (same (cons same (remq same serving)))
             (t (cons own serving))))))
 
+(defconst drover-items-sessions-told 10
+  "Sessions of an item told at most, in a quote and in a tool's answer.
+The others are left out, warned of, and counted where they are told
+\(see `drover-items-sessions-cut').")
+
+(defun drover-items-sessions-cut (item limit to)
+  "Return the first LIMIT sessions of ITEM and how many are left out, a cons.
+As (SESSIONS . LEFT), SESSIONS as `drover-items-sessions' orders them.
+LEFT counts those of ITEM past LIMIT and, for an item of another host's
+list, those its host left out telling it (its :left).  Leaving some of
+ITEM's out, warn, naming them and TO, where they are told, such as
+\"in a quote\", once per `drover-error-interval' for ITEM and TO."
+  (let* ((sessions (drover-items-sessions item))
+         (here (max 0 (- (length sessions) limit)))
+         (there (let ((left (plist-get (drover-items--there item) :left)))
+                  (if (natnump left) left 0))))
+    (when (> here 0)
+      (drover-warn-dropped
+       (list 'item-sessions to (plist-get item :id) (plist-get item :title)
+             (and (drover-session-backend (car sessions)) (drover-session-key (car sessions))))
+       "Drover left out %d of the %d sessions of item %s, \"%s\", %s: %s"
+       here (length sessions) (plist-get item :id)
+       (drover-bound-line (format "%s" (or (plist-get item :title) "")) 60)
+       to
+       (drover-dropped-names (mapcar #'drover-session-display-title (nthcdr limit sessions)))))
+    (cons (seq-take sessions limit) (+ here there))))
+
 (defun drover-items-taker (item)
   "Return the session ITEM went to, when another session took it, else nil.
 The first of its sessions (see `drover-items-sessions'), for an item
@@ -1058,9 +1085,11 @@ each on a line of its own under it, what it has of: its link, as the
 item holds it; its Org heading, a link to it by its ID; where it goes,
 when it leaves its session; the sessions
 that took it or serve its heading, each a link followed by its status;
-its next step; its note.  No icon, and nothing cut."
-  (let ((sessions (seq-take (drover-items-sessions item) 10))
-        (leaves (drover-items--leaves item)))
+its next step; its note.  No icon, and nothing cut but the sessions,
+`drover-items-sessions-told' at most, how many more told."
+  (let* ((cut (drover-items-sessions-cut item drover-items-sessions-told "in a quote"))
+         (sessions (car cut))
+         (leaves (drover-items--leaves item)))
     (string-join
      (delq nil
            (list (format "- Item %d, %s: %s" (plist-get item :id) (drover-items-item-status item)
@@ -1079,7 +1108,10 @@ its next step; its note.  No icon, and nothing cut."
                                   (concat ", " (drover-items--table-session taker))
                                 "")))
                  (and sessions
-                      (concat "  Sessions: " (mapconcat #'drover-items--table-session sessions "; ")))
+                      (concat "  Sessions: " (mapconcat #'drover-items--table-session sessions "; ")
+                              (if (> (cdr cut) 0)
+                                  (format "; and %d more, left out" (cdr cut))
+                                "")))
                  (when-let* ((next (plist-get item :next))
                              ((not (string-blank-p next))))
                    (concat "  Next: " (drover-items--quote-line next)))
