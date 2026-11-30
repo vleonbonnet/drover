@@ -2294,6 +2294,42 @@ another session showing only once it was hidden and shown again."
         (should (equal (reverse offered) '("work.org/Gone/" nil)))
         (should (equal drover-handoff-place-history '("work.org")))))))
 
+(ert-deftest drover-items-test-places-kept ()
+  "The places chosen are kept in drover's state directory: after a restart the last is offered first."
+  (drover-items-test-with-org
+    (drover-test-with-state
+      (let ((drover-handoff--places-read nil)
+            (offered nil))
+        (cl-letf (((symbol-function 'org-refile-get-location)
+                   (lambda (&rest _)
+                     (push (car org-refile-history) offered)
+                     (list "work.org/Projects/Drover/" file nil
+                           (with-current-buffer (find-buffer-visiting file)
+                             (goto-char (point-min))
+                             (search-forward "** Drover")
+                             (copy-marker (line-beginning-position)))))))
+          (drover-handoff-read-place "Where")
+          (should (file-exists-p (drover-handoff-places-file)))
+          ;; Another Emacs: nothing in memory, the file read as a place is first read.
+          (let ((drover-handoff-place-history nil)
+                (drover-handoff-places nil)
+                (drover-handoff--places-read nil))
+            (setq offered nil)
+            (drover-handoff-read-place "Where")
+            (should (equal offered '("work.org/Projects/Drover/")))
+            (should (equal drover-handoff-places '((:id "PLACE-DROVER" :name "work.org/Projects/Drover")))))
+          ;; A file that does not read is told of, and taken for none.
+          (let ((drover-handoff-place-history nil)
+                (drover-handoff-places nil)
+                (drover-handoff--places-read nil)
+                (warnings nil))
+            (with-temp-file (drover-handoff-places-file) (insert "(:version 99"))
+            (cl-letf (((symbol-function 'drover-warn)
+                       (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) warnings))))
+              (drover-handoff--places-load))
+            (should-not drover-handoff-place-history)
+            (should (string-prefix-p "The places chosen for headings were not read" (car warnings)))))))))
+
 (ert-deftest drover-items-test-place-id-written ()
   "A heading chosen as a place without an ID gets one, its file saved; nothing else changes."
   (drover-items-test-with-org

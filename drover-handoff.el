@@ -138,9 +138,9 @@ which a session just started may not have yet; past that, its key.")
 (defvar drover-handoff-place-history nil
   "The places chosen for headings, newest first, as Org's refile names them.
 The first is offered as the default of the next place read, for the
-items of a list saved for later (see `drover-handoff-read-place').
-Add it to `savehist-additional-variables' to keep them from one Emacs
-session to the next.")
+items of a list saved for later (see `drover-handoff-read-place').  Kept
+from one Emacs session to the next in `drover-state-directory' (see
+`drover-handoff-places-file').")
 
 (defconst drover-handoff-place-history-length 30
   "Places `drover-handoff-place-history' keeps at most.")
@@ -151,15 +151,69 @@ session to the next.")
 it.  What this host offers a host that cannot read a place as Org's
 refile reads one, such as a phone (see `drover-handoff-note-place').")
 
+(defconst drover-handoff--places-version 1
+  "Version of the format of the file of the places chosen for headings.")
+
+(defvar drover-handoff--places-read nil
+  "The file of the places chosen last read, or nil before it is.")
+
+(defun drover-handoff-places-file ()
+  "Return the file of the places chosen for headings, in the state directory.
+It is in `drover-state-directory', and holds both
+`drover-handoff-place-history' and `drover-handoff-places', so that the
+place chosen last is offered first after a restart too."
+  (expand-file-name "handoff-places.eld" drover-state-directory))
+
+(defun drover-handoff--places-load ()
+  "Read the places chosen for headings from their file, once per file.
+What it holds comes after what was chosen since this Emacs started.  A
+file that does not read is told of, and its places are not taken."
+  (let ((file (drover-handoff-places-file)))
+    (unless (equal drover-handoff--places-read file)
+      (setq drover-handoff--places-read file)
+      (condition-case err
+          (let ((history nil)
+                (places nil))
+            (dolist (entry (drover-read-data file drover-handoff--places-version :places))
+              (let ((name (and (plistp entry) (plist-get entry :name))))
+                (when (stringp name)
+                  (pcase (plist-get entry :list)
+                    ('history (push name history))
+                    ('places (when (stringp (plist-get entry :id))
+                               (push (list :id (plist-get entry :id) :name name) places)))))))
+            (setq drover-handoff-place-history
+                  (seq-take (seq-uniq (append drover-handoff-place-history (nreverse history)))
+                            drover-handoff-place-history-length)
+                  drover-handoff-places
+                  (seq-take (seq-uniq (append drover-handoff-places (nreverse places))
+                                      (lambda (a b) (equal (plist-get a :id) (plist-get b :id))))
+                            drover-handoff-place-history-length)))
+        (error (drover-warn "The places chosen for headings were not read from %s: %s"
+                            (abbreviate-file-name file) (drover-error-message err)))))))
+
+(defun drover-handoff--places-save ()
+  "Write the places chosen for headings to their file, or warn that it cannot."
+  (condition-case err
+      (drover-write-data (drover-handoff-places-file) "Places chosen for headings" drover-handoff--places-version
+                         :places (append (mapcar (lambda (name) (list :list 'history :name name))
+                                                 drover-handoff-place-history)
+                                         (mapcar (lambda (place)
+                                                   (list :list 'places :id (plist-get place :id)
+                                                         :name (plist-get place :name)))
+                                                 drover-handoff-places)))
+    (error (drover-warn "The places chosen for headings were not kept: %s" (drover-error-message err)))))
+
 (defun drover-handoff-note-place (place)
   "Note PLACE, a heading chosen as a place, among `drover-handoff-places'.
 PLACE is what `drover-handoff-read-place' returns; the top of a file,
-which has no ID, is not noted."
+which has no ID, is not noted.  The places are kept in their file."
   (when-let* ((id (plist-get place :id)))
+    (drover-handoff--places-load)
     (setq drover-handoff-places
           (seq-take (cons (list :id id :name (plist-get place :name))
                           (seq-remove (lambda (other) (equal (plist-get other :id) id)) drover-handoff-places))
-                    drover-handoff-place-history-length))))
+                    drover-handoff-place-history-length))
+    (drover-handoff--places-save)))
 
 ;;;; Places of headings
 
@@ -226,6 +280,7 @@ finds a place by its ID, the top of a file, is refused, and asked again,
 saying why; so is the place offered when it is no longer one."
   (require 'org-refile)
   (require 'drover-task)
+  (drover-handoff--places-load)
   (let* ((buffer (drover-handoff--place-buffer session))
          (targets (if buffer
                       org-refile-targets
@@ -247,6 +302,7 @@ saying why; so is the place offered when it is no longer one."
                                 (setq why (format "%s is no longer a place" offered)
                                       drover-handoff-place-history (delete offered drover-handoff-place-history)
                                       offered nil)
+                                (drover-handoff--places-save)
                                 nil)
                             (signal (car err) (cdr err)))))))
         (when location
@@ -256,7 +312,8 @@ saying why; so is the place offered when it is no longer one."
             (drover-handoff-note-place place)
             (setq drover-handoff-place-history
                   (seq-take (cons (car location) (delete (car location) drover-handoff-place-history))
-                            drover-handoff-place-history-length))))))
+                            drover-handoff-place-history-length))
+            (drover-handoff--places-save)))))
     place))
 
 ;;;; The agent writes the prompt
