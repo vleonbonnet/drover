@@ -573,6 +573,19 @@ an explicitly chosen serving provider adds :provider."
                   (and drover-prompt-model-selection '(:selection t))))
       (list :agent nil :model nil :variant nil))))
 
+(defun drover-prompt--target-directory (target &optional buffer)
+  "Return the directory whose offering TARGET's options resolve against.
+TARGET is a session or a new-target plist: a session's own directory,
+else where a new session of the prompt BUFFER would start, on its host
+for another host's.  BUFFER defaults to the prompt buffer."
+  (let ((session (and (drover-session-p target) target))
+        (host (if (drover-session-p target) (drover-session-host target) (plist-get target :host)))
+        (buffer (or buffer (drover-prompt-buffer))))
+    (or (and session (drover-session-directory session))
+        (and buffer (if host (drover-prompt--host-default-directory host buffer)
+                      (buffer-local-value 'default-directory buffer)))
+        default-directory)))
+
 (defun drover-prompt--resolve (target current options &optional buffer)
   "Resolve OPTIONS for TARGET, whose running options are CURRENT.
 TARGET is a session or a new-target plist.  BUFFER supplies defaults
@@ -581,18 +594,18 @@ and the directory for a new session.  Return the result of
 The engine's models are read only when OPTIONS choose a model, a
 provider or an effort, which `drover-selection-resolve' checks against
 them: the target picker resolves every candidate, and Claude Code's
-models, made from every live shell's, took 30 ms each time.  Read at
-once (see `drover-models-at-once'), they may lack the models still on
-their way to this host (see `drover-models-coming-p'): a failure then
-carries :coming t, as it may not hold once they come."
+models, made from every live shell's, took 30 ms each time.  A
+failure carries :coming t when it may not hold once the models come:
+another host has not told them in that directory yet, or, read at once
+(see `drover-models-at-once'), this host's are still on their way (see
+`drover-models-coming-p')."
   (let* ((session (and (drover-session-p target) target))
          (engine (if session (drover-session-engine session) (plist-get target :engine)))
          (host (if session (drover-session-host session) (plist-get target :host)))
          (buffer (or buffer (drover-prompt-buffer)))
-         (directory (or (and session (drover-session-directory session))
-                        (and buffer (if host (drover-prompt--host-default-directory host buffer)
-                                      (buffer-local-value 'default-directory buffer))) default-directory))
-         (entry (and host (alist-get engine (drover-prompt--host-engines host directory))))
+         (directory (drover-prompt--target-directory target buffer))
+         (engines (and host (drover-prompt--host-engines host directory)))
+         (entry (alist-get engine engines))
          (chosen (seq-some (lambda (key) (plist-get options key)) '(:model :provider :variant)))
          (models (cond (host (plist-get entry :models))
                        (chosen (drover--engine-models engine directory))))
@@ -606,8 +619,10 @@ carries :coming t, as it may not hold once they come."
                                 (drover-backend-call session :settable) '(:agent :model :variant)))
                      t))
          (resolved (drover-selection-resolve engine options current models settable)))
-    (when (and drover-models-at-once chosen (not host) (plist-get resolved :failure)
-               (drover-models-coming-p engine directory))
+    (when (and chosen (plist-get resolved :failure)
+               (if host
+                   (null engines)
+                 (and drover-models-at-once (drover-models-coming-p engine directory))))
       (setq resolved (plist-put resolved :coming t)))
     (when (and (not session) (not host) (not (plist-get resolved :failure)))
       (let ((native (plist-get resolved :options)))
@@ -619,7 +634,17 @@ carries :coming t, as it may not hold once they come."
 (defun drover-prompt-options-for (session options &optional _warn)
   "Return OPTIONS resolved for SESSION, or signal why they cannot apply.
 The optional _WARN is accepted for callers of the former best-effort
-filter.  Explicit choices are never discarded."
+filter.  Explicit choices are never discarded.  For a session of
+another host, a model, provider or effort chosen is resolved against
+what the host offers in its directory, waited for
+`drover-prompt-host-timeout' seconds at most when not told yet, such
+as just after the host connected again."
+  (when-let* ((host (drover-session-host session))
+              ((seq-some (lambda (key) (plist-get options key)) '(:model :provider :variant)))
+              (directory (drover-prompt--target-directory session))
+              ((not (drover-prompt--host-engines host directory drover-prompt-host-timeout))))
+    (user-error "%s did not tell its models in %s; the prompt stays"
+                (drover-prompt--host-label host) directory))
   (let* ((current (and (drover-supports-p session :options) (drover-backend-call session :options)))
          (resolved (drover-prompt--resolve session current options)))
     (when-let* ((failure (plist-get resolved :failure)))
@@ -2479,8 +2504,8 @@ An annotation shows the status of a session, after it the archive's
 glyph for an archived one, its backend and engine, the model and
 variant it would run with the prompt's choices, computed anew each time
 so that choices made in the picker show, or that its host has not told
-yet what it offers, or this host its models, its directory and why it
-has its status.  The models are read at once (see
+yet what it offers or its models, or this host its models, its
+directory and why it has its status.  The models are read at once (see
 `drover-models-at-once'), as the picker annotates at each key."
   (let ((width (apply #'max 0 (mapcar (lambda (candidate) (string-width (car candidate)))
                                       candidates))))
@@ -2516,8 +2541,11 @@ has its status.  The models are read at once (see
   "Return the predicate keeping CANDIDATES that can honor the prompt's choices.
 A new session of another host that has not told yet what it offers is
 kept, as it may (see `drover-prompt--host-untold-p'): sending to it
-waits for what it offers.  So is a candidate of this host whose models
-are on their way (see `drover-models-coming-p'): the predicate reads
+waits for what it offers.  So is a running session of another host
+whose models there it has not told yet: drover forgets what a host
+told whenever its connection closes, and its sessions vanished from
+the picker until it told again.  So is a candidate of this host whose
+models are on their way (see `drover-models-coming-p'): the predicate reads
 them at once (see `drover-models-at-once'), since Vertico filters
 under `while-no-input' at each key, and a catalog waited for in one
 candidate left the picker empty; sending waits for them."
