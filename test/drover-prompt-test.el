@@ -2068,6 +2068,58 @@ and `picker-metadata' the completion metadata."
       (drover-prompt-hosts-told)
       (should (= refreshed 2)))))
 
+(ert-deftest drover-prompt-test-host-session-untold ()
+  "Another host's running session is kept while its models there are untold.
+drover forgets what a host told whenever its connection closes: its 50
+sessions vanished from the picker with a model chosen until it told
+again, and sending to one failed at once.  Sending now waits for them."
+  (drover-prompt-test-with
+    (let* ((deep (drover-test-model "deep" :provider-id "acme" :name "Deep"))
+           (fast (drover-test-model "fast" :provider-id "acme" :name "Fast"))
+           (session (drover-test-session "r" :host "core" :engine 'fake :directory "/there/"))
+           (offers 'untold)
+           (waits nil)
+           (drover-prompt-remote-functions
+            (list :targets (lambda (&optional _wait) nil)
+                  :label (lambda (host) (capitalize host))
+                  :catalog (lambda (_host _local directory &optional wait)
+                             (push (list directory wait) waits)
+                             (unless (eq offers 'untold)
+                               (list :engines (list (list 'fake :models offers :default (list :model fast))))))
+                  :default-directory (lambda (&rest _) "/there/"))))
+      (with-current-buffer (drover-prompt-buffer t)
+        (setq drover-prompt-picked-model (drover-model-create :id "acme/deep" :name "Deep")
+              drover-prompt-model-selection t))
+      (let* ((candidates (drover-prompt--candidates (list (list session)) nil))
+             (name (caar candidates))
+             (predicate (drover-prompt--target-predicate candidates))
+             (annotate (drover-prompt--annotator candidates)))
+        (should (funcall predicate name))
+        (should (string-search "what it runs not told yet" (funcall annotate name)))
+        ;; Sending waits for them, then says they did not come.
+        (setq waits nil)
+        (should (string-match-p "Core did not tell its models in /there/"
+                                (cadr (should-error (drover-prompt-options-for
+                                                     session (drover-prompt-explicit-options))
+                                                    :type 'user-error))))
+        (should (equal waits (list (list "/there/" drover-prompt-host-timeout))))
+        ;; Told without the model: hidden.
+        (setq offers (list fast))
+        (should-not (funcall predicate name))
+        ;; Told with it: kept, and resolved.
+        (setq offers (list fast deep))
+        (should (funcall predicate name))
+        (should (string-search "Deep" (funcall annotate name)))
+        (should (eq (plist-get (drover-prompt-options-for session (drover-prompt-explicit-options)) :model) deep))
+        ;; Without a choice, nothing is waited for nor said untold.
+        (setq offers 'untold waits nil)
+        (with-current-buffer (drover-prompt-buffer)
+          (setq drover-prompt-picked-model nil drover-prompt-model-selection nil))
+        (should (funcall predicate name))
+        (should-not (string-search "not told yet" (or (funcall annotate name) "")))
+        (should-not (plist-get (drover-prompt-options-for session (drover-prompt-explicit-options)) :model))
+        (should-not (seq-find #'cadr waits))))))
+
 (ert-deftest drover-prompt-test-picker-follows-models ()
   "Models arriving while the picker is open show the new sessions they let honor the choices."
   (drover-prompt-test-with
