@@ -117,10 +117,16 @@ As this host spells them, such as \"~/work/automation/\"."
 
 (defconst drover-prompts--injected-regexp
   (concat "\\`[ \t\n]*\\(?:<[a-z_-]+\\|# AGENTS\\.md instructions\\|Base directory for this skill"
-          "\\|This session is being continued\\|Your response above was stopped\\)")
+          "\\|This session is being continued\\|Your response above was stopped"
+          "\\|Another Claude session sent a message:\\)")
   "Regexp matching the start of a text engines add as the user's.
-Context such as a <system-reminder>, a skill's body or the summary a
-compaction left: no prompt of the user's.")
+Context such as a <system-reminder>, a skill's body, the summary a
+compaction left, or a message another session of an agent team sent:
+no prompt of the user's.  For Claude Code's records that tell who
+wrote them, their fields decide (see `drover-prompts--claude-added-p').")
+
+(defconst drover-prompts--pasted-regexp "</?pasted_content\\(?: [^>\n]*\\)?>\n?"
+  "Regexp matching the tags Claude Code wraps around text pasted into its prompt.")
 
 ;;;; Prompts
 
@@ -288,11 +294,30 @@ of the period comes; or nil."
      ((alist-get 'isSidechain record) nil)
      ((member (alist-get 'entrypoint record) '("sdk-cli" "sdk-py")) nil)
      (t
-      (when-let* ((text (drover-claude-code--prompt-p record))
-                  ((not (string-match-p drover-prompts--injected-regexp text)))
+      (when-let* ((typed (drover-claude-code--prompt-p record))
+                  ;; Text pasted is the user's: what it opens with tells.
+                  (text (replace-regexp-in-string drover-prompts--pasted-regexp "" typed t t))
+                  ((not (drover-prompts--claude-added-p record text)))
                   (bounded (drover-prompts--bound text)))
         (list (list :y "user" :x (car bounded) :c (cdr bounded) :t time
                     :d (alist-get 'cwd record))))))))
+
+(defun drover-prompts--claude-added-p (record text)
+  "Return non-nil when Claude Code added RECORD, of TEXT, as the user's.
+By its fields, when it has them: a turn the host made up (turnOrigin
+host_synthetic), one of the system (promptSource system), or one of
+another origin than the user's, such as a task's notification or a
+peer's message (origin's kind); a record whose origin is the user's
+is the user's, whatever its text begins with, such as text pasted.
+Otherwise by the opening of TEXT (`drover-prompts--injected-regexp'):
+the messages of an agent team's teammates come without these fields."
+  (let ((origin (alist-get 'origin record)))
+    (cond
+     ((equal (alist-get 'turnOrigin record) "host_synthetic") t)
+     ((equal (alist-get 'promptSource record) "system") t)
+     ((and (consp origin) (stringp (alist-get 'kind origin)))
+      (not (equal (alist-get 'kind origin) "human")))
+     (t (string-match-p drover-prompts--injected-regexp text)))))
 
 (defun drover-prompts--codex-prompt (record since until)
   "Return what Codex's RECORD tells of the prompts from SINCE to UNTIL.

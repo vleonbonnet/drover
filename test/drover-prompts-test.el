@@ -226,6 +226,70 @@ SINCE and UNTIL default to the period of the tests, a day from its base."
       (should (equal (drover-prompts-test-texts (drover-prompts-test-collect))
                      '("Shared prompt" "Only in the fork"))))))
 
+(defconst drover-prompts-test--teammate
+  (concat "Another Claude session sent a message:\n"
+          "<teammate-message teammate_id=\"dns-postmortems\" color=\"blue\">\n"
+          "Done: the postmortems are written.\n</teammate-message>\n\n"
+          "This came from another Claude session — not typed by your user, but very likely working on their behalf.")
+  "A teammate's message, as Claude Code 2.1 records it for the session of its team's lead.")
+
+(defun drover-prompts-test--claude-record (id directory time content &rest fields)
+  "Return a record of the user of conversation ID in DIRECTORY at TIME saying CONTENT.
+FIELDS, a plist, are the members Claude Code 2.1.330 adds after its
+time, such as :origin and :promptSource."
+  (apply #'drover-fixture-line
+         :parentUuid :null :isSidechain :false :promptId (concat "prompt-" id)
+         :type "user" :message (list :role "user" :content content)
+         :uuid (format "%s-x%d" id (truncate time)) :timestamp (drover-fixture-time time)
+         (append fields
+                 (list :userType "external" :entrypoint "cli" :cwd directory :sessionId id
+                       :version "2.1.330" :gitBranch "main"))))
+
+(ert-deftest drover-prompts-test-claude-code-added ()
+  "What Claude Code adds as the user is left out; what the user typed stays, whatever it quotes.
+By the fields of a record when it has them, else by its opening: a
+teammate's message has none.  The line check parses every one of them."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (id drover-prompts-test--claude)
+           (directory (expand-file-name "repo/" home))
+           (typed (list :origin (list :kind "human") :promptSource "typed" :turnOrigin "human"))
+           (lines (list
+                   ;; Added: a teammate's message, a task's notification, a peer's, a turn the host made up.
+                   (drover-fixture-claude-user id directory (+ base 1) drover-prompts-test--teammate)
+                   (drover-prompts-test--claude-record
+                    id directory (+ base 2) "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>"
+                    :origin (list :kind "task-notification") :promptSource "system" :turnOrigin "task_notification")
+                   (drover-prompts-test--claude-record
+                    id directory (+ base 3) "A peer's report, told without a tag"
+                    :origin (list :kind "peer") :promptSource "system" :turnOrigin "peer")
+                   (drover-prompts-test--claude-record
+                    id directory (+ base 4) "Background (from the session that started this one):\nThe service spins."
+                    :promptSource "sdk" :turnOrigin "host_synthetic")
+                   ;; Typed: mentioning a teammate's message, quoting one, pasting text.
+                   (drover-fixture-claude-user id directory (+ base 5)
+                                               "Why do lines saying \"Another Claude session sent a message:\" count as mine?")
+                   (apply #'drover-prompts-test--claude-record id directory (+ base 6)
+                          (concat drover-prompts-test--teammate "\n\nWhat did it mean?") typed)
+                   (apply #'drover-prompts-test--claude-record id directory (+ base 7)
+                          "<pasted_content id=\"16e6\">\nFrom buffer *notes* line 3:\n```\nq\n```\n\nyes\n</pasted_content id=\"16e6\">"
+                          typed)
+                   ;; Pasted, as Claude Code recorded it before it told its origin.
+                   (drover-fixture-claude-user id directory (+ base 8)
+                                               "<pasted_content id=\"7b51\">\nFrom agent session A:\nDone.\n</pasted_content id=\"7b51\">")
+                   ;; A tag the user typed, its origin told.
+                   (apply #'drover-prompts-test--claude-record id directory (+ base 9) "<b>Bold</b> is what I meant" typed))))
+      (dolist (line lines)
+        (should (drover-prompts--claude-candidate-p (encode-coding-string (string-trim-right line) 'utf-8))))
+      (drover-fixture-claude id directory :start (- base 100) :prompt "Before the period")
+      (apply #'drover-fixture-claude-append (drover-fixture-claude-file id directory) lines)
+      (should (equal (drover-prompts-test-texts (drover-prompts-test-collect))
+                     (list "Why do lines saying \"Another Claude session sent a message:\" count as mine?"
+                           (concat drover-prompts-test--teammate "\n\nWhat did it mean?")
+                           "From buffer *notes* line 3:\n```\nq\n```\n\nyes"
+                           "From agent session A:\nDone."
+                           "<b>Bold</b> is what I meant"))))))
+
 (ert-deftest drover-prompts-test-codex ()
   "Codex's prompts of the period, those of the user's conversations alone."
   (drover-prompts-test-with
