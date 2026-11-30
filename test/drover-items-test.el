@@ -190,11 +190,13 @@ ITEMS is a list of alists, as JSON objects arrive."
     (should (equal (with-temp-buffer (insert-file-contents (drover-items-file)) (buffer-string))
                    "(:version 99 :lists nil)"))))
 
-;;;; Lists of any length
+;;;; Lists of any length, kept as long as their sessions
 
-;; A list held 100 items at most.  An agent given more than 100 items
-;; merged some to fit, and the user lost items unsaid.  Nothing counts
-;; the items of a list any more.
+;; A list held 100 items at most, and 200 lists were kept, those changed
+;; last.  An agent given more than 100 items merged some to fit, and the
+;; user lost items unsaid.  Nothing counts items nor lists any more: a
+;; list goes with its session, deleted, or archived for
+;; `drover-items-archived-days' days.
 
 (defun drover-items-test-many (from to)
   "Return items numbered FROM to TO as an agent gives them, in every status."
@@ -204,6 +206,12 @@ ITEMS is a list of alists, as JSON objects arrive."
               (next . ,(format "Step %d" number))
               (note . ,(format "Note %d\nsecond line" number))))
           (number-sequence from to)))
+
+(defun drover-items-test-kept-keys ()
+  "Return the keys of the lists kept, as their file holds them, sorted by identifier."
+  (setq drover-items--table nil)
+  (sort (hash-table-keys (drover-items--table-lists (drover-items-load)))
+        :key (lambda (key) (format "%s" (cdr key)))))
 
 (ert-deftest drover-items-test-hundreds-of-items ()
   "A list holds as many items as it is given: each is kept, through the tool, the file and a restart."
@@ -251,6 +259,179 @@ ITEMS is a list of alists, as JSON objects arrive."
     (let ((answer (drover-items-test-set '(((title . "Alone") (status . "open"))) "fake/other")))
       (should (equal (alist-get 'count answer) 1))
       (should-not (assq 'table_left_out answer)))))
+
+(ert-deftest drover-items-test-every-list-kept ()
+  "No list goes for the number of lists kept, nor for a session drover does not find."
+  (drover-items-test-with-tools
+    (make-directory drover-state-directory t)
+    (drover-write-data (drover-items-file) "Lists" drover-items--version :lists
+                       (mapcar (lambda (number)
+                                 (list :key (cons 'fake (format "conv-%d" number)) :next 2 :updated (float number)
+                                       :title (format "Session %d" number)
+                                       :items (list (list :id 1 :title (format "Item of %d" number) :status 'open))))
+                               (number-sequence 1 450)))
+    (should (length= (drover-items-test-kept-keys) 450))
+    ;; A list changing writes the file: every list is in it still.
+    (drover-items-test-set '(((title . "Mine") (status . "open"))))
+    (should (length= (drover-items-test-kept-keys) 451))
+    ;; Their conversations are closed, and no backend told of them: years later, they are kept.
+    (should-not (drover-items-sweep (+ (float-time) (* 1000 86400.0))))
+    (should (length= (drover-items-test-kept-keys) 451))))
+
+(defun drover-items-test-give (id updated)
+  "Give the conversation conv-ID a list of one item, changed last at UPDATED; return its key."
+  (let* ((session (drover-test-session id :engine 'fake :engine-id (concat "conv-" id)))
+         (key (drover-items--key session)))
+    (drover-items-set session (list (list :title (concat "Item of " id) :status 'open)))
+    (let ((lists (drover-items--table-lists (drover-items-load))))
+      (puthash key (plist-put (gethash key lists) :updated updated) lists))
+    (drover-items--save)
+    key))
+
+(ert-deftest drover-items-test-let-go-archived ()
+  "A list goes once its session has been archived for `drover-items-archived-days' days, and not before."
+  (drover-items-test-with-tools
+    (let* ((now (float-time))
+           (day 86400.0)
+           (long-ago (- now (* 120 day)))
+           (changed nil)
+           (messages nil)
+           (drover-items-changed-hook (list (lambda (key) (push key changed))))
+           (archived (lambda (id time &rest properties)
+                       (apply #'drover-test-session id :engine 'fake :engine-id (concat "conv-" id)
+                              :archived time properties))))
+      (dolist (id '("me" "old" "recent" "untimed" "own" "unknown"))
+        (drover-items-test-give id long-ago))
+      ;; Changed ten days ago, its session archived long before.
+      (drover-items-test-give "changed" (- now (* 10 day)))
+      (setq drover-test-sessions
+            (list (drover-test-session "me" :engine 'fake :engine-id "conv-me" :directory directory)
+                  (funcall archived "old" (- now (* 100 day)))
+                  (funcall archived "recent" (- now (* 30 day)))
+                  (funcall archived "changed" (- now (* 100 day)))
+                  ;; Archived, its backend not telling when.
+                  (funcall archived "untimed" t)))
+      ;; One drover archived itself, which no backend follows any more.
+      (drover--archive-put '(fake . "conv-own") (list :time (- now (* 100 day)) :backend 'fake :title "Session own"))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (setq changed nil)
+      (cl-letf (((symbol-function 'drover-message)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) messages))))
+        ;; Told to keep them for good, drover lets none go.
+        (let ((drover-items-archived-days nil))
+          (should-not (drover-items-sweep now)))
+        (should (length= (drover-items-test-kept-keys) 7))
+        ;; Archived 100 days ago, by its backend or by drover: gone.  Archived 30 days ago, live,
+        ;; not found, or its list changed since: kept.
+        (should (equal (sort (drover-items-sweep now) :key #'cdr)
+                       '((fake . "conv-old") (fake . "conv-own"))))
+        (should (equal (sort (copy-sequence changed) :key #'cdr) '((fake . "conv-old") (fake . "conv-own"))))
+        (should (length= messages 1))
+        (should (string-match-p "\\`Let go the lists of items of Session o[a-z]+, Session o[a-z]+: archived for 90 days\\'"
+                                (car messages)))
+        ;; The file holds the others, as an Emacs starting reads it.
+        (should (equal (drover-items-test-kept-keys)
+                       '((fake . "conv-changed") (fake . "conv-me") (fake . "conv-recent")
+                         (fake . "conv-unknown") (fake . "conv-untimed"))))
+        ;; A session archived at a time unknown counts from the look that first found it so.
+        (should (equal (plist-get (drover-items--list '(fake . "conv-untimed")) :archived-seen) now))
+        (should-not (plist-get (drover-items--list '(fake . "conv-recent")) :archived-seen))
+        ;; Nothing more goes the day before the 90th, of the session archived 30 days ago.
+        (should-not (drover-items-sweep (+ now (* 59 day))))
+        ;; Sixty-one days later it does; the list changed ten days ago has twenty days left.
+        (should (equal (drover-items-sweep (+ now (* 61 day))) '((fake . "conv-recent"))))
+        (should-not (drover-items-sweep (+ now (* 79 day))))
+        (should (equal (drover-items-sweep (+ now (* 81 day))) '((fake . "conv-changed"))))
+        ;; The session of unknown time, restored then archived again: its days start again.
+        (setq drover-test-sessions
+              (list (car drover-test-sessions)
+                    (drover-test-session "untimed" :engine 'fake :engine-id "conv-untimed")))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (should-not (drover-items-sweep (+ now (* 91 day))))
+        (should-not (plist-get (drover-items--list '(fake . "conv-untimed")) :archived-seen))
+        (setq drover-test-sessions (list (car drover-test-sessions) (funcall archived "untimed" t)))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (should-not (drover-items-sweep (+ now (* 100 day))))
+        (should-not (drover-items-sweep (+ now (* 189 day))))
+        (should (equal (drover-items-sweep (+ now (* 191 day))) '((fake . "conv-untimed"))))
+        ;; The live session's list and the one of a conversation not found are there for good.
+        (should-not (drover-items-sweep (+ now (* 5000 day))))
+        (should (equal (drover-items-test-kept-keys) '((fake . "conv-me") (fake . "conv-unknown"))))
+        ;; A shorter time is the user's to choose.
+        (setq drover-test-sessions (list (funcall archived "me" (- now day))))
+        (drover-backend-changed 'fake)
+        (drover-changed-now)
+        (let ((drover-items-archived-days 0))
+          (should (equal (drover-items-sweep now) '((fake . "conv-me")))))))))
+
+(ert-deftest drover-items-test-let-go-looked-for ()
+  "The look for the lists to let go fetches the archived sessions first, and waits for them."
+  (drover-items-test-with-tools
+    (let* ((now (float-time))
+           (pending nil)
+           (fetched nil)
+           (drover-items--sweep-waiting nil))
+      (unwind-protect
+          (cl-letf (((symbol-function 'drover-keep-fetched) (lambda (kinds &optional age) (push (list kinds age) fetched)))
+                    ((symbol-function 'drover-fetch-pending-p) (lambda (&optional _within) pending))
+                    ((symbol-function 'drover-message) #'ignore))
+            ;; No list, then the list of a live session alone: nothing is fetched.
+            (drover-items--sweep-look)
+            (drover-items-test-give "me" (- now (* 120 86400.0)))
+            (drover-items--sweep-look)
+            (should-not fetched)
+            (should-not drover-items--sweep-waiting)
+            ;; A list whose conversation no live session shows: the archived sessions are asked for.
+            (drover-items-test-give "old" (- now (* 120 86400.0)))
+            (setq pending t)
+            (drover-items--sweep-look)
+            (should (equal fetched (list (list '(archived) drover-items-archived-fetch-age))))
+            (should (timerp drover-items--sweep-waiting))
+            (should (drover-items--list '(fake . "conv-old")))
+            ;; They arrive: its session was archived long ago.
+            (setq drover-test-sessions
+                  (append drover-test-sessions
+                          (list (drover-test-session "old" :engine 'fake :engine-id "conv-old"
+                                                     :archived (- now (* 100 86400.0))))))
+            (drover-backend-changed 'fake)
+            (drover-changed-now)
+            (setq pending nil)
+            (should (drover-items-test-until (lambda () (null (drover-items--list '(fake . "conv-old")))) 10))
+            (should-not drover-items--sweep-waiting)
+            (should (drover-items--list '(fake . "conv-me"))))
+        (when (timerp drover-items--sweep-waiting)
+          (cancel-timer drover-items--sweep-waiting))))))
+
+(ert-deftest drover-items-test-let-go-deleted ()
+  "A list goes with its session deleted for good, by drover or by something a backend tells of."
+  (drover-items-test-with-tools
+    (let* ((changed nil)
+           (drover-items-changed-hook (list (lambda (key) (push key changed)))))
+      (drover-items-test-set (drover-items-test-many 1 120))
+      (drover-items-test-set '(((title . "Theirs") (status . "open"))) "fake/other")
+      (drover-items-test-give "third" (float-time))
+      (should (equal (drover-items-test-kept-keys) '((fake . "conv-me") (fake . "conv-other") (fake . "conv-third"))))
+      (setq changed nil)
+      ;; Drover deletes a session: its list goes, in the file too, and the others stay.
+      (drover-delete-session (drover-index-session '(fake . "other")))
+      (should (equal (assq :delete drover-test-calls) '(:delete "other")))
+      (should (equal changed '((fake . "conv-other"))))
+      (should-not (drover-items--list '(fake . "conv-other")))
+      (should (equal (drover-items-test-kept-keys) '((fake . "conv-me") (fake . "conv-third"))))
+      (should (length= (plist-get (drover-items--list '(fake . "conv-me")) :items) 120))
+      ;; A backend tells that something else deleted a conversation, one no session shows.
+      (drover-note-deleted '(fake . "conv-third"))
+      (should (equal (drover-items-test-kept-keys) '((fake . "conv-me"))))
+      ;; One without a list, or told twice, changes nothing; nor does a session of another host.
+      (setq changed nil)
+      (drover-note-deleted '(fake . "conv-third"))
+      (drover-note-deleted '(fake . "conv-nobody"))
+      (drover-note-deleted '(remote:core . (fake . "conv-me")))
+      (should-not changed)
+      (should (equal (drover-items-test-kept-keys) '((fake . "conv-me")))))))
 
 ;;;; The tools
 

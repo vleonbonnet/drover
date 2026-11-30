@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 44
+(defconst drover-core-generation 45
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -8777,11 +8777,30 @@ its current title as the default."
                  (list session title)))
   (drover-backend-call session :rename title))
 
+(defvar drover-conversation-deleted-functions nil
+  "Abnormal hook run with the key of a conversation deleted for good.
+The key of the conversation of a session of this host (see
+`drover--conversation-key'), or the key here of a session of another
+host, which its host deleted.  For what drover keeps of a conversation
+beside its session, to let it go with it, as the list of its items.
+Run by `drover-note-deleted'.")
+
+(defun drover-note-deleted (key)
+  "Note that the conversation KEY was deleted for good, whatever deleted it.
+KEY is as `drover-conversation-deleted-functions' takes it.  Drover's
+own deletion of a session notes it (see `drover-delete-session'); a
+backend whose engine tells that something else deleted a conversation
+notes it too, as OpenCode's service tells of a session any of its
+clients deleted.  Noted twice, a deletion does nothing the second time."
+  (drover-run-hook-reporting 'drover-conversation-deleted-functions key))
+
 (defun drover-delete-session (session &optional then else)
   "Delete SESSION for good through its backend, without asking.
 Drover then forgets it: the records of it fetched as older or archived,
-and its conversation in drover's own archive.  THEN, if any, is called
-with no argument once SESSION is deleted; ELSE with a message, if the
+its conversation in drover's own archive, and what its modules keep of
+the conversation (see `drover-conversation-deleted-functions').  THEN,
+if any, is called with no argument once SESSION is deleted; ELSE with a
+message, if the
 backend refused, which is otherwise told as a warning.  A backend
 confirming deletions (:delete-confirms) tells later.  Once deleted, what
 its engine leaves of the conversation is too (see
@@ -8797,6 +8816,9 @@ its engine leaves of the conversation is too (see
          (drover--archive-forget session)
          (drover--close-cancel session)
          (drover--archive-changed session)
+         (drover-note-deleted (if (drover-session-host session)
+                                  (drover-session-key session)
+                                (drover--conversation-key session)))
          (when then
            (funcall then))))
      (lambda (message)

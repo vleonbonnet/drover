@@ -1052,7 +1052,9 @@ nothing is fetched."
     (should (memq #'drover-opencode--updated opencode-state-updated-functions))
     (should (equal (mapcar #'car drover-opencode-test-handlers)
                    '("project.updated" "server.connected"
-                     "session.archived" "session.unarchived" "session.deleted" "server.connected")))
+                     "session.archived" "session.unarchived" "session.deleted" "server.connected"
+                     ;; A deletion is noted too, for what drover keeps of the conversation.
+                     "session.deleted")))
     (should (eq (drover-opencode-test-handler "project.updated") #'drover-opencode--projects-changed))
     (let ((ensure (assq 'opencode-state-ensure drover-opencode-test-calls)))
       (should ensure)
@@ -2086,6 +2088,23 @@ closes then, and the close tells only of the input kept."
                    (opencode-error--make :status 500 :method 'get :path "/api/session" :message "Down")))
         (should-not called)
         (should (string-match-p "archived OpenCode sessions.*Down" (car messages)))))))
+
+(ert-deftest drover-opencode-test-deleted-noted ()
+  "A session the service deleted, whatever asked it to, is noted deleted: what drover keeps of it goes."
+  (drover-opencode-test-with nil
+    (drover-start)
+    (let* ((deleted nil)
+           (drover-conversation-deleted-functions (list (lambda (key) (push key deleted)))))
+      (should (memq #'drover-opencode--session-deleted
+                    (mapcar #'cdr (seq-filter (lambda (entry) (equal (car entry) "session.deleted"))
+                                              drover-opencode-test-handlers))))
+      (drover-opencode--session-deleted '((type . "session.deleted") (data (sessionID . "ses_gone"))))
+      (should (equal deleted '((opencode . "ses_gone"))))
+      ;; An event naming no session tells nothing; nor does one of another host's service.
+      (drover-opencode--session-deleted '((type . "session.deleted") (data)))
+      (cl-letf (((symbol-function 'drover-opencode--remote-p) (lambda () t)))
+        (drover-opencode--session-deleted '((type . "session.deleted") (data (sessionID . "ses_there")))))
+      (should (equal deleted '((opencode . "ses_gone")))))))
 
 (ert-deftest drover-opencode-test-archived-fetched-again ()
   "Archiving, restoring or deleting a session fetches the lists shown again, once a burst ends."
