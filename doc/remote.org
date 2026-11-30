@@ -935,7 +935,7 @@ A key is =[BACKEND, ID]=, as records name sessions.  A time is the owner's clock
 | =u=     | when the list changed last                                                                                           |
 | =d=     | the digest of what is told: 32 hexadecimal digits, another whenever =a=, =u= or an item's members are (see The owner) |
 | =more=  | true while the owner still fetches archived sessions: the list asked again with =wait= may tell more sessions (=ss=) |
-| =items= | the items, oldest first, 100 at most                                                                                 |
+| =items= | the items, oldest first, every one: a list holds any number                                                          |
 
 An item:
 
@@ -958,7 +958,7 @@ The session is to be told of an item when =g= is =subagent=, =session=, =fork= o
 
 An item whose =g= is =taken= went to another session: a piece of its session was sent to that session, one started for it or one that ran already, or an agent named the item's session.  Its session is the first of =ss=.  Nothing is to be told of it, and =items-goes= cannot say so: it takes the five places the user chooses among.  It read =g= false at first, an item that stays, so that the side list, the table and a phone told =here= of an item that had left.  A peer that does not know =taken= reads no choice, as before: a host of an older drover, and a phone whose =drover-android= reads the five places, show it as staying, with its session.  =drover-items-goes= computes it on the owner, from the session the item records, and a viewer keeps what the owner told (=:taken= of what its host told of the item); tests: =drover-remote-items-test-decode=, =drover-remote-handoff-test-phone=, the first of =drover-remote-handoff-test.el=.
 
-Whatever a peer sends is checked as it comes, and whatever the owner answers too.  The owner takes 100 items and 100 places at most, a field of 4000 characters at most, cut, then bounded as for its own agents, numbers as natural numbers, an Org ID of the shape of one, a place of a name of 1000 characters.  The viewer (=drover-remote-items--decode=) keeps an item only with a number and a status among the five, drops a number told twice, bounds each text as drover bounds its own items, and interns only the names of statuses, places and backends.
+Whatever a peer sends is checked as it comes, and whatever the owner answers too.  The owner takes any number of items and of places, as a list holds any number (it took 100 of each at first, and called more invalid), a field of 4000 characters at most, cut, then bounded as for its own agents, numbers as natural numbers, an Org ID of the shape of one, a place of a name of 1000 characters.  The viewer (=drover-remote-items--decode=) keeps an item only with a number and a status among the five, drops a number told twice, bounds each text as drover bounds its own items, and interns only the names of statuses, places and backends.
 
 ** How a place travels
 

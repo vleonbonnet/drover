@@ -190,6 +190,68 @@ ITEMS is a list of alists, as JSON objects arrive."
     (should (equal (with-temp-buffer (insert-file-contents (drover-items-file)) (buffer-string))
                    "(:version 99 :lists nil)"))))
 
+;;;; Lists of any length
+
+;; A list held 100 items at most.  An agent given more than 100 items
+;; merged some to fit, and the user lost items unsaid.  Nothing counts
+;; the items of a list any more.
+
+(defun drover-items-test-many (from to)
+  "Return items numbered FROM to TO as an agent gives them, in every status."
+  (mapcar (lambda (number)
+            `((title . ,(format "Item %d" number))
+              (status . ,(nth (mod number 5) '("open" "blocked" "scheduled" "done" "decided")))
+              (next . ,(format "Step %d" number))
+              (note . ,(format "Note %d\nsecond line" number))))
+          (number-sequence from to)))
+
+(ert-deftest drover-items-test-hundreds-of-items ()
+  "A list holds as many items as it is given: each is kept, through the tool, the file and a restart."
+  (drover-items-test-with-tools
+    (let ((answer (drover-items-test-set (drover-items-test-many 1 350))))
+      (should (equal (alist-get 'outcome answer) "kept"))
+      (should (equal (alist-get 'count answer) 350))
+      (should (equal (mapcar (lambda (item) (alist-get 'id item)) (alist-get 'items answer))
+                     (number-sequence 1 350)))
+      ;; The table is cut for printing, never the list: the answer tells how many items it leaves out.
+      (let ((rows (nthcdr 2 (split-string (alist-get 'table answer) "\n")))
+            (left (alist-get 'table_left_out answer)))
+        (should (and (natnump left) (> left 0)))
+        (should (equal (car (last rows)) (format "| … | | %d more items, left out of this table | |" left)))
+        (should (= (+ (1- (length rows)) left) 350))
+        (should (<= (length (alist-get 'table answer)) drover-items-table-limit))))
+    ;; More, and one updated: nothing done or decided makes room.
+    (let* ((answer (drover-items-test-set (cons '((id . 4) (title . "Item 4, again") (status . "done"))
+                                                (drover-items-test-many 351 500))))
+           (items (alist-get 'items answer)))
+      (should (equal (alist-get 'count answer) 500))
+      (should (equal (mapcar (lambda (item) (alist-get 'id item)) items) (number-sequence 1 500)))
+      (should (equal (alist-get 'title (nth 3 items)) "Item 4, again"))
+      (should (equal (alist-get 'title (nth 499 items)) "Item 500"))
+      (should (= (seq-count (lambda (item) (member (alist-get 'status item) '("done" "decided"))) items) 200)))
+    ;; The tool that reads tells every item.
+    (let ((answer (drover-anvil-test-json (drover-anvil--tool-items))))
+      (should (equal (alist-get 'count answer) 500))
+      (should (length= (alist-get 'items answer) 500))
+      (should (equal (alist-get 'note (nth 249 (alist-get 'items answer))) "Note 250\nsecond line")))
+    ;; The file holds them all: Emacs ends, drover starts again and reads it.
+    (let* ((key (drover-items--key (drover-index-session '(fake . "me"))))
+           (before (copy-tree (plist-get (drover-items--list key) :items))))
+      (should (length= before 500))
+      (setq drover-items--table nil)
+      (drover-items-restore)
+      (should (equal (plist-get (drover-items--list key) :items) before))
+      ;; And the list read again takes more.
+      (let ((answer (drover-items-test-set '(((title . "One more") (status . "open"))))))
+        (should (equal (alist-get 'count answer) 501))
+        (should (equal (alist-get 'id (car (last (alist-get 'items answer)))) 501)))
+      (setq drover-items--table nil)
+      (should (length= (plist-get (drover-items--list key) :items) 501)))
+    ;; A short list has a whole table: nothing tells of items left out.
+    (let ((answer (drover-items-test-set '(((title . "Alone") (status . "open"))) "fake/other")))
+      (should (equal (alist-get 'count answer) 1))
+      (should-not (assq 'table_left_out answer)))))
+
 ;;;; The tools
 
 (ert-deftest drover-items-test-add-update-keep ()
@@ -1752,11 +1814,16 @@ another session showing only once it was hidden and shown again."
         (should (equal kept '(:number 6 :title "The parser drops commas." :added t)))
         (should (equal (plist-get (drover-items--find (drover-items-list-of s1) 6) :session)
                        '(:engine handfake :id "conv-2" :host nil :title "Session s2")))
-        ;; A list that is full, none of its items done, keeps no more: said, nothing lost.
-        (drover-items-set s1 (list (list :id 2 :title "Old fix" :status 'open)))
-        (let ((drover-items-limit 6))
-          (should (string-match-p "the list holds 6 items at most"
-                                  (plist-get (drover-items--handed-over-result s1 s2) :failure))))))))
+        ;; A long list keeps a piece more, as any: no list is full.
+        (drover-items-set s1 (mapcar (lambda (number) (list :title (format "More %d" number) :status 'done))
+                                     (number-sequence 1 300)))
+        (should (equal (drover-items--handed-over-result s1 s2)
+                       '(:number 307 :title "One more piece." :added t)))
+        (should (length= (plist-get (drover-items-list-of s1) :items) 307))
+        ;; And the side list shows each item of it.
+        (with-current-buffer (drover-items-test-view)
+          (should (drover-items-test-until (lambda () (length= (drover-items-test-lines) 307))))
+          (should (equal (car (last (drover-items-test-lines))) "o > 307 One more piece. ·")))))))
 
 (ert-deftest drover-items-test-moves-and-choices ()
   "Keys move between items; left and right change where one goes, a subagent among the places."

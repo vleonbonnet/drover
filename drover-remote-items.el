@@ -110,7 +110,6 @@
 (declare-function drover-task-org-place-id "drover-task-org" (marker))
 (declare-function drover-task-org-read "drover-task-org" (marker))
 (declare-function anvil-org--find-allowed-file "ext:anvil-org" (filename))
-(defvar drover-items-limit)
 (defvar drover-items-fields)
 (defvar drover-items-statuses)
 (defvar drover-items-destinations)
@@ -601,7 +600,7 @@ An alist (NUMBER . PLACE), PLACE a plist of :id, an Org ID, or nil for a
 place left to the agent, and :name; `invalid' when VALUE is none."
   (cond
    ((null value) nil)
-   ((not (and (vectorp value) (<= (length value) drover-items-limit))) 'invalid)
+   ((not (vectorp value)) 'invalid)
    (t
     (let ((places nil)
           (invalid nil))
@@ -726,10 +725,11 @@ fields given, :unknown, the names of fields that are none, and
 :malformed for an item that is no object.  A field's text is cut to
 `drover-remote-items-field-limit' characters; a value that is neither a
 text nor a number is t, which no field takes.  `invalid' when VALUE is
-no array of `drover-items-limit' items at most."
+no array; an array of any number of items is taken, as a list holds any
+number."
   (cond
    ((null value) nil)
-   ((not (and (vectorp value) (<= (length value) drover-items-limit))) 'invalid)
+   ((not (vectorp value)) 'invalid)
    (t
     (let ((index 0))
       (mapcar
@@ -1085,7 +1085,7 @@ when DATA names no session."
                                                 ((not (gethash (plist-get item :id) seen))))
                                       (puthash (plist-get item :id) t seen)
                                       item))
-                                  (seq-take items drover-items-limit)))))))
+                                  items))))))
 
 (defun drover-remote-items--install (key name data offset)
   "Keep DATA, the list the host NAME told of the session KEY, and show it.
@@ -1347,7 +1347,7 @@ true for a value that is neither a text nor a number, :unknown and
                  (setq wire (nconc wire (list :unknown (vconcat (mapcar (lambda (name) (format "%s" name))
                                                                         (seq-take unknown 20)))))))
                wire))
-           (seq-take given drover-items-limit))))
+           given)))
 
 (defun drover-remote-items-give (session given callback)
   "Have the host of SESSION keep GIVEN, the items an agent gives its list.
