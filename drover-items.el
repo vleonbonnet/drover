@@ -1502,10 +1502,28 @@ another host, when a session of that host shows it."
         (or (gethash key (drover--index-engines (drover-index)))
             (drover-archived-conversation key))))))
 
+(defun drover-items--session-link-problem (conversation)
+  "Say why CONVERSATION, a plist of `drover-links-parse', is no session, or nil.
+Nil for one drover knows (see `drover-items--session-link-known-p').
+One of this host it does not know, of an engine that finds its
+conversations by identifier (:directory of `drover-register-engine'),
+returns (:conversation CONVERSATION), to ask the engine: drover lists
+the newest of OpenCode's sessions alone, the service keeping the
+others, archived ones too."
+  (cond ((drover-items--session-link-known-p conversation) nil)
+        ((and (not (and (plist-get conversation :host)
+                        (not (drover-host-local-p (plist-get conversation :host)))))
+              (functionp (drover-engine-property (plist-get conversation :engine) :directory)))
+         (list :conversation conversation))
+        (t "names a session drover does not know")))
+
 (defun drover-items--link-problem (link directory)
   "Say why LINK cannot be what it says, or nil when it can be.
 LINK is (TARGET . DESCRIPTION).  A link to an ID returns (:id ID), the
-heading to look for.  A relative file name is of DIRECTORY."
+heading to look for; a link to a conversation of this host drover does
+not know, (:conversation CONVERSATION), to ask its engine of (see
+`drover-items--session-link-problem').  A relative file name is of
+DIRECTORY."
   (let* ((target (car link))
          (type (and (string-match "\\`\\([A-Za-z][A-Za-z0-9+.-]*\\):" target)
                     (match-string 1 target)))
@@ -1525,13 +1543,13 @@ heading to look for.  A relative file name is of DIRECTORY."
           (format "%s is no Org ID" (drover-bound-line id 60)))))
      ((equal type drover-links-type)
       (let ((conversation (drover-links-parse path)))
-        (cond ((null conversation) "names no conversation: agent-session:ENGINE/ID")
-              ((drover-items--session-link-known-p conversation) nil)
-              (t "names a session drover does not know"))))
+        (if (null conversation)
+            "names no conversation: agent-session:ENGINE/ID"
+          (drover-items--session-link-problem conversation))))
      ((assoc type drover-links-front-end-types)
       (let ((conversation (drover-links-parse path (nth 2 (assoc type drover-links-front-end-types)))))
-        (if (and conversation (drover-items--session-link-known-p conversation))
-            nil
+        (if conversation
+            (drover-items--session-link-problem conversation)
           "names a session drover does not know")))
      ((string-prefix-p "file" type)
       (if (member type (org-link-types))
@@ -1672,6 +1690,8 @@ it, strings; an ID to look for among headings is (:id ID)."
                 (setq item (plist-put item :link link))
                 (cond ((stringp why)
                        (problem "link %s %s" (drover-bound-line (car link) 60) why))
+                      ((plist-get why :conversation)
+                       (push (list :conversation (plist-get why :conversation) :link (car link)) problems))
                       (why (push (list :id (plist-get why :id) :link (car link)) problems)))))))
     (cons item (nreverse problems))))
 
@@ -1682,7 +1702,10 @@ CALLBACK gets (ITEMS . PROBLEMS): ITEMS the items checked, PROBLEMS
 what refuses the call, each a string naming its item, nil when none.
 At once, or once ripgrep looked for the headings neither the buffers
 visiting files nor the ID locations hold (see `drover-task-org-find'):
-a link to an ID, or a heading, names a heading that must be found."
+a link to an ID, or a heading, names a heading that must be found; and
+once the engines of the conversations of this host drover does not
+know, that a link names, told whether they have them (see
+`drover-items--session-link-problem'), never waiting."
   (let* ((list (drover-items-list-of session))
          (directory (drover-session-local-directory session))
          (checked (mapcar (lambda (given) (drover-items--normalize given list directory)) given))
@@ -1697,28 +1720,68 @@ a link to an ID, or a heading, names a heading that must be found."
       (dolist (number (seq-uniq numbers))
         (when (> (seq-count (lambda (other) (eql other number)) numbers) 1)
           (push (format "item %d is given twice" number) problems))))
-    (let* ((ids (seq-uniq (mapcar (lambda (entry) (plist-get (cdr entry) :id)) sought)))
+    (let* ((conversations (seq-uniq (seq-keep (lambda (entry) (plist-get (cdr entry) :conversation)) sought)))
+           (ids (seq-uniq (seq-keep (lambda (entry) (plist-get (cdr entry) :id)) sought)))
            (found (make-hash-table :test #'equal))
-           (left (length ids))
+           ;; Why an engine has no such conversation, by conversation.
+           (missing (make-hash-table :test #'equal))
+           (left (+ (length ids) (length conversations)))
+           (done nil)
            (finish (lambda ()
                      (dolist (entry (reverse sought))
-                       (let ((id (plist-get (cdr entry) :id)))
-                         (unless (gethash id found)
-                           (push (format "%s %s names no heading of ID %s in the Org files drover reads (never those of `drover-task-refused-files')"
-                                         (drover-items--given-name (car entry))
-                                         (if (plist-get (cdr entry) :heading) "heading" "link")
-                                         id)
-                                 problems))))
-                     (funcall callback (cons (mapcar #'car checked) (nreverse problems))))))
-      (if (null ids)
+                       (if-let* ((conversation (plist-get (cdr entry) :conversation)))
+                           (when-let* ((why (gethash conversation missing)))
+                             (push (format "%s link %s names a session drover does not know: %s"
+                                           (drover-items--given-name (car entry))
+                                           (drover-bound-line (plist-get (cdr entry) :link) 60)
+                                           why)
+                                   problems))
+                         (let ((id (plist-get (cdr entry) :id)))
+                           (unless (gethash id found)
+                             (push (format "%s %s names no heading of ID %s in the Org files drover reads (never those of `drover-task-refused-files')"
+                                           (drover-items--given-name (car entry))
+                                           (if (plist-get (cdr entry) :heading) "heading" "link")
+                                           id)
+                                   problems)))))
+                     (funcall callback (cons (mapcar #'car checked) (nreverse problems)))))
+           (one (lambda ()
+                  (when (and (zerop (cl-decf left)) (not done))
+                    (setq done t)
+                    (funcall finish)))))
+      (if (zerop left)
           (funcall finish)
         (dolist (id ids)
           (drover-task-org-find id (lambda (marker)
                                      (when marker
                                        (puthash id t found)
                                        (set-marker marker nil))
-                                     (when (zerop (cl-decf left))
-                                       (funcall finish)))))))))
+                                     (funcall one))))
+        (dolist (conversation conversations)
+          (drover-items--ask-conversation
+           conversation
+           (lambda (why)
+             (when why (puthash conversation why missing))
+             (funcall one))))))))
+
+(defun drover-items--ask-conversation (conversation callback)
+  "Ask the engine of CONVERSATION, of this host, whether it has it.
+CONVERSATION is a plist of `drover-links-parse'.  CALLBACK gets, once,
+nil when it does, else why not, a line: the engine's :directory finds
+it by identifier, as OpenCode's service does, archived or not, never
+waiting (see `drover-register-engine')."
+  (let ((called nil)
+        (function (drover-engine-property (plist-get conversation :engine) :directory)))
+    (cl-flet ((answer (why)
+                (unless called
+                  (setq called t)
+                  (drover-with-reporting "items' links"
+                    (funcall callback why)))))
+      (condition-case err
+          (funcall function (plist-get conversation :id)
+                   (lambda (_directory) (answer nil))
+                   (lambda (message)
+                     (answer (or (drover-bound-line (format "%s" message) 200) "its engine has none"))))
+        (error (answer (drover-error-message err)))))))
 
 (defun drover-items--update (item fields now)
   "Give ITEM the FIELDS given, a plist of `drover-items--normalize', at NOW."
