@@ -1821,6 +1821,34 @@ pending, is left to Ghostel."
                          (vterm-send-return)
                          (eat-term-send-string eat-terminal "\r"))))))))
 
+(ert-deftest drover-claude-code-ide-test-send-command-typed ()
+  "A prompt that begins with a slash command has the command typed and the rest pasted.
+Claude Code 2.1.332 makes a paste of some 800 characters a [Pasted text
+#N] reference: /echoargs pasted before a quote of 1300 went to the model
+as text, its command not run; typed, then the quote pasted, it ran with
+the whole quote as its arguments."
+  (drover-claude-code-ide-test-with
+    (drover-claude-code-ide-test-typing
+      (let ((terminal (drover-claude-code-ide-test-terminal "*claude* command"))
+            (quote (concat "\n\nFrom agent session [[agent-session:opencode/ses_1][Fix]]:\n"
+                           (mapconcat (lambda (n) (format "> line %d" n)) (number-sequence 1 40) "\n"))))
+        (drover-claude-code-ide-test-ready terminal)
+        (dolist (text (list (concat "/threads" quote) "/plugin:review-all now" "/compact"
+                            "/Users/val/notes.org is broken\nsee above" "No command"))
+          (drover-claude-code-ide-send-text terminal text)
+          (drover-claude-code-ide-test-fire)
+          (drover-claude-code-ide-test-fire))
+        (should (equal (seq-keep (lambda (call)
+                                   (and (memq (car call) '(ghostel-send-string ghostel-paste-string))
+                                        (list (car call) (cadr call))))
+                                 (reverse drover-claude-code-ide-test-calls))
+                       `((ghostel-send-string "/threads") (ghostel-paste-string ,quote)
+                         (ghostel-send-string "/plugin:review-all") (ghostel-paste-string " now")
+                         (ghostel-paste-string "/compact")
+                         (ghostel-paste-string "/Users/val/notes.org is broken\nsee above")
+                         (ghostel-paste-string "No command"))))
+        (should (length= (drover-claude-code-ide-test-called 'ghostel-send-key) 5))))))
+
 (ert-deftest drover-claude-code-ide-test-send-waits-until-ready ()
   "A starting terminal gets the prompt once it reads input."
   (drover-claude-code-ide-test-with

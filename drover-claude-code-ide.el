@@ -1042,6 +1042,27 @@ Claude's."
       (ghostel-paste-string text)
     (drover-claude-code-ide--type (concat "\e[200~" text "\e[201~"))))
 
+(defconst drover-claude-code-ide--command-regexp
+  "\\`\\(/[[:alnum:]][[:alnum:]:_-]*\\)\\([ \t\n]\\(?:.\\|\n\\)*\\)\\'"
+  "Regexp matching a prompt that begins with a slash command, then more.
+Its first group is the command, its second what follows it.")
+
+(defun drover-claude-code-ide--put-prompt (text)
+  "Put TEXT, a prompt, in the input of the current terminal, unsubmitted.
+Pasted, bracketed, so that its newlines do not submit it; a prompt that
+begins with a slash command and goes on, such as /threads before a
+quote, has the command typed, then the rest pasted.  Claude Code makes
+a paste of some 800 characters or a few lines a [Pasted text #N]
+reference, and a prompt that begins with that reference runs no
+command: it went to the model as text.  The command typed, the rest
+pasted after it, the command runs, the whole rest its arguments."
+  (if (string-match drover-claude-code-ide--command-regexp text)
+      (let ((command (match-string 1 text))
+            (rest (match-string 2 text)))
+        (drover-claude-code-ide--type command)
+        (drover-claude-code-ide--paste rest))
+    (drover-claude-code-ide--paste text)))
+
 (defun drover-claude-code-ide--later (buffer delay function)
   "Call FUNCTION in terminal BUFFER after DELAY seconds, unless BUFFER dies.
 FUNCTION is called with no argument; what it signals is reported."
@@ -1135,7 +1156,7 @@ up."
   (with-current-buffer buffer
     (setq-local drover-claude-code-ide--submitting t)
     (condition-case err
-        (drover-claude-code-ide--paste text)
+        (drover-claude-code-ide--put-prompt text)
       (error (setq-local drover-claude-code-ide--submitting nil)
              (signal (car err) (cdr err))))
     (drover-claude-code-ide--later
@@ -1412,7 +1433,7 @@ exits before the return that submits it.  The backend's :submit."
       (with-current-buffer buffer
         (setq-local drover-claude-code-ide--submitting t)
         (condition-case err
-            (drover-claude-code-ide--paste text)
+            (drover-claude-code-ide--put-prompt text)
           (error (setq-local drover-claude-code-ide--submitting nil)
                  (setq failure (drover-error-message err)))))
       (if failure
