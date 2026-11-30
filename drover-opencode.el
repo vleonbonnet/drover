@@ -95,7 +95,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
   (load "drover-core" nil t))
 
 ;; Recent additions to opencode.el.
@@ -1152,6 +1152,18 @@ Another host's service's events are that host's drover's."
         (cancel-timer drover-opencode--refetch-timer))
       (setq drover-opencode--refetch-timer (run-at-time 0.5 nil #'drover-opencode--refetch)))))
 
+(defun drover-opencode--session-deleted (event)
+  "Note that the service deleted the session EVENT tells, for good.
+Whatever asked it to: drover, opencode.el, another client of the
+service or a phone through this host's relay.  What drover keeps of
+the conversation goes with it (see `drover-note-deleted').  A session
+of another host's service is that host's drover's."
+  (drover-with-reporting "OpenCode events"
+    (unless (drover-opencode--remote-p)
+      (when-let* ((id (alist-get 'sessionID (alist-get 'data event)))
+                  ((stringp id)))
+        (drover-note-deleted (cons 'opencode id))))))
+
 (defconst drover-opencode--moving-events
   '("session.archived" "session.unarchived" "session.deleted" "server.connected")
   "Events after which the older and archived sessions are fetched again.")
@@ -1244,6 +1256,7 @@ yet views show what sessions run by their catalogs."
   (opencode-events-register "server.connected" #'drover-opencode--projects-changed)
   (dolist (type drover-opencode--moving-events)
     (opencode-events-register type #'drover-opencode--sessions-moved))
+  (opencode-events-register "session.deleted" #'drover-opencode--session-deleted)
   ;; A bootstrap with no session runs no update hook, yet ends the wait.
   (opencode-state-ensure (lambda () (drover-backend-changed 'opencode)))
   (drover-opencode--fetch-projects))
@@ -3152,6 +3165,7 @@ OpenCode buffers lose drover's keys."
   (opencode-events-unregister "server.connected" #'drover-opencode--projects-changed)
   (dolist (type drover-opencode--moving-events)
     (opencode-events-unregister type #'drover-opencode--sessions-moved))
+  (opencode-events-unregister "session.deleted" #'drover-opencode--session-deleted)
   (when (timerp drover-opencode--refetch-timer)
     (cancel-timer drover-opencode--refetch-timer))
   (drover-opencode--uninstall)

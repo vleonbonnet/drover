@@ -331,7 +331,8 @@ once it settled; a job that failed signals its message."
     (should-not (drover-remote-items--decode "core" (list :k "nope" :items []) 0))
     ;; What a peer gives as items and places.
     (should (eq (drover-remote-items--given "items") 'invalid))
-    (should (eq (drover-remote-items--given (make-vector (1+ drover-items-limit) (list :i 1))) 'invalid))
+    ;; As many items as a peer gives: a list holds any number.
+    (should (length= (drover-remote-items--given (make-vector 500 (list :title "One" :status "open"))) 500))
     (should (equal (drover-remote-items--given
                     (vector (list :i 1 :title (make-string 30000 ?t) :status t :id 3 :note "" :unknown ["priority" 7])
                             "not an object"
@@ -1249,6 +1250,46 @@ told again, the user asking nothing."
         (should (= followed 3))))))
 
 ;;;; The tools
+
+(ert-deftest drover-remote-items-test-hundreds-of-items ()
+  "A list of several hundred items is kept whole by its host, and told whole to this host and to a phone."
+  (drover-remote-items-test-with nil
+    (drover-remote-items-test-give)
+    ;; Given from here in one call, to the three items its host has.
+    (let* ((given (vconcat (mapcar (lambda (number)
+                                     `((title . ,(format "Item %d" number))
+                                       (status . ,(nth (mod number 5) '("open" "blocked" "scheduled" "done" "decided")))
+                                       (next . ,(format "Step %d" number))
+                                       (note . ,(format "Note %d\nsecond line" number))))
+                                   (number-sequence 1 400))))
+           (answer (drover-remote-items-test-tool #'drover-anvil--tool-items-set given "remote:agent/fake/s0"))
+           (left (alist-get 'table_left_out answer)))
+      (should (equal (alist-get 'outcome answer) "kept"))
+      (should (equal (alist-get 'count answer) 403))
+      (should (equal (mapcar (lambda (item) (alist-get 'id item)) (alist-get 'items answer))
+                     (number-sequence 1 403)))
+      ;; Its table is cut, and the answer tells by how many items.
+      (should (and (natnump left) (> left 0)))
+      (should (string-suffix-p (format "| … | | %d more items, left out of this table | |" left)
+                               (alist-get 'table answer))))
+    ;; Its host keeps each of them, those done and decided too.
+    (let ((there (drover-remote-items-test-there)))
+      (should (length= there 403))
+      (should (equal (cadr (car (last there))) "Item 400"))
+      (should (= (seq-count (lambda (item) (member (nth 2 item) '("done" "decided"))) there) 161)))
+    ;; Read from here: by the tool, and as this host keeps what it was told.
+    (let ((answer (drover-remote-items-test-tool #'drover-anvil--tool-items "remote:agent/fake/s0")))
+      (should (equal (alist-get 'count answer) 403))
+      (should (length= (alist-get 'items answer) 403))
+      (should (equal (alist-get 'note (nth 402 (alist-get 'items answer))) "Note 400\nsecond line")))
+    (let ((items (plist-get (drover-remote-items-test-read) :items)))
+      (should (equal (mapcar (lambda (item) (plist-get item :id)) items) (number-sequence 1 403))))
+    ;; What a phone is sent: every item, in one answer.
+    (pcase-let ((`(,reply ,error) (drover-remote-items-test-ask (list :op "items" :key ["fake" "s0"]))))
+      (should-not error)
+      (let ((items (plist-get (plist-get reply :list) :items)))
+        (should (length= items 403))
+        (should (equal (plist-get (aref items 402) :ti) "Item 400"))))))
 
 (ert-deftest drover-remote-items-test-tools ()
   "Both tools serve a session of another host, through that host."

@@ -22,7 +22,10 @@
 ;; drover-session-items-set of `drover-anvil', rather than print it in
 ;; the conversation, which a compaction may lose: drover keeps it for
 ;; the session's conversation in `drover-items-file', written as it
-;; changes, so that it survives a restart or a crash of Emacs.  Each
+;; changes, so that it survives a restart or a crash of Emacs.  A list
+;; holds every item its agent gave, however many, and is kept as long
+;; as its session: it goes when the session is deleted, or once it has
+;; been archived for `drover-items-archived-days' days.  Each
 ;; item has a number that stays, a title, a status, a link, a next
 ;; step, a note, the Org heading it may have, the session that took it,
 ;; and where the user wants it to go: kept in the session, run in a
@@ -79,7 +82,7 @@
 (require 'drover-handoff)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-items-list "drover-remote-items" (key))
@@ -229,11 +232,28 @@ A list whose items have headings tells the sessions serving them, those
 archived too: they are fetched again from each backend whose last fetch
 started longer ago (see `drover-keep-fetched').")
 
-(defconst drover-items-limit 100
-  "Items a list holds at most.")
+(defcustom drover-items-archived-days 90
+  "Days a session stays archived before the list of its items is let go.
+A list is kept as long as its session.  It goes when the session is
+deleted for good, and once the session has been archived for this many
+days, counted from the archive, or from the last change of the list
+when that is later.  Nil keeps the lists of archived sessions for good.
+A list whose session drover does not find is kept: a conversation that
+was closed and that no backend told of yet is no session deleted.  See
+`drover-items-sweep'."
+  :type '(choice (const :tag "Keep them for good" nil) (natnum :tag "Days"))
+  :group 'drover)
 
-(defconst drover-items-lists-limit 200
-  "Lists kept at most, those changed last.")
+(defvar drover-items-sweep-delay 300
+  "Seconds after the lists are read before those to let go are first looked for.
+The backends have told their sessions by then.")
+
+(defvar drover-items-sweep-interval 86400
+  "Seconds between two looks for the lists to let go.")
+
+(defconst drover-items-sweep-wait 60
+  "Seconds at most a look for the lists to let go waits for archived sessions.
+Those it has fetched, of the backends that archive sessions themselves.")
 
 (defconst drover-items-title-limit 200
   "Characters at most of an item's title.")
@@ -280,7 +300,9 @@ Past them, the piece becomes an item of its own.")
 ;; set; :next, the number its next item takes; :items, oldest first;
 ;; :updated; :whole, the highest number of its items when a call last
 ;; gave it as a whole (see `drover-items-given-whole-p'), which tells
-;; that call in a transcript.  An item is a plist: :id, its
+;; that call in a transcript; :archived-seen, when a look first found
+;; its session archived, for one archived at a time its backend does
+;; not tell (see `drover-items-sweep').  An item is a plist: :id, its
 ;; number; :title; :status, the agent's, or the one its heading told
 ;; last; :link, (TARGET . DESCRIPTION); :next; :note; :heading, an Org
 ;; ID; :heading-title, the heading's as read last; :session, the
@@ -408,18 +430,19 @@ drover holds, is left out: an item stays until the user says otherwise."
 
 (defun drover-items--list-in (entry)
   "Return the list ENTRY, as read from the file, its items checked, or nil.
-An item that is not one is left out.  What an older drover kept of a
-review asked of the user, :asked, is left out too: lists wait for none."
+Every item of it, however many; an item that is not one is left out.
+What an older drover kept of a review asked of the user, :asked, is
+left out too: lists wait for none."
   (when (and (plistp entry)
              (drover-items--key-p (plist-get entry :key))
              (natnump (plist-get entry :next))
              (proper-list-p (plist-get entry :items))
              (numberp (plist-get entry :updated))
              (or (null (plist-get entry :whole)) (natnump (plist-get entry :whole)))
+             (or (null (plist-get entry :archived-seen)) (numberp (plist-get entry :archived-seen)))
              (drover-items--text-p (plist-get entry :title) 1000))
     (let ((items (mapcar #'drover-items--bound
-                         (seq-take (seq-filter #'drover-items--item-p (plist-get entry :items))
-                                   drover-items-limit))))
+                         (seq-filter #'drover-items--item-p (plist-get entry :items)))))
       (plist-put (drover-items--without-review entry) :items items))))
 
 (defun drover-items-load ()
@@ -440,7 +463,8 @@ A file that does not read is told of, and never written over."
                            (abbreviate-file-name (drover-items-file)))))
         (error (setf (drover-items--table-unreadable table) t)
                (drover-warn "The lists of items were not read, and are not written over: %s"
-                            (drover-error-message err)))))
+                            (drover-error-message err))))
+      (drover-items--sweep-schedule))
     table))
 
 (defun drover-items--loaded-p ()
@@ -450,18 +474,17 @@ A file that does not read is told of, and never written over."
        (drover-items--table-loaded drover-items--table)))
 
 (defun drover-items--save ()
-  "Write the lists, those changed last, or signal an error.
-Never over a file that did not read."
+  "Write the lists, every one, those changed last first, or signal an error.
+Never over a file that did not read.  A list goes with its session, not
+for the number of lists kept (see `drover-items-sweep')."
   (let ((table (drover-items--state)))
     (when (drover-items--table-unreadable table)
       (error "The file of the lists of items did not read: not writing over it"))
     (let ((lists nil))
       (maphash (lambda (_key list) (push list lists)) (drover-items--table-lists table))
       (setq lists (sort lists :key (lambda (list) (plist-get list :updated)) :reverse t))
-      (dolist (gone (nthcdr drover-items-lists-limit lists))
-        (remhash (plist-get gone :key) (drover-items--table-lists table)))
       (drover-write-data (drover-items-file) "Lists of the items of sessions" drover-items--version :lists
-                         (seq-take lists drover-items-lists-limit)))))
+                         lists))))
 
 (defun drover-items--keep ()
   "Write the lists, warning when they cannot be."
@@ -875,6 +898,148 @@ would show no session meanwhile.  Fetched, it has what depends on
     ;; Whenever they were fetched last: that fetch knew nothing of this one.
     (drover-keep-fetched '(archived))))
 
+;;;; Lists let go
+
+;; A list is kept as long as its session, whatever the number of lists.
+;; It goes when its session is deleted for good, which drover's own
+;; deletion and the backends tell (`drover-note-deleted'), and once its
+;; session has been archived for `drover-items-archived-days' days,
+;; which a look finds, a few minutes after the lists are read and every
+;; day after.  A session drover does not find tells nothing: a
+;; conversation closed that no backend loaded yet, or one of a backend
+;; not registered now, keeps its list.  The lists were 200 at most at
+;; first, those changed last: a count, which let a list go while its
+;; session ran.
+
+(defvar drover-items--sweep-timer nil
+  "The timer looking for the lists to let go, or nil.")
+
+(defvar drover-items--sweep-waiting nil
+  "The timer of a look waiting for the archived sessions it fetches, or nil.")
+
+(defun drover-items--list-session (key)
+  "Return the session of the conversation KEY, a list's, or nil.
+As drover knows it now: a live one first, then one archived or older,
+among the sessions gathered (see `drover-items-with-serving'), else
+the one drover archived itself, else the session of that key.  Nil for
+a conversation drover does not find."
+  (or (car (gethash (cons :conversation key) drover-items--serving))
+      (drover-archived-conversation key)
+      (drover-index-session key)))
+
+(defun drover-items--archived-since (session)
+  "Return since when SESSION is archived, or nil when it is not.
+A time, as its backend or drover's own archive tells it; t for one
+archived at a time its backend does not tell."
+  (let ((archived (drover-session-archived session)))
+    (cond ((numberp archived) archived)
+          ((plist-get (drover--archive-entry session) :time))
+          (archived t))))
+
+(defun drover-items-sweep (&optional now)
+  "Let go the lists whose sessions have been archived for too long.
+For `drover-items-archived-days' days at NOW, the current time by
+default: counted from when the session was archived, or from the last
+change of its list when that is later, so that a list given to a
+session archived long ago stays as long.  A session archived at a time
+its backend does not tell counts from the look that first found it
+archived, which its list keeps (:archived-seen).  With what drover
+knows of the sessions now: the list of a session it does not find, or
+that is not archived, stays.  The file is written, the views and the
+hosts following a list let go are told, and the echo area names the
+sessions.  Return the keys of the lists let go."
+  (let* ((table (drover-items-load))
+         (lists (drover-items--table-lists table))
+         (now (or now (float-time)))
+         (gone nil)
+         (noted nil))
+    (when (and drover-items-archived-days
+               (not (drover-items--table-unreadable table))
+               (> (hash-table-count lists) 0))
+      (drover-items-with-serving
+        (dolist (key (hash-table-keys lists))
+          (let* ((list (gethash key lists))
+                 (session (drover-items--list-session key))
+                 (since (and session (drover-items--archived-since session)))
+                 (seen (plist-get list :archived-seen)))
+            (cond
+             ((null since)
+              ;; Restored: nothing counts any more.  Not found, what was seen stays.
+              (when (and seen session)
+                (puthash key (plist-put list :archived-seen nil) lists)
+                (setq noted t)))
+             (t
+              (unless (numberp since)
+                (unless seen
+                  (setq seen now
+                        noted t)
+                  (puthash key (plist-put list :archived-seen now) lists))
+                (setq since seen))
+              (when (>= (- now (max since (or (plist-get list :updated) 0)))
+                        (* 86400.0 drover-items-archived-days))
+                (push list gone)))))))
+      (dolist (list gone)
+        (remhash (plist-get list :key) lists))
+      (when (or gone noted)
+        (drover-items--keep))
+      (dolist (list gone)
+        (drover-items--changed (plist-get list :key)))
+      (when gone
+        (drover-message "Let go the list%s of items of %s: archived for %d days"
+                        (if (cdr gone) "s" "")
+                        (drover-bound-line
+                         (mapconcat (lambda (list) (or (plist-get list :title) "a session")) gone ", ")
+                         300)
+                        drover-items-archived-days)))
+    (mapcar (lambda (list) (plist-get list :key)) gone)))
+
+(defun drover-items--sweep-once-fetched (deadline)
+  "Let go the lists to let go, once the archived sessions fetched arrived.
+Or at DEADLINE, a time, with what drover knows then: a session a backend
+did not tell of keeps its list."
+  (drover-with-reporting "lists of items let go"
+    (setq drover-items--sweep-waiting nil)
+    (if (and (< (float-time) deadline) (drover-fetch-pending-p drover-items-sweep-wait))
+        (setq drover-items--sweep-waiting
+              (run-at-time 2 nil #'drover-items--sweep-once-fetched deadline))
+      (drover-items-sweep))))
+
+(defun drover-items--sweep-look ()
+  "Look for the lists to let go; from a timer.
+A backend that archives sessions itself tells them only when asked: they
+are fetched first, and kept from then on (see `drover-keep-fetched'),
+when a list has a conversation no live session shows."
+  (drover-with-reporting "lists of items let go"
+    (when (and drover-items-archived-days
+               (drover-items--loaded-p)
+               (not (timerp drover-items--sweep-waiting)))
+      (let ((keys (hash-table-keys (drover-items--table-lists drover-items--table))))
+        (when keys
+          (when (seq-some (lambda (key) (null (drover-items--session-keys key))) keys)
+            (drover-keep-fetched '(archived) drover-items-archived-fetch-age))
+          (drover-items--sweep-once-fetched (+ (float-time) drover-items-sweep-wait)))))))
+
+(defun drover-items--sweep-schedule ()
+  "Have the lists to let go looked for from now on: soon, then every day."
+  (unless (timerp drover-items--sweep-timer)
+    (setq drover-items--sweep-timer
+          (run-at-time drover-items-sweep-delay drover-items-sweep-interval #'drover-items--sweep-look))))
+
+(defun drover-items--conversation-deleted (key)
+  "Let go the list of the conversation KEY, deleted for good.
+For `drover-conversation-deleted-functions'.  The list of a session of
+another host is that host's to let go."
+  (when (drover-items--key-p key)
+    (let* ((table (drover-items-load))
+           (lists (drover-items--table-lists table)))
+      (when (gethash key lists)
+        (remhash key lists)
+        (unless (drover-items--table-unreadable table)
+          (drover-items--keep))
+        (drover-items--changed key)))))
+
+(add-hook 'drover-conversation-deleted-functions #'drover-items--conversation-deleted)
+
 (defun drover-items-link-text (item)
   "Return the link of ITEM as Org writes it, [[TARGET][DESCRIPTION]], or nil."
   (when-let* ((link (plist-get item :link)))
@@ -1028,9 +1193,11 @@ are brought up to date then, and kept."
 (defvar drover-items-table-limit 12000
   "Characters at most of the table of a list of items.
 The table shows in a conversation: past this, its last row tells how
-many items were left out.  A list holds 100 items, each of a title, a
-link, three sessions and a next step: this is room for some forty full
-rows, and for a hundred short ones.")
+many items were left out, and so does what gives the table (see
+`drover-items-table-parts').  The list itself holds them all, and
+the side list shows them.  An item is a title, a link, three sessions
+and a next step: this is room for some forty full rows, and for a
+hundred short ones.")
 
 (defconst drover-items--table-header "| # | Status | Item | Next |\n|---|---|---|---|"
   "The first two lines of the table of a list of items.")
@@ -1123,7 +1290,15 @@ With FACES, the icon of each status is in the face of its status, for a
 table shown in a buffer of Emacs; without, the table is plain text, as
 a tool answers it and a terminal prints it.
 It holds `drover-items-table-limit' characters at most: the items past
-them are left out, and its last row tells how many."
+them are left out of the table, never of the list, and its last row
+tells how many (see `drover-items-table-parts')."
+  (car (drover-items-table-parts items faces)))
+
+(defun drover-items-table-parts (items &optional faces)
+  "Return (TABLE . LEFT-OUT) for ITEMS, of a list, or nil for none.
+TABLE is as `drover-items-table' returns it, with FACES; LEFT-OUT is
+how many items it leaves out, past `drover-items-table-limit', 0 for a
+table that holds them all: what gives the table tells it beside."
   (when items
     ;; The sessions of another host's list are those it told.
     (let ((drover-items--serving
@@ -1143,10 +1318,11 @@ them are left out, and its last row tells how many."
                         drover-items-table-limit))
           (setq size (+ size 1 (length (car rows))))
           (push (pop rows) kept))
-        (string-join (append (list drover-items--table-header)
-                             (nreverse kept)
-                             (and rows (list (funcall left-out (length rows)))))
-                     "\n")))))
+        (cons (string-join (append (list drover-items--table-header)
+                                   (nreverse kept)
+                                   (and rows (list (funcall left-out (length rows)))))
+                           "\n")
+              (length rows))))))
 
 ;;;; Lists kept fresh
 
@@ -1467,21 +1643,6 @@ it, strings; an ID to look for among headings is (:id ID)."
                       (why (push (list :id (plist-get why :id) :link (car link)) problems)))))))
     (cons item (nreverse problems))))
 
-(defun drover-items--room-problem (list items)
-  "Say why LIST cannot hold the new ITEMS, or nil when it can.
-Done and decided items no ITEMS update make room, the oldest first."
-  (let* ((kept (plist-get list :items))
-         (new (seq-count (lambda (item) (not (plist-get item :id))) items))
-         (updated (seq-keep (lambda (item) (plist-get item :id)) items))
-         (closed (seq-count (lambda (item)
-                              (and (memq (plist-get item :status) drover-items-closed-statuses)
-                                   (not (memq (plist-get item :id) updated))))
-                            kept))
-         (over (- (+ (length kept) new) drover-items-limit)))
-    (when (> over closed)
-      (format "the list holds %d items at most: it has %d, %d done or decided, and %d new would be %d too many"
-              drover-items-limit (length kept) closed new (- over closed)))))
-
 (defun drover-items-check (session given callback)
   "Check GIVEN, items an agent gives SESSION's list, and call CALLBACK.
 GIVEN are as `drover-anvil' takes them (see `drover-items-fields').
@@ -1504,8 +1665,6 @@ a link to an ID, or a heading, names a heading that must be found."
       (dolist (number (seq-uniq numbers))
         (when (> (seq-count (lambda (other) (eql other number)) numbers) 1)
           (push (format "item %d is given twice" number) problems))))
-    (when-let* ((why (drover-items--room-problem list (mapcar #'car checked))))
-      (push why problems))
     (let* ((ids (seq-uniq (mapcar (lambda (entry) (plist-get (cdr entry) :id)) sought)))
            (found (make-hash-table :test #'equal))
            (left (length ids))
@@ -1542,8 +1701,8 @@ a link to an ID, or a heading, names a heading that must be found."
   "Keep ITEMS, checked by `drover-items-check', in SESSION's list; return it.
 An item with an :id updates the item of that number, the fields it
 gives replacing those it had; another is added, its number the next
-one.  The items ITEMS do not give stay.  Done and decided items make
-room for new ones past `drover-items-limit', the oldest first.  With
+one.  The items ITEMS do not give stay, every one: a list holds as
+many items as it is given, and none makes room for another.  With
 CALL, ITEMS are those a call of an agent's tool gave: one that gave the
 list as a whole is noted on it (:whole), for the session's view to tell
 that call in a transcript (see `drover-items-call-whole-p').  The file
@@ -1558,7 +1717,6 @@ is one of this host: the list of another's is given to its host."
          (old (gethash key (drover-items--table-lists table)))
          (list (if old (copy-tree old) (list :key key :next 1 :items nil)))
          (now (float-time))
-         (updated (seq-keep (lambda (fields) (plist-get fields :id)) items))
          (added nil))
     (dolist (fields items)
       (if-let* ((number (plist-get fields :id)))
@@ -1569,17 +1727,7 @@ is one of this host: the list of another's is given to its host."
         (let ((number (plist-get list :next)))
           (setf (plist-get list :next) (1+ number))
           (push (drover-items--update (list :id number :created now) fields now) added))))
-    (let* ((kept (append (plist-get list :items) (nreverse added)))
-           (over (- (length kept) drover-items-limit)))
-      ;; The oldest done and decided items make room, those updated aside.
-      (when (> over 0)
-        (let ((dropped (seq-take (seq-filter (lambda (item)
-                                               (and (memq (plist-get item :status) drover-items-closed-statuses)
-                                                    (not (memq (plist-get item :id) updated))))
-                                             kept)
-                                 over)))
-          (setq kept (seq-remove (lambda (item) (memq item dropped)) kept))))
-      (setf (plist-get list :items) kept))
+    (setf (plist-get list :items) (append (plist-get list :items) (nreverse added)))
     (when (and call (drover-items-given-whole-p list (mapcar (lambda (fields) (plist-get fields :id)) items)))
       (setf (plist-get list :whole)
             (apply #'max 0 (mapcar (lambda (item) (plist-get item :id)) (plist-get list :items)))))
@@ -1662,8 +1810,6 @@ signal an error when the list cannot keep it."
       (list :number (plist-get item :id) :title (plist-get item :title)))
      (t
       (let ((fields (list :title (drover-items--piece-title piece) :status 'open :session target)))
-        (when-let* ((why (drover-items--room-problem list (list fields))))
-          (error "%s" why))
         (let* ((kept (drover-items-set session (list fields)))
                (added (car (last (plist-get kept :items)))))
           (list :number (plist-get added :id) :title (plist-get added :title) :added t)))))))
@@ -3020,6 +3166,12 @@ The lists stay in their file."
   (when (timerp drover-items--fresh-timer)
     (cancel-timer drover-items--fresh-timer))
   (setq drover-items--fresh-timer nil)
+  (remove-hook 'drover-conversation-deleted-functions #'drover-items--conversation-deleted)
+  (dolist (timer (list drover-items--sweep-timer drover-items--sweep-waiting))
+    (when (timerp timer)
+      (cancel-timer timer)))
+  (setq drover-items--sweep-timer nil
+        drover-items--sweep-waiting nil)
   nil)
 
 (provide 'drover-items)

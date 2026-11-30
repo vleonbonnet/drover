@@ -180,7 +180,8 @@ with the suffix .1, over the one before, and a new one begins."
 (defconst drover-anvil--refusal-length 20000
   "Characters at most of a refusal.
 One may name the values that work, or each item of a list refused,
-`drover-items-limit' at most, in a few hundred characters each.")
+however many, in a few hundred characters each: past it, the refusal
+is cut, and nothing of the call is kept.")
 
 (defun drover-anvil--refuse (format-string &rest args)
   "Signal that the tool refuses, as FORMAT-STRING and ARGS tell, to the agent.
@@ -2275,7 +2276,7 @@ MCP Parameters:
 (declare-function drover-items-taker "drover-items" (item))
 (declare-function drover-items-link-text "drover-items" (item))
 (declare-function drover-items-table "drover-items" (items &optional faces))
-(defvar drover-items-limit)
+(declare-function drover-items-table-parts "drover-items" (items &optional faces))
 (defvar drover-items--serving)
 
 (defconst drover-anvil--item-fields
@@ -2299,8 +2300,6 @@ its place from 1, :unknown the names of fields an item has not, and
                         (error (drover-anvil--refuse "items holds no JSON array of objects"))))
                      (t (drover-anvil--refuse "items must be an array of objects, each with a title and a status"))))
         (index 0))
-    (when (length> items drover-items-limit)
-      (drover-anvil--refuse "items holds %d items: a list holds %d at most" (length items) drover-items-limit))
     (mapcar (lambda (object)
               (cl-incf index)
               (if (not (and (listp object) (seq-every-p (lambda (entry) (and (consp entry) (symbolp (car entry))))
@@ -2394,14 +2393,17 @@ as Claude Code's hook does."
 
 (defun drover-anvil--items-answer (session list &optional outcome show)
   "Return what the tools answer of SESSION's LIST, as data, with OUTCOME.
-With the list as the table drover shows the user (see
-`drover-items-table').  SHOW, for the answer of a call that gave items,
+Every item of LIST, however many, and the list as the table drover
+shows the user (see `drover-items-table'), which holds a bounded number
+of characters: table_left_out tells how many items it leaves out, when
+it leaves some out.  SHOW, for the answer of a call that gave items,
 is `shown' or `hidden': whether drover shows the user that table in the
 session's view after the call."
   (let* ((items (and list (drover-items-items list)))
          ;; The sessions serving the headings of another host's list are those it told.
          (drover-items--serving (and items (not (drover-session-host session))
-                                     (drover-items--serving-table))))
+                                     (drover-items--serving-table)))
+         (table (drover-items-table-parts items)))
     `((outcome . ,(or outcome "read"))
       (key . ,(drover-anvil-key-string session))
       (link . ,(drover-anvil--link session))
@@ -2409,7 +2411,8 @@ session's view after the call."
       (count . ,(length items))
       (items . ,(vconcat (mapcar #'drover-anvil--item-data items)))
       ,@(and show `((show . ,(if (eq show 'shown) t :json-false))))
-      (table . ,(drover-items-table items))
+      (table . ,(car table))
+      (table_left_out . ,(and table (> (cdr table) 0) (cdr table)))
       (note . ,(and (null list) "This session has no list")))))
 
 (defun drover-anvil--items-for-host (given)
@@ -2445,8 +2448,10 @@ REVIEW is ignored: it asked the user to review the list once, and text
 written then still passes it.  A call naming a link that cannot be what
 it says, or a session drover
 does not know, is refused, each such item named, and nothing is kept.
-It answers with the list as kept, with table, the list as a Markdown
-table (see `drover-items-table'), and with show, true when drover shows
+A list holds as many items as it is given.  It answers with the list as
+kept, every item of it, with table, the list as a Markdown table (see
+`drover-items-table'), with table_left_out, how many items that table
+leaves out when it leaves some out, and with show, true when drover shows
 the user that table in the session's view: after a call that gave the
 caller's own list as a whole, adding an item or giving every item it
 holds (see `drover-anvil--items-show-p').  The list of a session of another
@@ -2548,10 +2553,11 @@ heading, the session it records and those serving its heading, those
 archived since too, where it goes, the user's choice or `taken' for one
 another session took (see `drover-items-goes'), and the place of its
 heading once the user chose one.  An item with a heading takes the
-heading's status.  With table,
+heading's status.  Every item is told, however many.  With table,
 the list as the Markdown table drover shows the user (see
-`drover-items-table').  The list of a session of another host is read
-from its host, which keeps it.
+`drover-items-table'), and table_left_out, how many items that table
+leaves out when it leaves some out.  The list of a session of another
+host is read from its host, which keeps it.
 
 MCP Parameters:
   key - The session whose list it is, as drover-sessions tells it; the
@@ -2670,10 +2676,10 @@ MCP Parameters:
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")
     (drover-anvil--tool-items-set
      :id "drover-session-items-set"
-     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  Give an item's id to update it; the items not given stay.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept.  When the call gives the caller's list as a whole, adding an item or giving every item it holds, drover shows the user the list itself, as a table in the session's view, and the answer's show is true: write nothing of the list after the call.  The argument review is accepted and ignored.")
+     :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  A list holds as many items as you give it: give every item, and merge or drop none to make it shorter.  Give an item's id to update it; the items not given stay.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept, every item of it; its table is cut past a number of characters, and table_left_out then tells how many items the table leaves out.  When the call gives the caller's list as a whole, adding an item or giving every item it holds, drover shows the user the list itself, as a table in the session's view, and the answer's show is true: write nothing of the list after the call.  The argument review is accepted and ignored.")
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
-     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Also table, the list as the Markdown table drover shows the user.")
+     :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Every item is returned, however many.  Also table, the list as the Markdown table drover shows the user, cut past a number of characters: table_left_out then tells how many items the table leaves out.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))
