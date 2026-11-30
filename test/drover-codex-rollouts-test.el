@@ -82,6 +82,36 @@
                              ;; tokens counted after.
                              drover-codex-rollouts-test-a 'idle 1790000000.0 1790000005.0)))))))
 
+(ert-deftest drover-codex-rollouts-test-pending-call ()
+  "The call a conversation waits on is its newest call without an output, as its rollout records it."
+  (drover-codex-rollouts-test-with
+    (let* ((project (expand-file-name "work/" home))
+           (file (drover-fixture-codex drover-codex-rollouts-test-a project :start 1790000000.0))
+           (item (lambda (&rest payload) (drover-fixture-line :type "response_item" :payload payload))))
+      (drover-codex-rollouts-test-scan)
+      (should-not (drover-pending-call 'codex drover-codex-rollouts-test-a))
+      ;; A function's call: its arguments are JSON text.
+      (drover-fixture-write file (list (funcall item :type "function_call" :name "shell" :call_id "call_1"
+                                                :arguments "{\"command\":[\"bash\",\"-lc\",\"rm -rf build\"],\"workdir\":\"/work\"}"))
+                            t)
+      (should (equal (drover-pending-call 'codex drover-codex-rollouts-test-a)
+                     '(:action "shell"
+                       :input (("command" . "[\"bash\",\"-lc\",\"rm -rf build\"]") ("workdir" . "/work"))
+                       :resources ("bash -lc rm -rf build"))))
+      (drover-fixture-write file (list (funcall item :type "function_call_output" :call_id "call_1" :output "ok")) t)
+      (should-not (drover-pending-call 'codex drover-codex-rollouts-test-a))
+      ;; A custom tool's call: its input is its one argument.
+      (drover-fixture-write file (list (funcall item :type "custom_tool_call" :name "apply_patch" :call_id "call_2"
+                                                :input "*** Begin Patch\n*** End Patch"))
+                            t)
+      (should (equal (drover-pending-call 'codex drover-codex-rollouts-test-a)
+                     '(:action "apply_patch" :input (("input" . "*** Begin Patch\n*** End Patch")))))
+      ;; A message of the user: its turn is another.
+      (drover-fixture-write file (list (funcall item :type "message" :role "user"
+                                                :content (vector (list :type "input_text" :text "Stop"))))
+                            t)
+      (should-not (drover-pending-call 'codex drover-codex-rollouts-test-a)))))
+
 (ert-deftest drover-codex-rollouts-test-reopened ()
   "A conversation reopened is as old as its newest event of a turn.
 Codex records of its own, with the time of now, the session's metadata,

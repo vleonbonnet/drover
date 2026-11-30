@@ -670,7 +670,11 @@ Work the turn left running in the background is no turn: once the turn
 ended, the session is done, failed or idle, as any turn, and the work
 is BACKGROUND, whatever front end runs it.")
   (requests nil :documentation "Pending requests, oldest first.
-Each is a plist with :kind, `permission' or `question', and :summary.")
+Each is a plist with :kind, `permission' or `question', and :summary.
+A permission whose front end knows the call that asks tells it too, as
+`drover-request-call' makes it: :action, the tool's name, :input, its
+arguments, an alist of names and values, and :resources, what it acts
+on, strings.")
   (since nil :documentation "Time, as a float, at which STATUS began, or nil.")
   (updated nil :documentation "Time, as a float, of the last activity, or nil.")
   (created nil :documentation "Time, as a float, at which the session was created, or nil.")
@@ -2136,6 +2140,13 @@ PROPERTIES is a plist of:
              answer at once.  A front end that cannot
              tell a turn left work running asks it (see
              `drover-recorded-turn').
+ :pending-call
+             Function of an engine identifier returning the tool's
+             call the conversation's newest turn made and that has no
+             result yet, as recorded, as `drover-request-call' makes
+             it, or nil.  It must answer at once.  A front end showing
+             a permission asks it what the permission is for (see
+             `drover-pending-call').
  :buffer-name
              Function of a title returning the name the backend gives
              a buffer of that title, as it names one (see
@@ -2816,6 +2827,100 @@ session of another host tells none here."
                     (and (stringp text) text)))
                 (delete-dups (cons (drover-session-backend session)
                                    (and engine (drover--recording-backends engine))))))))
+
+(defconst drover-call-arguments 20
+  "Arguments at most of the call a request tells.")
+
+(defconst drover-call-argument-limit 2000
+  "Characters at most of an argument of the call a request tells.")
+
+(defun drover--json-ready (value)
+  "Return VALUE, read from JSON as alists and lists, as `json-serialize' takes it.
+An object is an alist keyed by symbols or strings, an array a list or a
+vector, and nil is null."
+  (cond ((null value) :null)
+        ((and (consp value) (consp (car value)) (or (symbolp (caar value)) (stringp (caar value))))
+         (mapcar (lambda (pair)
+                   (cons (if (stringp (car-safe pair)) (intern (car pair)) (car-safe pair))
+                         (drover--json-ready (cdr-safe pair))))
+                 value))
+        ((proper-list-p value) (vconcat (mapcar #'drover--json-ready value)))
+        ((vectorp value) (vconcat (mapcar #'drover--json-ready value)))
+        (t value)))
+
+(defun drover-call-argument (value)
+  "Return VALUE, an argument of a tool's call read from JSON, bounded.
+A string of `drover-call-argument-limit' characters and 20 lines at
+most, a number, t or :false as they are; an array or an object as the
+JSON it is, bounded alike; nil for nothing."
+  (cond ((stringp value) (or (drover-bound-text (substring-no-properties value) 20 drover-call-argument-limit) ""))
+        ((numberp value) value)
+        ((memq value '(t :false)) value)
+        ((memq value '(nil :null)) nil)
+        (t (drover-bound-text (condition-case nil
+                                  (decode-coding-string (json-serialize (drover--json-ready value)) 'utf-8-unix t)
+                                (error (format "%S" value)))
+                              20 drover-call-argument-limit))))
+
+(defun drover-request-call (action input &optional resources)
+  "Return what a request tells of the call that asks, a plist to add to it.
+ACTION is the tool's name, as its harness names it; INPUT its
+arguments, an alist of (NAME . VALUE) as read from JSON, NAME a symbol
+or a string; RESOURCES what it acts on, strings, a file or a command.
+The plist holds :action, a line of 200 characters, :input, an alist of
+\(NAME . VALUE), NAME a string of letters, digits, dots, dashes and
+underscores, 64 at most, VALUE as `drover-call-argument' bounds it,
+`drover-call-arguments' at most, and :resources, 8 lines of 400
+characters at most: each only when it tells something.  Nil when the
+call tells nothing."
+  (let ((action (and (or (stringp action) (and action (symbolp action)))
+                     (drover-bound-line (format "%s" action) 200)))
+        (arguments nil)
+        (resources (seq-take (seq-keep (lambda (resource)
+                                         (and (stringp resource) (drover-bound-line resource 400)))
+                                       (and (proper-list-p resources) resources))
+                             8)))
+    (when (proper-list-p input)
+      (dolist (pair input)
+        (when (and (consp pair) (length< arguments drover-call-arguments))
+          (let ((name (format "%s" (car pair)))
+                (value (drover-call-argument (cdr pair))))
+            (when (and value (string-match-p "\\`[A-Za-z0-9_.-]\\{1,64\\}\\'" name)
+                       (not (assoc name arguments)))
+              (push (cons name value) arguments))))))
+    (append (and action (list :action action))
+            (and arguments (list :input (nreverse arguments)))
+            (and resources (list :resources resources)))))
+
+(defun drover-call-resources (input)
+  "Return what the call of arguments INPUT acts on, as strings, or nil.
+The file, the command, the pattern or the address it names, by the
+names harnesses give such an argument."
+  (when (proper-list-p input)
+    (seq-some (lambda (name)
+                (let ((value (cdr (seq-find (lambda (pair)
+                                              (and (consp pair) (equal (format "%s" (car pair)) name)))
+                                            input))))
+                  (cond ((and (stringp value) (not (string-blank-p value))) (list value))
+                        ((and (proper-list-p value) value (seq-every-p #'stringp value))
+                         (list (string-join value " ")))
+                        ((and (vectorp value) (length> value 0) (seq-every-p #'stringp value))
+                         (list (string-join (append value nil) " "))))))
+              '("file_path" "path" "notebook_path" "command" "cmd" "url" "pattern" "query"))))
+
+(defun drover-pending-call (engine engine-id)
+  "Return the call ENGINE's conversation ENGINE-ID waits on, as recorded, or nil.
+What the first backend recording ENGINE that tells one returns (see
+:pending-call in `drover-register-backend'), as `drover-request-call'
+makes it: the tool's call its newest turn made and that has no result
+yet, which a permission its front end asks is for."
+  (when (and engine engine-id)
+    (seq-some (lambda (backend)
+                (when-let* ((function (drover-backend-property backend :pending-call))
+                            (call (drover-with-reporting "pending call"
+                                    (funcall function engine-id))))
+                  (and (plistp call) call)))
+              (drover--recording-backends engine))))
 
 (defun drover-recorded-turn (engine engine-id &optional since)
   "Return how ENGINE's conversation ENGINE-ID's newest turn stands, as recorded.

@@ -1020,10 +1020,14 @@ it is idle."
       ('blocked
        (let ((waiting (alist-get 'waitingFor (drover-claude-code-pid-session (plist-get agent :pid)))))
          (list 'waiting
-               (list (list :kind (drover-claude-code-wait-kind waiting)
-                           :summary (format "%s %s: claude attach %s"
-                                            (or (and (stringp waiting) (drover-bound-line waiting 80)) "waits")
-                                            where (or (plist-get agent :short) id))))
+               (list (append
+                      (list :kind (drover-claude-code-wait-kind waiting)
+                            :summary (format "%s %s: claude attach %s"
+                                             (or (and (stringp waiting) (drover-bound-line waiting 80)) "waits")
+                                             where (or (plist-get agent :short) id)))
+                      ;; The call a permission asks for, which a phone shows.
+                      (and (eq (drover-claude-code-wait-kind waiting) 'permission)
+                           (drover-claude-code-transcripts-pending-call id))))
                nil)))
       (_ (pcase (and data (drover-claude-code-transcripts--unseen data))
            ('done (list 'done nil (drover-background-detail background) background))
@@ -1296,6 +1300,39 @@ after it."
 
 (defvar drover-claude-code-transcripts--looked-for (make-hash-table :test #'equal)
   "When the transcripts were last looked at for each conversation not read yet.")
+
+(defun drover-claude-code-transcripts--fold-call (record pending)
+  "Return the calls waiting after RECORD, of a transcript, given PENDING.
+For `drover-transcript-pending-call': a tool's call of the assistant is
+added, one whose result came removed, and a prompt of the user ends
+them all, its turn being another."
+  (let ((type (alist-get 'type record))
+        (content (alist-get 'content (alist-get 'message record))))
+    (cond
+     ((eq (alist-get 'isSidechain record) t) pending)
+     ((and (equal type "assistant") (proper-list-p content))
+      (dolist (part content)
+        (when (and (consp part) (equal (alist-get 'type part) "tool_use") (stringp (alist-get 'id part)))
+          (push (list (alist-get 'id part) (alist-get 'name part) (alist-get 'input part)) pending)))
+      pending)
+     ((and (equal type "user") (not (eq (alist-get 'isMeta record) t)))
+      (let ((results (and (proper-list-p content)
+                          (seq-keep (lambda (part)
+                                      (and (consp part) (equal (alist-get 'type part) "tool_result")
+                                           (alist-get 'tool_use_id part)))
+                                    content))))
+        (if results
+            (seq-remove (lambda (call) (member (car call) results)) pending)
+          nil)))
+     (t pending))))
+
+(defun drover-claude-code-transcripts-pending-call (id)
+  "Return the call conversation ID waits on, as its transcript tells, or nil.
+As `drover-request-call' makes it: the tool's name, its arguments, and
+the file or the command it acts on.  The backend's :pending-call."
+  (when-let* ((file (drover-claude-code-transcripts--file id))
+              (call (drover-transcript-pending-call file #'drover-claude-code-transcripts--fold-call)))
+    (drover-request-call (car call) (cdr call) (drover-call-resources (cdr call)))))
 
 (defun drover-claude-code-transcripts--recorded-turn (id &optional since)
   "Return how the newest turn of conversation ID stands, as its transcript tells.
@@ -1809,6 +1846,7 @@ The first time, note it: replies before count as seen (see
    :recorded-run #'drover-claude-code-transcripts--recorded-run
    :recorded-title #'drover-claude-code-transcripts--recorded-title
    :recorded-turn #'drover-claude-code-transcripts--recorded-turn
+   :pending-call #'drover-claude-code-transcripts-pending-call
    :recorded-seen #'drover-claude-code-transcripts--recorded-seen
    :caches t
    :start #'drover-claude-code-transcripts--start

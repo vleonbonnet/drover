@@ -107,7 +107,8 @@ does.  The icons are plain characters, as in drover-items-test.el."
                                           (retrying . "↻") (working . "◐") (idle . "·")))
          (opencode-session-status-animation-interval nil)
          (opencode-archived-icon "▣")
-         (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
+         (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")
+                                           (taken . ">")))
          (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d"))))
      (with-current-buffer shown
        (setq-local drover-session-at-point-function
@@ -267,7 +268,12 @@ once it settled; a job that failed signals its message."
                                      (list :n 2 :ti "Odd" :st "started")
                                      (list :n 1 :ti "Twice" :st "done")
                                      "not an item"
-                                     (list :n 3 :ti "Plain" :st "done" :g "nowhere" :h 12 :sn "x" :pl "y")))
+                                     (list :n 3 :ti "Plain" :st "done" :g "nowhere" :h 12 :sn "x" :pl "y")
+                                     ;; Another session took it: the first of those told.
+                                     (list :n 4 :ti "Taken" :st "open" :g "taken"
+                                           :ss (vector (list :k ["opencode" "ses_3"] :h :false :ti "Took it"
+                                                             :st "idle")))
+                                     (list :n 5 :ti "Taken, done" :st "done" :g "taken")))
                 100))
          (items (plist-get list :items))
          (first (car items)))
@@ -280,7 +286,7 @@ once it settled; a job that failed signals its message."
     (should (equal (plist-get list :stamp) 2000))
     (should (plist-get list :more))
     (should (<= (length (plist-get list :title)) 301))
-    (should (equal (mapcar (lambda (item) (plist-get item :id)) items) '(1 3)))
+    (should (equal (mapcar (lambda (item) (plist-get item :id)) items) '(1 3 4 5)))
     (should (<= (length (plist-get first :title)) (1+ drover-items-title-limit)))
     (should (<= (length (plist-get first :next)) (1+ drover-items-next-limit)))
     (should (<= (length (plist-get first :note)) (1+ drover-items-note-limit)))
@@ -304,6 +310,17 @@ once it settled; a job that failed signals its message."
         (should (equal (drover-session-key (car told)) '(remote:core opencode . "ses_2")))
         (should (drover-session-archived (car told)))
         (should (equal (drover-session-display-title (cadr told)) "A session"))))
+    ;; An item another session took: no choice of the user, and the session it went to.
+    (let ((taken (nth 2 items)))
+      (should-not (plist-get taken :goes))
+      (should (eq (drover-items-goes taken) 'taken))
+      (should (eq (drover-items-chosen-by taken) 'handoff))
+      (should (equal (drover-session-key (drover-items-taker taken)) '(remote:core opencode . "ses_3")))
+      (should (equal (drover-items--goes-words taken) "another session: Took it"))
+      (should (eq (drover-items-goes first) 'fork))
+      (should-not (drover-items-taker first))
+      ;; Done, it goes nowhere.
+      (should-not (drover-items-goes (nth 3 items))))
     (let ((plain (cadr items)))
       (should-not (plist-get plain :goes))
       (should-not (plist-get plain :heading))

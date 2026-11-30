@@ -4556,6 +4556,36 @@ OPTION-KEYS), and one submitted calls its :then."
               (alist-get 'fake drover--backends))
        ,@body)))
 
+(ert-deftest drover-test-request-call ()
+  "The call a request tells is bounded: a name, a few arguments of a bounded size, a few resources."
+  (should (equal (drover-request-call "Bash" '((command . "ls") ("description" . "List") (timeout . 5) (bg . :false)
+                                               (flag . t) (none) (list . ("a" "b")) (object . ((k . "v"))))
+                                      '("ls"))
+                 '(:action "Bash"
+                   :input (("command" . "ls") ("description" . "List") ("timeout" . 5) ("bg" . :false) ("flag" . t)
+                           ("list" . "[\"a\",\"b\"]") ("object" . "{\"k\":\"v\"}"))
+                   :resources ("ls"))))
+  ;; Nothing told: nothing.
+  (should-not (drover-request-call nil nil))
+  (should (equal (drover-request-call 'edit nil) '(:action "edit")))
+  ;; A long argument is cut, a name that is none left out, a name twice kept once, twenty arguments at most.
+  (let ((call (drover-request-call (make-string 300 ?n)
+                                   (append (list (cons 'content (make-string 5000 ?c)) (cons "bad name" "x")
+                                                 (cons 'content "again"))
+                                           (mapcar (lambda (index) (cons (format "k%d" index) index))
+                                                   (number-sequence 1 40)))
+                                   (make-list 20 (make-string 600 ?r)))))
+    (should (length< (plist-get call :action) 202))
+    (should (length= (plist-get call :input) drover-call-arguments))
+    (should (length< (alist-get "content" (plist-get call :input) nil nil #'equal) (+ 2 drover-call-argument-limit)))
+    (should-not (assoc "bad name" (plist-get call :input)))
+    (should (length= (plist-get call :resources) 8)))
+  ;; What a call acts on: its file, its command, joined when it is an array.
+  (should (equal (drover-call-resources '((file_path . "/a.el") (command . "ls"))) '("/a.el")))
+  (should (equal (drover-call-resources '((command . ("bash" "-lc" "ls")))) '("bash -lc ls")))
+  (should (equal (drover-call-resources '((command . ["bash" "-lc" "ls"]))) '("bash -lc ls")))
+  (should-not (drover-call-resources '((content . "x")))))
+
 (ert-deftest drover-test-prompt-command-parsed ()
   "A prompt begins with a command when a slash, a name and a blank or the end start it."
   (should (equal (drover-prompt-command "/review") '("review" . "")))

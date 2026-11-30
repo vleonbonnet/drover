@@ -126,7 +126,20 @@ three items, 1, open, 2, done, and 3, whose heading waits."
       (should-not (drover-notices-pending (drover--conversation-key s0)))
       ;; Read from there, the item tells this host's session, with its status here.
       (let ((item (car (plist-get (drover-remote-items-test-read) :items))))
-        (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "t")))))
+        (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "t"))))
+        ;; And that it went there: its host told so, nobody chose it.
+        (should-not (plist-get item :goes))
+        (should (eq (drover-items-goes item) 'taken))
+        (should (eq (drover-items-chosen-by item) 'handoff))
+        (should (equal (drover-session-key (drover-items-taker item)) '(fake . "t")))
+        (should (equal (drover-items--goes-words item) "another session: Session t"))
+        (should-not (drover-items--to-send-p item)))
+      ;; The tool that reads the list tells the same, the session by its link.
+      (let ((first (car (alist-get 'items (drover-remote-items-test-tool #'drover-anvil--tool-items
+                                                                         "remote:agent/fake/s0")))))
+        (should (equal (alist-get 'goes first) "taken"))
+        (should (equal (alist-get 'chosen_by first) "handoff"))
+        (should (equal (alist-get 'session first) "agent-session:fake/conv-t")))
       ;; The next prompt its session is sent, from here, carries the notice, added there.
       (drover-handoff s0 "The parser drops commas.")
       (should (drover-remote-test-wait (lambda () (drover-remote-test-calls "send"))))
@@ -154,18 +167,21 @@ three items, 1, open, 2, done, and 3, whose heading waits."
                   (should-not told)
                   (should (drover-remote-test-wait (lambda () told)))
                   told))
-        ;; An item with a heading: the session serves the heading there, and the item records none.
+        ;; An item with a heading: the session serves the heading there, and the item records it too.
         (drover-remote-handoff-test-model "3")
         (should (equal (over "The vendor never answered." target) '(:number 3 :title "Vendor" :added nil)))
-        (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil)))
+        (should (equal (drover-remote-handoff-test-sessions) '(nil nil "agent-session://viewer/fake/conv-t")))
+        ;; The session that took it comes first of those its heading has.
         (let ((third (nth 2 (plist-get (drover-remote-items-test-read) :items))))
-          (should (member '(fake . "t") (mapcar #'drover-session-key (drover-items-sessions third)))))
+          (should (equal (drover-session-key (car (drover-items-sessions third))) '(fake . "t")))
+          (should (eq (drover-items-goes third) 'taken)))
         ;; No item is about it: a new one, titled from the piece.
         (drover-remote-handoff-test-model "0")
         (should (equal (over "The retry loop never stops.\nIt spins." s1)
                        '(:number 4 :title "The retry loop never stops." :added t)))
         ;; The session that took it is the owner's own: named without a host there.
-        (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil "agent-session:fake/s1")))
+        (should (equal (drover-remote-handoff-test-sessions)
+                       '(nil nil "agent-session://viewer/fake/conv-t" "agent-session:fake/s1")))
         ;; The model failing there: a new item as well.
         (drover-remote-handoff-test-model nil)
         (should (equal (over "The parser drops commas." target)
@@ -203,6 +219,13 @@ three items, 1, open, 2, done, and 3, whose heading waits."
                      (list (list (format drover-remote-handoff-test-notice 1 "Cache key"
                                          "[[agent-session:fake/s1][Session s1]]")
                                  nil))))
+      ;; The list tells the phone where the item went: taken, by the first of its sessions.
+      (let* ((list (plist-get (car (drover-remote-items-test-ask (list :op "items" :key key))) :list))
+             (first (aref (plist-get list :items) 0)))
+        (should (equal (plist-get first :g) "taken"))
+        (should (equal (plist-get (aref (plist-get first :ss) 0) :k) ["fake" "s1"]))
+        ;; An item no session took tells what the user chose, nothing yet.
+        (should (eq (plist-get (aref (plist-get list :items) 2) :g) :false)))
       ;; Asked again, its answer lost, it is told what was done, and nothing is noted twice.
       (pcase-let ((`(,reply ,error)
                    (drover-remote-items-test-ask

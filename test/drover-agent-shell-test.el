@@ -1545,6 +1545,42 @@ again, and connected, idle."
       (should (equal (drover-session-since (drover-agent-shell-test-session shell))
                      (buffer-local-value 'drover-agent-shell--turn-start shell))))))
 
+(ert-deftest drover-agent-shell-test-permission-tells-its-call ()
+  "A permission tells the call that asks: its arguments and files as the agent told them, its tool's name as recorded."
+  (drover-agent-shell-test-with
+    (let ((shell (drover-agent-shell-test-followed 'codex))
+          (recorded nil))
+      (with-current-buffer shell
+        (setq-local shell-maker--busy t)
+        (map-put! agent-shell--state :tool-calls
+                  (list (cons "tc1" (list (cons :title "Run rm -rf build") (cons :kind "execute")
+                                          (cons :permission-request-id 7)
+                                          (cons :raw-input '((command . ["bash" "-lc" "rm -rf build"])
+                                                             (cwd . "/work")))))
+                        (cons "tc2" (list (cons :title "Edit a.el") (cons :kind "edit")
+                                          (cons :permission-request-id 8)
+                                          (cons :locations (vector '((path . "/work/a.el") (line . 3))))
+                                          (cons :raw-input '((file_path . "/work/a.el") (new_string . "x")))))
+                        (cons "tc3" (list (cons :title "Something") (cons :permission-request-id 9))))))
+      (cl-letf (((symbol-function 'drover-pending-call)
+                 (lambda (engine _id) (and recorded (eq engine 'codex) (list :action "shell")))))
+        (with-current-buffer shell
+          (let ((requests (mapcar #'cdr (drover-agent-shell--requests agent-shell--state))))
+            ;; No name recorded: the kind of call the agent tells; a command joined, a file by its location.
+            (should (equal requests
+                           '((:kind permission :summary "Run rm -rf build" :action "execute"
+                              :input (("command" . "[\"bash\",\"-lc\",\"rm -rf build\"]") ("cwd" . "/work"))
+                              :resources ("bash -lc rm -rf build"))
+                             (:kind permission :summary "Edit a.el" :action "edit"
+                              :input (("file_path" . "/work/a.el") ("new_string" . "x"))
+                              :resources ("/work/a.el"))
+                             ;; A call the agent tells nothing of is its title alone.
+                             (:kind permission :summary "Something")))))
+          ;; The name its engine recorded for the call it waits on, when it recorded one.
+          (setq recorded t)
+          (should (equal (plist-get (cdr (car (drover-agent-shell--requests agent-shell--state))) :action)
+                         "shell")))))))
+
 (ert-deftest drover-agent-shell-test-status-waiting ()
   "A shell whose agent waits for a permission or an answer waits, oldest first."
   (drover-agent-shell-test-with

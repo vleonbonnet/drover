@@ -589,7 +589,7 @@ Each is (MESSAGE CALLBACK DEADLINE), oldest first.")
   (stats nil :documentation "Counters and measures, a plist.")
   (caps nil :documentation "The capabilities its drover told, strings, or nil for an older one.")
   (granted nil :documentation "The access it grants this host, a symbol, or nil when untold.")
-  (history nil :documentation "Events of its link, newest first, as (TIME KIND TEXT).")
+  (history nil :documentation "Events of its link, newest first (see `drover-remote--history-add').")
   (error-time nil :documentation "When the last error happened, a float time.")
   (bye nil :documentation "Its last farewell, as (KIND WHY TIME), or nil.")
   (grace nil :documentation "Timer dimming its sessions once its connection did not come back.")
@@ -780,24 +780,118 @@ without resume windows of connections keeps its own."
     ('act (not (equal action "delete")))
     (_ nil)))
 
-(defun drover-remote--event (peer kind format-string &rest args)
-  "Note in PEER's history an event of KIND, a symbol.
-FORMAT-STRING and ARGS tell it.  The history keeps
-`drover-remote-history-size' events, each on a line, as (TIME KIND
-TEXT COUNT FIRST): an event as the last one, of its kind and text, as
-each failed attempt to reach a peer away for the night, is counted
-there, COUNT times since FIRST, rather than push the others out."
+(defconst drover-remote-history-line 200
+  "Characters at most of an entry of a peer's history.")
+
+(defconst drover-remote-history-action-line 600
+  "Characters at most of an entry of a peer's history naming an action's sessions.
+Room for some eight sessions, each its key and its title: a request on
+more names the others in entries of their own, or counts them (see
+`drover-remote--note-action').")
+
+(defun drover-remote--history-add (peer kind text &optional limit same)
+  "Note in PEER's history an event of KIND, a symbol, told by TEXT.
+TEXT is kept on one line of LIMIT characters at most,
+`drover-remote-history-line' by default.  The history keeps
+`drover-remote-history-size' events, as (TIME KIND TEXT COUNT FIRST
+SAME): an event as the last one, of its kind and text, as each failed
+attempt to reach a peer away for the night, is counted there, COUNT
+times since FIRST, rather than push the others out.  SAME, when given,
+is what tells an event the same as the last in place of its text: a
+prompt sent a session again is counted, its entry telling the last
+request."
   (when peer
-    (let* ((text (drover-bound-line (apply #'format format-string args) 200))
+    (let* ((text (drover-bound-line text (or limit drover-remote-history-line)))
            (now (float-time))
            (last (car (drover-remote--peer-history peer))))
-      (if (and last (eq (nth 1 last) kind) (equal (nth 2 last) text))
+      (if (and last (eq (nth 1 last) kind)
+               (if same (equal (nth 5 last) same) (equal (nth 2 last) text)))
           (setcar (drover-remote--peer-history peer)
-                  (list now kind text (1+ (or (nth 3 last) 1)) (or (nth 4 last) (nth 0 last))))
-        (let ((history (cons (list now kind text 1 now) (drover-remote--peer-history peer))))
+                  (list now kind text (1+ (or (nth 3 last) 1)) (or (nth 4 last) (nth 0 last)) same))
+        (let ((history (cons (list now kind text 1 now same) (drover-remote--peer-history peer))))
           (when (> (length history) drover-remote-history-size)
             (setcdr (nthcdr (1- drover-remote-history-size) history) nil))
           (setf (drover-remote--peer-history peer) history))))))
+
+(defun drover-remote--event (peer kind format-string &rest args)
+  "Note in PEER's history an event of KIND, a symbol.
+FORMAT-STRING and ARGS tell it (see `drover-remote--history-add')."
+  (drover-remote--history-add peer kind (apply #'format format-string args)))
+
+(defconst drover-remote--named-actions '("delete" "archive" "unarchive" "send")
+  "The actions whose every session a peer's history names.
+In as many entries as it takes: what deleted a session, archived it or
+sent it a prompt must be told from the history.  Any other action names
+the sessions that fit in one entry, and counts the others.")
+
+(defun drover-remote--session-name (key &optional title)
+  "Return how a peer's history names the session KEY, titled TITLE.
+KEY is (BACKEND . ID) on the host that runs it, written BACKEND/ID, as
+the tools name a session there, and the same on both hosts; TITLE, when
+it has one, follows in quotes, 60 characters at most."
+  (let ((title (and title (drover-bound-line (format "%s" title) 60))))
+    (concat (if (and (consp key) (car key))
+                (drover-bound-line (format "%s/%s" (car key) (cdr key)) 120)
+              "?")
+            (if title (format " \"%s\"" title) ""))))
+
+(defun drover-remote--note-action (peer lead action id sessions)
+  "Note in PEER's history an action on sessions, and the request asking it.
+LEAD tells who asked, as \"asked to\" for an action PEER asked of this
+host and \"asked it to\" for one this host asked of PEER; ACTION is the
+action, ID the identifier of the request, the same on both hosts, and
+SESSIONS the sessions, each (KEY . TITLE), named as
+`drover-remote--session-name' names them.  An entry holds
+`drover-remote-history-action-line' characters at most.  The sessions
+that do not fit are named in entries that follow, by their keys alone,
+for the actions of `drover-remote--named-actions', and counted for the
+others: a hundred sessions archived take some eight entries.  The same
+action asked again of the same sessions is counted on its entry, which
+tells the last request."
+  (let* ((count (length sessions))
+         (head (format "%s %s %d session%s, request %s: " lead action count (if (= count 1) "" "s") id))
+         (all (member action drover-remote--named-actions))
+         (same (list lead action (mapcar #'car sessions)))
+         (left sessions)
+         (first t))
+    (while (or first left)
+      (let ((text (if first head (format "request %s, to %s, %d more: " id action (length left))))
+            (fitted 0)
+            (name nil))
+        ;; One at least, cut by the entry's bound if it must be.
+        (while (and left
+                    (setq name (drover-remote--session-name (caar left) (and first (cdar left))))
+                    (or (zerop fitted)
+                        (<= (+ (length text) (length name) 2 (if (cdr left) 12 0))
+                            drover-remote-history-action-line)))
+          (setq text (concat text (if (zerop fitted) "" "; ") name)
+                left (cdr left)
+                fitted (1+ fitted)))
+        (when (and left (not all))
+          (setq text (format "%s; +%d more" text (length left))
+                left nil))
+        (drover-remote--history-add peer 'act text drover-remote-history-action-line (and first same))
+        (setq first nil)))))
+
+(defun drover-remote--note-failures (peer lead action id names outcomes)
+  "Note in PEER's history the sessions a request did not act on, and why.
+LEAD is as \"did not\"; ACTION, ID and NAMES are as for
+`drover-remote--note-action', NAMES the keys alone; OUTCOMES holds, for
+each session in order, t for one acted on, else a line telling why not.
+Nothing is noted when every session was acted on."
+  (let ((failed (seq-filter #'identity
+                            (seq-mapn (lambda (name outcome)
+                                        (and (not (eq outcome t))
+                                             (format "%s: %s" name
+                                                     (or (drover-bound-line (format "%s" (or outcome "failed")) 100)
+                                                         "failed"))))
+                                      names outcomes))))
+    (when failed
+      (drover-remote--history-add peer 'act
+                           (format "request %s: %s %s %d of %d session%s: %s" id lead action
+                                   (length failed) (length names) (if (length= names 1) "" "s")
+                                   (string-join failed "; "))
+                           drover-remote-history-action-line))))
 
 (defun drover-remote--capable-p (peer capability)
   "Return non-nil when PEER's drover told CAPABILITY, a string."
@@ -812,6 +906,39 @@ there, COUNT times since FIRST, rather than push the others out."
            (not (or (isnan value) (= value 1.0e+INF) (= value -1.0e+INF))))
        (or (floatp value) (<= (abs value) 9007199254740991))
        value))
+
+(defun drover-remote--wire-call (request)
+  "Return what REQUEST, of a record, tells of the call that asks, as it travels.
+A plist to add to the request: action, the tool's name; input, its
+arguments, an object of names and values, a string, a number or a
+boolean each; resources, what it acts on, strings.  Each only when
+REQUEST tells it, bounded again as `drover-request-call' bounds them:
+the names an OpenCode permission gives the same things, so that whoever
+shows one shows the other."
+  (when-let* ((call (drover-request-call (plist-get request :action) (plist-get request :input)
+                                         (plist-get request :resources))))
+    (append (and (plist-get call :action) (list :action (plist-get call :action)))
+            (and (plist-get call :resources) (list :resources (vconcat (plist-get call :resources))))
+            (and (plist-get call :input)
+                 (list :input (mapcan (lambda (pair)
+                                        (list (intern (concat ":" (car pair))) (cdr pair)))
+                                      (plist-get call :input)))))))
+
+(defun drover-remote--read-call (request)
+  "Return what REQUEST, of a record received, tells of the call that asks.
+A plist of :action, :input and :resources, as `drover-request-call'
+makes it of what a peer sent (see `drover-remote--wire-call'), each
+checked and bounded; nil when it tells none."
+  (let ((input (plist-get request :input))
+        (resources (plist-get request :resources))
+        (pairs nil))
+    (when (and (consp input) (keywordp (car input)))
+      (while (and input (keywordp (car input)))
+        (push (cons (substring (symbol-name (car input)) 1) (cadr input)) pairs)
+        (setq input (cddr input))))
+    (drover-request-call (drover-remote--line (plist-get request :action) 200)
+                         (nreverse pairs)
+                         (and (vectorp resources) (seq-filter #'stringp (append resources nil))))))
 
 (defun drover-remote--plain (value)
   "Return VALUE, a string, without properties, or nil when it is not one."
@@ -874,10 +1001,12 @@ identifier cannot travel."
              (let ((requests (seq-filter #'consp (seq-take (drover-session-requests record) 20))))
                (and requests
                     (vconcat (mapcar (lambda (request)
-                                       (list :kind (if (eq (plist-get request :kind) 'question)
-                                                       "question" "permission")
-                                             :summary (or (drover-remote--plain (plist-get request :summary))
-                                                          "")))
+                                       (append
+                                        (list :kind (if (eq (plist-get request :kind) 'question)
+                                                        "question" "permission")
+                                              :summary (or (drover-remote--plain (plist-get request :summary))
+                                                           ""))
+                                        (drover-remote--wire-call request)))
                                      requests)))))
         (put :since (drover-remote--number (drover-session-since record)))
         (put :updated (drover-remote--number (drover-session-updated record)))
@@ -1119,11 +1248,13 @@ minus this host's.  Nil when DATA names no session."
                     (and (vectorp requests)
                          (delq nil (mapcar (lambda (request)
                                              (and (consp request) (keywordp (car request))
-                                                  (list :kind (if (equal (plist-get request :kind) "question")
-                                                                  'question 'permission)
-                                                        :summary (or (drover-remote--text
-                                                                      (plist-get request :summary))
-                                                                     ""))))
+                                                  (append
+                                                   (list :kind (if (equal (plist-get request :kind) "question")
+                                                                   'question 'permission)
+                                                         :summary (or (drover-remote--text
+                                                                       (plist-get request :summary))
+                                                                      ""))
+                                                   (drover-remote--read-call request))))
                                            (seq-take requests 20)))))
         :since (drover-remote--time (plist-get data :since) offset)
         :updated (drover-remote--time (plist-get data :updated) offset)
@@ -2716,7 +2847,10 @@ costs a few requests."
   (let ((peer (drover-remote--peer name)))
     (if-let* ((refusal (if peer (drover-remote--refusal peer session action) (format "%s is not a peer" name))))
         (funcall else refusal)
-      (push (list action (drover-session-id session) args then else waited) (drover-remote--peer-outbox peer))
+      (push (list action (drover-session-id session) args then else waited
+                  ;; For the history of the link, which names the sessions of a request.
+                  (and (drover-session-title session) (drover-session-display-title session)))
+            (drover-remote--peer-outbox peer))
       (unless (drover-remote--peer-flusher peer)
         (setf (drover-remote--peer-flusher peer)
               (run-at-time 0 nil (let ((link (drover-link peer)))
@@ -2764,6 +2898,8 @@ request is asked again after its stream ended."
   (let ((id (drover-remote--action-id peer))
         (label (drover-remote--label peer)))
     (drover-remote--stat peer :actions-sent (length entries))
+    (drover-remote--note-action peer "asked it to" action id
+                                (mapcar (lambda (entry) (cons (nth 1 entry) (nth 6 entry))) entries))
     (drover-remote--request
      peer (append (list :op "act" :id id :action action
                         :keys (vconcat (mapcar (lambda (entry)
@@ -2776,6 +2912,20 @@ request is asked again after its stream ended."
              (queued (and (null error) (equal action "send") (plist-get reply :queued)))
              (waits (and (null error) (equal action "send") (plist-get reply :waits)))
              (data (and (null error) (plist-get reply :data))))
+         (drover-with-reporting "remote actions"
+           (when-let* ((peer (drover-remote--peer (drover-remote--peer-name peer))))
+             (if error
+                 (drover-remote--history-add peer 'act (format "request %s, to %s, failed: %s" id action error)
+                                      drover-remote-history-action-line)
+               (drover-remote--note-failures
+                peer "it did not" action id
+                (mapcar (lambda (entry) (drover-remote--session-name (nth 1 entry))) entries)
+                (seq-map-indexed (lambda (_entry index)
+                                   (let ((outcome (and (vectorp out) (length> out index) (aref out index))))
+                                     (cond ((eq outcome t) t)
+                                           ((stringp outcome) outcome)
+                                           (t "it told no outcome"))))
+                                 entries)))))
          (seq-do-indexed
           (lambda (entry index)
             (let* ((outcome (and (vectorp out) (length> out index) (aref out index)))
@@ -3517,8 +3667,14 @@ than performed twice."
      (t
       (drover-remote--begin-outcome state id reply)
       (drover-remote--stat peer :actions-done (length keys))
-      (drover-remote--event peer 'act "asked to %s %d session%s" action (length keys)
-                            (if (= (length keys) 1) "" "s"))
+      ;; Named now: a session deleted has no title once the action is done.
+      (drover-remote--note-action
+       peer "asked to" action id
+       (mapcar (lambda (wire)
+                 (let* ((key (drover-remote--key wire))
+                        (record (and key (drover-remote--owner-record key action))))
+                   (cons key (and record (drover-session-title record) (drover-session-display-title record)))))
+               keys))
       (setf (drover-remote--state-tasks state)
             (append (drover-remote--state-tasks state)
                     (list (list :id id :action action :args args
@@ -4130,6 +4286,10 @@ or false by session, when it returned something."
                               (list :data (vconcat (mapcar (lambda (value) (or value :false)) data))))))
          (entry (gethash (plist-get task :id) (drover-remote--state-outcomes state)))
          (replies (cdr entry)))
+    (drover-remote--note-failures (drover-remote--peer (plist-get task :peer)) "did not"
+                                  (plist-get task :action) (plist-get task :id)
+                                  (mapcar #'drover-remote--session-name (plist-get task :keys))
+                                  (append out nil))
     (puthash (plist-get task :id) (cons t answer) (drover-remote--state-outcomes state))
     (dolist (reply replies)
       (drover-with-reporting "remote actions"
@@ -7816,7 +7976,7 @@ sessions, and :dirty, how many sessions changed since are still to send."
             (when-let* ((history (drover-remote--peer-history peer)))
               (insert "  history, newest first:\n")
               (dolist (event (seq-take history 30))
-                (pcase-let ((`(,time ,kind ,text ,count ,first) event))
+                (pcase-let ((`(,time ,kind ,text ,count ,first . ,_) event))
                   (insert (format "    %s %-9s %s%s\n" (format-time-string "%H:%M:%S" time) kind text
                                   (if (and count (> count 1))
                                       (format " (%d times since %s)" count
@@ -8735,22 +8895,85 @@ Return the function abandoning it, as relays do."
      (t
       (drover-remote--oc-send peer connection exchange method path headers body)))))
 
+(defun drover-remote--oc-action (method path body)
+  "Return what an OpenCode request does to a session that a history notes, or nil.
+As (ACTION . ID): METHOD on PATH with BODY, a string or not, deletes
+the session ID, archives or restores it, renames it, changes it
+otherwise, or sends it a prompt or a command.  Reading, and any other
+request, gives nil."
+  (when (stringp path)
+    (let ((session "\\`/api/session/\\([^/?]+\\)/?\\(?:\\?.*\\)?\\'"))
+      (cond
+       ((and (eq method 'delete) (string-match session path))
+        (cons "delete" (match-string 1 path)))
+       ((and (eq method 'patch) (string-match session path))
+        (let* ((id (match-string 1 path))
+               (data (and (stringp body)
+                          (condition-case nil
+                              (json-parse-string body :object-type 'alist :false-object :false)
+                            (error nil))))
+               (archived (and (consp data) (assq 'archived data))))
+          (cons (cond ((and archived (eq (cdr archived) t)) "archive")
+                      (archived "unarchive")
+                      ((and (consp data) (assq 'title data)) "rename")
+                      (t "change"))
+                id)))
+       ((and (eq method 'post)
+             (string-match "\\`/api/session/\\([^/?]+\\)/\\(?:prompt\\|command\\)/?\\(?:\\?.*\\)?\\'" path))
+        (cons "send" (match-string 1 path)))))))
+
+(defun drover-remote--oc-note (peer lead noted request record &optional outcome)
+  "Note in PEER's history what a request relayed to an OpenCode service does.
+LEAD tells who asked, as \"asked OpenCode to\"; NOTED is of
+`drover-remote--oc-action'; REQUEST is the identifier the asking host
+gave the request, nil from an older drover; RECORD is the session here,
+for its title, or nil.  With OUTCOME, a line, the entry tells how the
+request failed instead.  A prompt sent the same session again is
+counted on its entry."
+  (let* ((name (drover-remote--session-name
+                (cons 'opencode (cdr noted))
+                (and record (drover-session-title record) (drover-session-display-title record))))
+         (request (and (stringp request) (string-match-p drover-remote--id-regexp request) request))
+         (tail (if request (format ", request %s" request) "")))
+    (drover-remote--history-add
+     peer 'opencode
+     (if outcome
+         (format "%s %s %s%s: %s" lead (car noted) name tail (drover-bound-line (format "%s" outcome) 100))
+       (format "%s %s %s%s" lead (car noted) name tail))
+     drover-remote-history-action-line
+     (and (null outcome) (list lead (car noted) name)))))
+
 (defun drover-remote--oc-send (peer connection exchange method path headers body)
   "Send PEER, on CONNECTION, EXCHANGE's request.
 It is METHOD on PATH with HEADERS and BODY; its answer settles
 EXCHANGE.  A request whose stream ends before its answer fails, retried
 by opencode.el only when it asked for something: the owner may have
 performed one that changes something."
-  (let ((label (drover-remote--label peer))
-        (asks (memq method '(get head))))
+  (let* ((label (drover-remote--label peer))
+         (name (drover-remote--peer-name peer))
+         (asks (memq method '(get head)))
+         (text (and body (decode-coding-string body 'utf-8)))
+         ;; What deletes, archives or prompts a session is noted, with a request's identifier.
+         (noted (drover-remote--oc-action method path text))
+         (request (and noted (drover-remote--action-id peer)))
+         (record (and noted (drover-index-session (drover-remote-session-key name (cons 'opencode (cdr noted)))))))
     (drover-remote--stat peer :oc-requests)
+    (when noted
+      (drover-remote--oc-note peer "asked its OpenCode to" noted request record))
     (spyglass-channel-request
      connection drover-remote-channel
-     (list :op "oc" :m (symbol-name method) :p path
-           :h (or (drover-remote--oc-headers headers) (make-hash-table))
-           :b (if body (decode-coding-string body 'utf-8) :false))
+     (append (list :op "oc" :m (symbol-name method) :p path
+                   :h (or (drover-remote--oc-headers headers) (make-hash-table))
+                   :b (or text :false))
+             (and request (list :rid request)))
      (lambda (reply error)
        (drover-with-reporting "remote OpenCode"
+         (when-let* ((noted)
+                     (peer (drover-remote--peer name))
+                     (outcome (cond (error error)
+                                    ((not (integerp (plist-get reply :st))) "it answered nothing")
+                                    ((>= (plist-get reply :st) 300) (format "HTTP %d" (plist-get reply :st))))))
+           (drover-remote--oc-note peer "its OpenCode did not" noted request record outcome))
          (cond
           ((null error)
            (let ((status (plist-get reply :st))
@@ -9067,24 +9290,35 @@ a 403."
      ((and body (not (stringp body)) (not (eq body :false)))
       (funcall reply nil "malformed body"))
      (t
-      (drover-remote--oc-service-then
-       reply
-       (lambda (connection)
-         (opencode-transport-request
-          method (concat (plist-get connection :url) path)
-          :headers (drover-remote--oc-request-headers connection message)
-          :body (and (stringp body) (encode-coding-string body 'utf-8))
-          :timeout drover-remote-opencode-timeout
-          :then (lambda (text)
-                  (drover-with-reporting "remote OpenCode"
-                    (funcall reply (list :st 200 :b (if (stringp text) text "")))))
-          :else (lambda (failure)
-                  (drover-with-reporting "remote OpenCode"
-                    (if (eq (opencode-transport-failure-reason failure) 'http)
-                        (funcall reply (list :st (opencode-transport-failure-status failure)
-                                             :b (or (opencode-transport-failure-body failure) "")))
-                      (funcall reply nil (drover-bound-line
-                                          (opencode-transport-failure-describe failure)))))))))))))
+      (let* ((noted (drover-remote--oc-action method path body))
+             (request (plist-get message :rid))
+             ;; Named now: a session deleted has no title once its service answered.
+             (record (and noted (drover-index-session (cons 'opencode (cdr noted)))))
+             (name (drover-remote--peer-name peer)))
+        (when noted
+          (drover-remote--oc-note peer "asked OpenCode to" noted request record))
+        (drover-remote--oc-service-then
+         reply
+         (lambda (connection)
+           (opencode-transport-request
+            method (concat (plist-get connection :url) path)
+            :headers (drover-remote--oc-request-headers connection message)
+            :body (and (stringp body) (encode-coding-string body 'utf-8))
+            :timeout drover-remote-opencode-timeout
+            :then (lambda (text)
+                    (drover-with-reporting "remote OpenCode"
+                      (funcall reply (list :st 200 :b (if (stringp text) text "")))))
+            :else (lambda (failure)
+                    (drover-with-reporting "remote OpenCode"
+                      (when-let* ((noted)
+                                  (peer (drover-remote--peer name)))
+                        (drover-remote--oc-note peer "OpenCode did not" noted request record
+                                                (opencode-transport-failure-describe failure)))
+                      (if (eq (opencode-transport-failure-reason failure) 'http)
+                          (funcall reply (list :st (opencode-transport-failure-status failure)
+                                               :b (or (opencode-transport-failure-body failure) "")))
+                        (funcall reply nil (drover-bound-line
+                                            (opencode-transport-failure-describe failure))))))))))))))
 
 (defconst drover-remote--oc-piece 65536
   "Bytes of an event stream at most in one message to a peer.

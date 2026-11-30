@@ -961,17 +961,38 @@ on one line.  A title given here is the agent's too, as it takes it (see
                    (buffer-name))))
     (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " title))))
 
+(defun drover-agent-shell--request-call (state tool-call)
+  "Return what a permission tells of TOOL-CALL, the call that asks, of STATE.
+As `drover-request-call' makes it.  The agent tells the call's
+arguments (ACP's rawInput) and the files it touches (its locations),
+but no name of the tool: the name is the one its engine recorded for
+the call its turn waits on (see `drover-pending-call'), else the kind
+of call the agent tells, as \"execute\" or \"edit\"."
+  (let* ((input (map-elt tool-call :raw-input))
+         (input (and (proper-list-p input) (seq-every-p #'consp input) input))
+         (recorded (drover-pending-call (drover-agent-shell--engine) (map-nested-elt state '(:session :id))))
+         (locations (seq-keep (lambda (location) (map-elt location 'path))
+                              (let ((locations (map-elt tool-call :locations)))
+                                (and (sequencep locations) (append locations nil))))))
+    (drover-request-call (or (plist-get recorded :action) (map-elt tool-call :kind))
+                         input
+                         (or (seq-filter #'stringp locations)
+                             (drover-call-resources input)))))
+
 (defun drover-agent-shell--requests (state)
   "Return the requests the agent of STATE waits for, oldest first.
 Each is (TIME :kind KIND :summary SUMMARY): permissions its tool calls
-wait for, then questions it asked; TIME is when it arrived, or nil."
+wait for, then questions it asked; TIME is when it arrived, or nil.  A
+permission tells the call that asks too (see
+`drover-agent-shell--request-call')."
   (let ((tool-calls (map-elt state :tool-calls))
         requests)
     (dolist (entry tool-calls)
       (when-let* ((request (map-elt (cdr entry) :permission-request-id)))
-        (push (list (alist-get request drover-agent-shell--request-times nil nil #'equal)
-                    :kind 'permission
-                    :summary (or (map-elt (cdr entry) :title) "Agent action"))
+        (push (append (list (alist-get request drover-agent-shell--request-times nil nil #'equal)
+                            :kind 'permission
+                            :summary (or (map-elt (cdr entry) :title) "Agent action"))
+                      (drover-agent-shell--request-call state (cdr entry)))
               requests)))
     (dolist (entry (map-elt state :elicitations))
       (when (eq (map-elt (cdr entry) :status) 'pending)

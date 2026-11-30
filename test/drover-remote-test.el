@@ -310,6 +310,52 @@ have drover's own heartbeat; a test of silent peers sets
          (bytes (spyglass-channel-encode (drover-remote-encode-record key record parent))))
     (drover-remote-decode-record (spyglass-channel-decode bytes) "core" 'remote:core (or offset 0))))
 
+(ert-deftest drover-remote-test-request-call-travels ()
+  "A permission's call travels with its record: the tool's name, its arguments and what it acts on, bounded."
+  (skip-unless (drover-remote-test--available-p))
+  (let* ((record (drover-session-create
+                  :backend 'claude-code-ide :id "terminal-1" :title "Clean the build" :status 'waiting
+                  :engine 'claude-code :engine-id "8e8bf949-3d1e-4b41-a6ad-08bb657c7c57"
+                  :requests (list (append (list :kind 'permission :summary "Claude needs your permission to use Bash")
+                                          (drover-request-call "Bash"
+                                                               '((command . "rm -rf build") (description . "Clean")
+                                                                 (timeout . 5000) (run_in_background . :false))
+                                                               '("rm -rf build")))
+                                  (list :kind 'question :summary "Which?"))))
+         (wire (drover-remote-encode-record (drover-session-key record) record nil))
+         (json (json-parse-string (decode-coding-string (spyglass-channel-encode wire) 'utf-8)
+                                  :object-type 'alist :false-object :false)))
+    ;; As a phone receives it: an object a request, the call's fields beside its kind and summary.
+    (should (equal (append (alist-get 'requests json) nil)
+                   '(((kind . "permission") (summary . "Claude needs your permission to use Bash")
+                      (action . "Bash") (resources . ["rm -rf build"])
+                      (input (command . "rm -rf build") (description . "Clean") (timeout . 5000)
+                             (run_in_background . :false)))
+                     ((kind . "question") (summary . "Which?")))))
+    ;; And as a host keeps it.
+    (should (equal (drover-session-requests (drover-remote-test--roundtrip record))
+                   '((:kind permission :summary "Claude needs your permission to use Bash" :action "Bash"
+                      :input (("command" . "rm -rf build") ("description" . "Clean") ("timeout" . 5000)
+                              ("run_in_background" . :false))
+                      :resources ("rm -rf build"))
+                     (:kind question :summary "Which?"))))
+    ;; What a peer sends is checked and bounded: names that are none, too many arguments, long values.
+    (let ((call (drover-remote--read-call
+                 (list :kind "permission" :action (make-string 500 ?a)
+                       :resources (vconcat (make-list 30 (make-string 900 ?r)) [7])
+                       :input (append (list :ok "fine" (intern ":bad name") "dropped" :nested (list :a 1)
+                                            :long (make-string 9000 ?x))
+                                      (mapcan (lambda (index) (list (intern (format ":k%d" index)) index))
+                                              (number-sequence 1 40)))))))
+      (should (length< (plist-get call :action) 202))
+      (should (length= (plist-get call :resources) 8))
+      (should (length< (car (plist-get call :resources)) 402))
+      (should (length= (plist-get call :input) drover-call-arguments))
+      (should (equal (alist-get "ok" (plist-get call :input) nil nil #'equal) "fine"))
+      (should-not (assoc "bad name" (plist-get call :input)))
+      (should (length< (alist-get "long" (plist-get call :input) nil nil #'equal) (+ 2 drover-call-argument-limit))))
+    (should-not (drover-remote--read-call (list :kind "permission" :summary "Edit" :input "no" :resources "no")))))
+
 (ert-deftest drover-remote-test-record-roundtrip ()
   "Every slot travels, faces kept and sanitized, times moved by the clock offset."
   (skip-unless (drover-remote-test--available-p))
@@ -2158,6 +2204,29 @@ leading back to what holds it would print it again from each."
                                             '(("mark-seen" "s2") ("interrupt" "s1") ("rename" "s3") ("archive" "s4")
                                               ("unarchive" "s4") ("delete" "s5") ("send" "s0"))))
                              (should (equal (nth 2 (car (drover-remote-test-calls "send"))) "Hello there"))
+                             ;; The history of the link names each session acted on and the request, the same
+                             ;; on the host that asked and on the host that performed.
+                             (let* ((here (mapcar (lambda (event) (nth 2 event))
+                                                  (seq-filter (lambda (event) (eq (nth 1 event) 'act))
+                                                              (drover-remote--peer-history (drover-remote--peer "agent")))))
+                                    (there (mapcar (lambda (event) (aref event 1))
+                                                   (seq-filter (lambda (event) (equal (aref event 0) "act"))
+                                                               (plist-get (drover-remote-test-command "history" :peer "viewer")
+                                                                          :events))))
+                                    (asked (seq-find (lambda (text) (string-prefix-p "asked it to delete" text)) here)))
+                               (should (string-match "\\`asked it to delete 1 session, request \\([A-Za-z0-9._-]+\\): fake/s5 \"Session s5\"\\'"
+                                                     asked))
+                               (let ((request (match-string 1 asked)))
+                                 (should (member (format "asked to delete 1 session, request %s: fake/s5 \"Session s5\"" request)
+                                                 there)))
+                               (dolist (expected '("archive 1 session, request [^:]+: fake/s4 \"Session s4\""
+                                                   "unarchive 1 session, request [^:]+: fake/s4"
+                                                   "send 1 session, request [^:]+: fake/s0 \"Session s0\""
+                                                   "rename 1 session, request [^:]+: fake/s3 \"Session s3\""))
+                                 (should (seq-some (lambda (text) (string-match-p (concat "\\`asked it to " expected) text)) here))
+                                 (should (seq-some (lambda (text) (string-match-p (concat "\\`asked to " expected) text)) there)))
+                               ;; Every request has an identifier of its own.
+                               (should (equal (length here) (length (delete-dups (copy-sequence here))))))
                              ;; Sessions of the agent are offered to the prompt, without buffers.
                              (should (assoc (drover-remote-test-session "s0") (drover-prompt--target-sessions))))))
 
@@ -2573,10 +2642,23 @@ open.  Batch Emacs reads processes anyway, so the test counts the runs."
                              (should (seq-some (lambda (text) (string-match-p "\\`Archived 300 sessions" text)) messages))
                              (drover-remote-test-synced 0)
                              (should (= (plist-get (drover-remote-test-stats) :actions-sent) 300))
-                             ;; Requests of 100 sessions at most, and few.
-                             (let ((asked (apply #'+ (mapcar (lambda (event) (if (equal (aref event 0) "act") (aref event 2) 0))
-                                                             (plist-get (drover-remote-test-command "history" :peer "viewer") :events)))))
-                               (should (<= 3 asked 8))))))
+                             ;; Requests of 100 sessions at most, and few; each names every session it
+                             ;; archived, by its key, in the history, which stays within its bound.
+                             (let* ((events (plist-get (drover-remote-test-command "history" :peer "viewer") :events))
+                                    (acts (seq-filter (lambda (event) (equal (aref event 0) "act")) events))
+                                    (asked (seq-count (lambda (event) (string-prefix-p "asked to archive" (aref event 1))) acts)))
+                               (should (<= 3 asked 8))
+                               (should (<= (length events) drover-remote-history-size))
+                               (dolist (event acts)
+                                 (should (<= (length (aref event 1)) (1+ drover-remote-history-action-line))))
+                               (let ((named 0))
+                                 (dolist (event acts)
+                                   (let ((start 0))
+                                     (while (string-match "fake/s[0-9]+" (aref event 1) start)
+                                       (setq named (1+ named)
+                                             start (match-end 0)))))
+                                 ;; All of those the history still holds: the last requests whole.
+                                 (should (>= named 100)))))))
 
 ;;;; The link
 
@@ -2596,6 +2678,101 @@ open.  Batch Emacs reads processes anyway, so the test counts the runs."
     ;; The last error stays, with its time.
     (should (string-match-p "excessive-lisp-nesting" (drover-remote--peer-error peer)))
     (should (drover-remote--peer-error-time peer))))
+
+(ert-deftest drover-remote-test-history-names-actions ()
+  "An action's entry names its sessions and its request; deletions, archives and sends name every one."
+  (skip-unless (drover-remote-test--available-p))
+  (let ((peer (drover-remote--peer-make :name "core")))
+    (cl-flet ((texts () (mapcar (lambda (event) (nth 2 event)) (reverse (drover-remote--peer-history peer))))
+              (sessions (count) (mapcar (lambda (index)
+                                          (cons (cons 'opencode (format "ses_dec5d6f72ffeRo3yL2gf2oD%03d" index))
+                                                (format "Session number %d of the list" index)))
+                                        (number-sequence 1 count))))
+      ;; One session deleted: its key, as the tools name it, its title, the request.
+      (drover-remote--note-action peer "asked to" "delete" "core-1a2b3c4d-17"
+                                  '(((opencode . "ses_dec5d6f72ffeRo3yL2gf2oDZdj") . "Fix the login redirect")))
+      (should (equal (texts)
+                     '("asked to delete 1 session, request core-1a2b3c4d-17: opencode/ses_dec5d6f72ffeRo3yL2gf2oDZdj \"Fix the login redirect\"")))
+      ;; A title is cut, one unknown left out, a key that is none told so.
+      (setf (drover-remote--peer-history peer) nil)
+      (drover-remote--note-action peer "asked it to" "delete" "r-2"
+                                  (list (cons '(opencode . "ses_a") (make-string 300 ?t)) '((fake . "b")) '(nil)))
+      (should (equal (texts)
+                     (list (format "asked it to delete 3 sessions, request r-2: opencode/ses_a \"%s…\"; fake/b; ?"
+                                   (make-string 60 ?t)))))
+      ;; A hundred archived: every one named, by its key past the first entry, in a few bounded entries.
+      (setf (drover-remote--peer-history peer) nil)
+      (drover-remote--note-action peer "asked to" "archive" "r-3" (sessions 100))
+      (let ((all (texts)))
+        (should (<= 2 (length all) 10))
+        (should (string-prefix-p "asked to archive 100 sessions, request r-3: opencode/ses_dec5d6f72ffeRo3yL2gf2oD001 \"Session number 1 of the list\"; "
+                                 (car all)))
+        (should (string-match-p "\\`request r-3, to archive, [0-9]+ more: opencode/" (cadr all)))
+        (should-not (string-search "Session number" (cadr all)))
+        (dolist (text all)
+          (should (length< text (+ 2 drover-remote-history-action-line))))
+        (dotimes (index 100)
+          (should (seq-some (lambda (text) (string-search (format "ses_dec5d6f72ffeRo3yL2gf2oD%03d" (1+ index)) text)) all))))
+      ;; Any other action names those that fit in one entry, and counts the others.
+      (setf (drover-remote--peer-history peer) nil)
+      (drover-remote--note-action peer "asked to" "mark-seen" "r-4" (sessions 100))
+      (should (length= (texts) 1))
+      (should (string-match-p "; \\+9[0-9] more\\'" (car (texts))))
+      (should (length< (car (texts)) (+ 2 drover-remote-history-action-line)))
+      ;; A prompt sent the same session again is counted on its entry, which tells the last request.
+      (setf (drover-remote--peer-history peer) nil)
+      (dotimes (index 5)
+        (drover-remote--note-action peer "asked to" "send" (format "r-%d" (+ 10 index)) (sessions 1)))
+      (should (length= (drover-remote--peer-history peer) 1))
+      (should (eql (nth 3 (car (drover-remote--peer-history peer))) 5))
+      (should (string-prefix-p "asked to send 1 session, request r-14: " (car (texts))))
+      (drover-remote--note-action peer "asked to" "send" "r-20" (sessions 2))
+      (should (length= (drover-remote--peer-history peer) 2))
+      ;; What a request did not do is told, each session with why; nothing when all was done.
+      (setf (drover-remote--peer-history peer) nil)
+      (drover-remote--note-failures peer "did not" "delete" "r-5" '("opencode/a" "opencode/b") '(t t))
+      (should-not (texts))
+      (drover-remote--note-failures peer "did not" "delete" "r-5" '("opencode/a" "opencode/b")
+                                    '(t "no such session here"))
+      (should (equal (texts) '("request r-5: did not delete 1 of 2 sessions: opencode/b: no such session here")))
+      ;; The history keeps its bound, whatever is asked.
+      (dotimes (index 30)
+        (drover-remote--note-action peer "asked to" "delete" (format "r-%d" (+ 100 index)) (sessions 100)))
+      (should (length= (drover-remote--peer-history peer) drover-remote-history-size)))))
+
+(ert-deftest drover-remote-test-history-names-opencode-requests ()
+  "What a request relayed to an OpenCode service deletes, archives or prompts is noted with its session."
+  (skip-unless (drover-remote-test--available-p))
+  (should (equal (drover-remote--oc-action 'delete "/api/session/ses_1" nil) '("delete" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'delete "/api/session/ses_1?directory=%2Ftmp" :false) '("delete" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'patch "/api/session/ses_1" "{\"archived\":true}") '("archive" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'patch "/api/session/ses_1" "{\"archived\":false}") '("unarchive" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'patch "/api/session/ses_1" "{\"title\":\"New\"}") '("rename" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'patch "/api/session/ses_1" "not JSON") '("change" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'post "/api/session/ses_1/prompt" "{}") '("send" . "ses_1")))
+  (should (equal (drover-remote--oc-action 'post "/api/session/ses_1/command" "{}") '("send" . "ses_1")))
+  ;; Reading, and what changes no session as a whole, is not.
+  (should-not (drover-remote--oc-action 'get "/api/session/ses_1" nil))
+  (should-not (drover-remote--oc-action 'delete "/api/session/ses_1/form/frm_1" nil))
+  (should-not (drover-remote--oc-action 'post "/api/session/ses_1/permission/per_1" "{}"))
+  (should-not (drover-remote--oc-action 'post "/api/session" "{}"))
+  (let ((peer (drover-remote--peer-make :name "core"))
+        (record (drover-session-create :backend 'opencode :id "ses_1" :title "Fix the login redirect")))
+    (drover-remote--oc-note peer "asked OpenCode to" '("delete" . "ses_1") "core-1a2b3c4d-18" record)
+    (drover-remote--oc-note peer "OpenCode did not" '("delete" . "ses_1") "core-1a2b3c4d-18" record "HTTP 404")
+    ;; An identifier that is none, as an older drover sends none, is left out.
+    (drover-remote--oc-note peer "asked OpenCode to" '("archive" . "ses_2") "not an identifier!" nil)
+    (dotimes (_ 3)
+      (drover-remote--oc-note peer "asked OpenCode to" '("send" . "ses_1") (format "r-%d" (random 1000)) record))
+    (let ((history (reverse (drover-remote--peer-history peer))))
+      (should (equal (mapcar (lambda (event) (list (nth 1 event) (nth 3 event))) history)
+                     '((opencode 1) (opencode 1) (opencode 1) (opencode 3))))
+      (should (equal (seq-take (mapcar (lambda (event) (nth 2 event)) history) 3)
+                     '("asked OpenCode to delete opencode/ses_1 \"Fix the login redirect\", request core-1a2b3c4d-18"
+                       "OpenCode did not delete opencode/ses_1 \"Fix the login redirect\", request core-1a2b3c4d-18: HTTP 404"
+                       "asked OpenCode to archive opencode/ses_2")))
+      (should (string-match-p "\\`asked OpenCode to send opencode/ses_1 \"Fix the login redirect\", request r-[0-9]+\\'"
+                              (nth 2 (nth 3 history)))))))
 
 (ert-deftest drover-remote-test-greeting-keeps-every-capability ()
   "A greeting telling every capability of this drover keeps them all, the last too; strange ones go, bounded."
@@ -3991,6 +4168,15 @@ user's service: only the services BODY registers are reached."
           (drover-remote-test-shows buffer "Echo: hello there")
           (should (seq-find (lambda (request) (equal (nth 1 request) "/api/session/ses_a/prompt"))
                             (drover-remote-test-oc-requests "POST")))
+          ;; The history of the link names the session prompted and the request, the same on both hosts.
+          (let ((asked (seq-find (lambda (text) (string-prefix-p "asked its OpenCode to send" text))
+                                 (mapcar (lambda (event) (nth 2 event))
+                                         (drover-remote--peer-history (drover-remote--peer "agent"))))))
+            (should (string-match "\\`asked its OpenCode to send opencode/ses_a \"Agent work\", request \\([A-Za-z0-9._-]+\\)\\'"
+                                  asked))
+            (should (member (format "asked OpenCode to send opencode/ses_a \"Agent work\", request %s" (match-string 1 asked))
+                            (mapcar (lambda (event) (aref event 1))
+                                    (plist-get (drover-remote-test-command "history" :peer "viewer") :events)))))
           ;; A turn another client runs there shows here too.
           (drover-remote-test-command "oc-turn" :id "ses_a" :text "from elsewhere")
           (drover-remote-test-shows buffer "Echo: from elsewhere")

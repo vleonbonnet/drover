@@ -144,15 +144,18 @@ heading the item has, and reports to nobody."
     (subagent . "\U000F167A")           ; nf-md-robot_outline
     (session . "\U000F1412")            ; nf-md-chat_plus_outline
     (fork . "\U000F04C1")               ; nf-md-source_fork
-    (save . "\U000F00C3"))              ; nf-md-bookmark_outline
+    (save . "\U000F00C3")               ; nf-md-bookmark_outline
+    (taken . "\U000F0EDE"))             ; nf-md-chat_outline
   "Icon of each place an item of a session's list may go.
 An alist (DESTINATION . ICON), DESTINATION one of
 `drover-items-destinations': the item stays in its session (`keep'),
 runs in a subagent of it, goes to a new session, to a fork of the
-session, or is saved for later.  The side list of items begins each
-line with it, in `opencode-setting-chosen' while the session is still to
-be told, else in `opencode-setting-inherited'.  Nerd Font icons by
-default; any short strings will do."
+session, or is saved for later; or `taken', for an item another session
+took, which nobody chooses (see `drover-items-goes'), drawn as `session'
+when it has no icon.  The side list of items shows it after the status
+of an item that leaves, in `opencode-setting-chosen' while the session
+is still to be told, else in `opencode-setting-inherited'.  Nerd Font
+icons by default; any short strings will do."
   :type '(alist :key-type symbol :value-type string)
   :group 'drover)
 
@@ -213,7 +216,8 @@ It stays in its session, runs in a subagent of it, goes to a new
 session, to a fork of the session, or is saved for later.")
 
 (defconst drover-items--destination-labels
-  '((keep . "here") (subagent . "subagent") (session . "new session") (fork . "fork") (save . "later"))
+  '((keep . "here") (subagent . "subagent") (session . "new session") (fork . "fork") (save . "later")
+    (taken . "another session"))
   "How the side list names where an item goes.")
 
 (defconst drover-items-buffer-name "*drover items*"
@@ -289,7 +293,8 @@ Past them, the piece becomes an item of its own.")
 ;;
 ;; The list of a session of another host, as its host told it, has
 ;; :host, that host's name, and each of its items :there, a plist of
-;; what that host found: :found, whether it found the heading, and
+;; what that host found: :found, whether it found the heading, :taken,
+;; whether another session took it, the first of its sessions then, and
 ;; :sessions, the sessions of the item, the one that took it and those
 ;; serving its heading, each a plist of :key, its key here when this
 ;; host can name it, :host, :title, :status and :archived.  Its :status
@@ -556,10 +561,26 @@ host's list has the status that host told, computed there so."
 
 (defun drover-items-goes (item)
   "Return where ITEM goes: nil for one done or decided, else a destination.
-The user's choice, else it stays (`keep'); see
-`drover-items-destinations'."
+The user's choice, among `drover-items-destinations'.  Without one that
+leaves its session, an item another session took went there, `taken':
+the session it records, as a piece of its session sent to another
+records the session it was sent to, a new session or one that ran
+already, or, in the list of another host, what that host told so
+\(:taken of what it told, see `drover-items--there').  Else
+it stays, `keep'.  Nobody chooses `taken', and nothing tells the
+session of it: the item is gone already."
   (unless (drover-items-closed-p item)
-    (or (plist-get item :goes) 'keep)))
+    (let ((goes (plist-get item :goes)))
+      (cond ((and goes (not (eq goes 'keep))) goes)
+            ((drover-items--took-p item) 'taken)
+            (t 'keep)))))
+
+(defun drover-items--destination-icon (goes)
+  "Return the icon of the destination GOES, or nil without one.
+That of `drover-items-destination-icons'; `taken' without one is drawn
+as `session', for an alist set before it was."
+  (or (alist-get goes drover-items-destination-icons)
+      (and (eq goes 'taken) (alist-get 'session drover-items-destination-icons))))
 
 (defun drover-items-given-whole-p (list ids)
   "Return non-nil when a call that gave the items of IDS gave LIST as a whole.
@@ -603,8 +624,17 @@ done or decided, leaves for nowhere."
     (and goes (not (eq goes 'keep)) goes)))
 
 (defun drover-items-chosen-by (item)
-  "Return who chose where ITEM goes: `user', or `default' while it stays unchosen."
-  (if (plist-get item :goes) 'user 'default))
+  "Return who chose where ITEM goes.
+`user'; `default' while it stays unchosen; `handoff' for one another
+session took, which a hand-off gave it and nobody chose here (see
+`drover-items-goes')."
+  (cond ((eq (drover-items-goes item) 'taken) 'handoff)
+        ((plist-get item :goes) 'user)
+        (t 'default)))
+
+(defun drover-items--took-p (item)
+  "Return non-nil when another session took ITEM, whatever the user chose since."
+  (and (or (plist-get item :session) (plist-get (drover-items--there item) :taken)) t))
 
 (defvar drover-items--serving nil
   "The sessions serving each heading, a hash table by Org ID, or nil.
@@ -733,17 +763,27 @@ item of another host's list tells its sessions through
 (defun drover-items-sessions (item)
   "Return the sessions of ITEM: the one that took it, those of its heading.
 The session an item records (see `drover-items-item-session') comes
-first, unless it serves the heading too; then the sessions serving the
-heading (see `drover-items-heading-sessions').  An item of another
-host's list has those that host told, as this host lists them when it
+first, once, as its heading tells it when it serves the heading too;
+then the other sessions serving the heading (see
+`drover-items-heading-sessions').  An item of another host's list has
+those that host told, in its order, as this host lists them when it
 does (see `drover-items--told-session')."
   (if-let* ((there (drover-items--there item)))
       (mapcar #'drover-items--told-session (plist-get there :sessions))
-    (let ((own (drover-items-item-session item))
-          (serving (drover-items-heading-sessions item)))
-      (if (and own (not (seq-some (lambda (other) (drover-items--same-session-p own other)) serving)))
-          (cons own serving)
-        serving))))
+    (let* ((own (drover-items-item-session item))
+           (serving (drover-items-heading-sessions item))
+           (same (and own (seq-find (lambda (other) (drover-items--same-session-p own other)) serving))))
+      (cond ((null own) serving)
+            (same (cons same (remq same serving)))
+            (t (cons own serving))))))
+
+(defun drover-items-taker (item)
+  "Return the session ITEM went to, when another session took it, else nil.
+The first of its sessions (see `drover-items-sessions'), for an item
+whose `drover-items-goes' is `taken': the session it records, or, in
+the list of another host, the first that host told."
+  (and (eq (drover-items-goes item) 'taken)
+       (car (drover-items-sessions item))))
 
 (defun drover-items-session-link (session)
   "Return the link naming SESSION, the session of an item, as agents give it.
@@ -827,7 +867,10 @@ its next step; its note.  No icon, and nothing cut."
                                        (string-replace "]" ")" (string-replace "[" "(" (drover-items--quote-line title))))
                              (format "[[id:%s]]" id))))
                  (and leaves
-                      (concat "  Goes: " (alist-get leaves drover-items--destination-labels)))
+                      (concat "  Goes: " (alist-get leaves drover-items--destination-labels)
+                              (if-let* ((taker (drover-items-taker item)))
+                                  (concat ", " (drover-items--table-session taker))
+                                "")))
                  (and sessions
                       (concat "  Sessions: " (mapconcat #'drover-items--table-session sessions "; ")))
                  (when-let* ((next (plist-get item :next))
@@ -1001,7 +1044,7 @@ named, and its next step, while it is open or blocked."
   (let* ((status (drover-items-item-status item))
          (icon (alist-get status drover-items-status-icons))
          (leaves (drover-items--leaves item))
-         (goes (and leaves (alist-get leaves drover-items-destination-icons)))
+         (goes (and leaves (drover-items--destination-icon leaves)))
          (sessions (drover-items-sessions item))
          (named (seq-take sessions drover-items--table-sessions))
          (more (- (length sessions) (length named)))
@@ -1555,21 +1598,22 @@ The first number ANSWER writes, when it is the number of one of ITEMS."
 (defun drover-items--handed-over (session piece target number)
   "Keep in SESSION's list that PIECE went to the session TARGET.
 Return what was kept.  NUMBER is the number of the item PIECE is about,
-nil for none: that item records TARGET as its session, or, when it has
-a heading, TARGET is linked to the heading as its task (see
-`drover-task-link'), which then tells it; without one, or when the list
-no longer holds it, a new item, open, titled from PIECE, records
-TARGET.  A session without a list gets one.  Return a plist: :number
-and :title, the item's, :added,
-non-nil for a new item, :heading, the Org ID of its heading when that
-tells TARGET; signal an error when the list cannot keep it."
+nil for none: that item records TARGET as its session, and goes there
+from then on (see `drover-items-goes'); when it has a heading, TARGET
+is linked to the heading as its task too (see `drover-task-link');
+without an item, or when the list no longer holds it, a new item, open,
+titled from PIECE, records TARGET.  A session without a list gets one.
+Return a plist: :number and :title, the item's, :added, non-nil for a
+new item, :heading, the Org ID of its heading when TARGET serves it;
+signal an error when the list cannot keep it."
   (let* ((list (drover-items-list-of session))
          (item (and number (drover-items--find list number)))
          (heading (and item (plist-get item :heading))))
     (cond
      (heading
       (drover-task-link (drover-items--session-record target) heading)
-      (drover-items--changed (drover-items--key session))
+      ;; On its item too: it tells where the item went, which the sessions of its heading do not.
+      (drover-items-set session (list (list :id (plist-get item :id) :session target)))
       (list :number (plist-get item :id) :title (plist-get item :title) :heading heading))
      (item
       (drover-items-set session (list (list :id (plist-get item :id) :session target)))
@@ -1759,15 +1803,21 @@ In `opencode-setting-chosen' while the session is still to be told (see
 `drover-items--to-send-p'), which applying does, else dimmed, in
 `opencode-setting-inherited'.  See `drover-items-destination-icons'."
   (when-let* ((goes (drover-items--leaves item)))
-    (drover-items--glyph drover-items-destination-icons goes
+    (drover-items--glyph (list (cons goes (drover-items--destination-icon goes))) goes
                          (if (drover-items--to-send-p item) 'opencode-setting-chosen 'opencode-setting-inherited))))
 
 (defun drover-items--goes-words (item)
   "Return where ITEM goes in words, as tooltips and details tell it.
-With when its session was told, or that applying is to tell it."
+With when its session was told, or that applying is to tell it; for an
+item another session took, that session's title."
   (let ((goes (drover-items-goes item))
         (sent (plist-get item :sent)))
     (cond ((null goes) (format "nowhere: it is %s" (drover-items-item-status item)))
+          ((eq goes 'taken)
+           (if-let* ((session (drover-items-taker item)))
+               (format "%s: %s" (alist-get goes drover-items--destination-labels)
+                       (drover-list--one-line (drover-session-display-title session)))
+             (alist-get goes drover-items--destination-labels)))
           ((eq (car sent) goes)
            (format "%s, told %s" (alist-get goes drover-items--destination-labels)
                    (format-time-string "%b %-e %H:%M" (cdr sent))))
@@ -1807,8 +1857,9 @@ widest number; :title-start, where titles begin."
   (let* ((space (drover-list--pixel-width " "))
          (goes-cell (drover-list--cell
                      (mapcar (lambda (goes)
-                               (drover-items--glyph drover-items-destination-icons goes 'opencode-setting-chosen))
-                             drover-items-destinations)))
+                               (drover-items--glyph (list (cons goes (drover-items--destination-icon goes))) goes
+                                                    'opencode-setting-chosen))
+                             (append drover-items-destinations '(taken)))))
          (status-cell (drover-list--cell (mapcar #'drover-items--status-glyph drover-items-statuses)))
          (session-cell (drover-list--cell
                         (cons (opencode-archived-glyph)
@@ -2476,17 +2527,24 @@ asked to, and what it keeps shows once it answered (see
 Nil, said in the echo area, for an item done or decided, which goes
 nowhere."
   (if-let* ((goes (drover-items-goes item)))
-      (nth (mod (+ (seq-position drover-items-destinations goes) step) (length drover-items-destinations))
+      ;; One another session took turns from where one that stays does.
+      (nth (mod (+ (or (seq-position drover-items-destinations goes) 0) step) (length drover-items-destinations))
            drover-items-destinations)
     (message "Item %d is %s: it goes nowhere" (plist-get item :id) (drover-items-item-status item))
     nil))
+
+(defun drover-items--turned-label (item next)
+  "Return how to name NEXT, where ITEM was just said to go.
+An item another session took, said to stay, is still with that session."
+  (alist-get (if (and (eq next 'keep) (drover-items--took-p item)) 'taken next)
+             drover-items--destination-labels))
 
 (defun drover-items--turn (step)
   "Have the item at point go STEP places further among the destinations."
   (let ((item (drover-items--item-at-point)))
     (when-let* ((next (drover-items--turned item step)))
       (drover-items--set-goes item next)
-      (message "Item %d goes %s" (plist-get item :id) (alist-get next drover-items--destination-labels)))))
+      (message "Item %d goes %s" (plist-get item :id) (drover-items--turned-label item next)))))
 
 (defun drover-items-turn (session number step)
   "Have the item NUMBER of the list of SESSION go STEP places further.
@@ -2503,7 +2561,7 @@ Return where the item goes now, or nil when it goes nowhere; signal a
       (if (drover-items--there-p key)
           (drover-remote-items-set-goes session number next)
         (drover-items-set-goes key number next))
-      (message "Item %d goes %s" number (alist-get next drover-items--destination-labels))
+      (message "Item %d goes %s" number (drover-items--turned-label item next))
       next)))
 
 (defun drover-items-goes-next ()
@@ -2602,6 +2660,8 @@ in the look of the sidebar: an item a line.  Each
 line begins with the icon of the item's status
 \(`drover-items-status-icons'), then, for an item that leaves the
 session, the icon of where it goes (`drover-items-destination-icons'),
+that of another session for one a session took already, as a piece
+sent to another session is,
 its number and its title; at its end, the glyphs of its sessions, the one that
 took it and those serving its heading, as lists draw their statuses.
 \\[drover-items-next] and \\[drover-items-previous] move between the lines.

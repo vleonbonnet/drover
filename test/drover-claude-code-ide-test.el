@@ -912,6 +912,24 @@ guess could hide another session of the directory."
 
 ;;;; Statuses
 
+(ert-deftest drover-claude-code-ide-test-permission-tells-its-call ()
+  "A permission a terminal asks tells the call its conversation waits on; a question tells none."
+  (with-temp-buffer
+    (setq-local drover-claude-code-ide-session-id "8e8bf949-3d1e-4b41-a6ad-08bb657c7c57")
+    (cl-letf (((symbol-function 'drover-pending-call)
+               (lambda (engine id)
+                 (and (eq engine 'claude-code) (equal id "8e8bf949-3d1e-4b41-a6ad-08bb657c7c57")
+                      (list :action "Bash" :input '(("command" . "rm -rf build")) :resources '("rm -rf build"))))))
+      (should (equal (drover-claude-code-ide--request
+                      '(:state blocked :kind permission :msg "Claude needs your permission to use Bash"))
+                     '(:kind permission :summary "Claude needs your permission to use Bash"
+                       :action "Bash" :input (("command" . "rm -rf build")) :resources ("rm -rf build"))))
+      (should (equal (drover-claude-code-ide--request '(:state blocked :kind question :msg "Which branch?"))
+                     '(:kind question :summary "Which branch?"))))
+    ;; A conversation that records no call waiting tells the message alone.
+    (should (equal (drover-claude-code-ide--request '(:state blocked :msg "Waiting"))
+                   '(:kind permission :summary "Waiting")))))
+
 (ert-deftest drover-claude-code-ide-test-statuses ()
   "Ghostel's program status gives the session's status and when it began."
   (drover-claude-code-ide-test-with

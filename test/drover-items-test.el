@@ -366,7 +366,8 @@ blocked."
   (drover-test-with-engines
     (drover-test-register-engine 'fake :directory #'ignore)
     (drover-items-test-with-tools
-      (let ((drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d"))))
+      (let ((drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+            (drover-items-destination-icons '((subagent . "@") (session . "+") (fork . "Y") (save . "~") (taken . ">"))))
         ;; A session without a list has no table.
         (should-not (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))))
         (let* ((answer (drover-items-test-set
@@ -379,7 +380,8 @@ blocked."
                           ((title . "Old fix") (status . "done") (next . "Nothing"))
                           ;; Neither a link, a session nor a next step.
                           ((title . "Drop the cache") (status . "decided"))
-                          ;; A session and no heading, alone, then with a next step.
+                          ;; A session and no heading, alone, then with a next step: it took the item,
+                          ;; which tells so after its status, as one the user sends away does.
                           ((title . "Port the parser") (status . "open") (session . "fake/other"))
                           ((title . "Port [the] lexer") (status . "open") (session . "fake/other")
                            (next . "Review it"))
@@ -396,8 +398,8 @@ blocked."
                            "| 3 | s scheduled | Rotate the keys |  |"
                            "| 4 | v done | Old fix |  |"
                            "| 5 | d decided | Drop the cache |  |"
-                           "| 6 | o open | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
-                           "| 7 | o open | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
+                           "| 6 | o open > | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
+                           "| 7 | o open > | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
                            "| 8 | x blocked | [[id:H-WAITING][Hear (back)]] |  |")))
           ;; The same from the tool that reads, as drover holds the list then.
           (should (equal (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))) table))
@@ -423,7 +425,7 @@ blocked."
                                   "\n")))
           (should (equal (nth 3 rows) "| 2 | o open | Vendor terms | Ask again |"))
           (should (equal (nth 7 rows)
-                         "| 6 | o open | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
+                         "| 6 | o open > | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
           ;; Two sessions: both serve the heading, the latest first.
           (should (equal (nth 9 rows)
                          (concat "| 8 | v done | [[id:H-WAITING][Hear (back)]] | "
@@ -449,12 +451,13 @@ blocked."
                                  "Session b (working); "
                                  "[[agent-session:fake/conv-c][Session c]] (archived); +2 more"
                                  " · Measure it |"))))
-        ;; The status is plain text, its icon, a space, its word: no character that
+        ;; The status is plain text, its icon, a space, its word, then a space and the icon
+        ;; of where it went for one a session took: no character that
         ;; shows otherwise than a space, as a figure space or a no-break space does in Emacs.
         (let ((table (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))))
           (should-not (string-match-p (format "[%c%c%c]" #x2007 #xa0 #x202f) table))
           (dolist (row (nthcdr 2 (split-string table "\n")))
-            (should (string-match-p "\\`[a-z] [a-z]+\\'" (string-trim (nth 2 (split-string row "|")))))))
+            (should (string-match-p "\\`[a-z] [a-z]+\\(?: >\\)?\\'" (string-trim (nth 2 (split-string row "|")))))))
         ;; An icon that is none leaves the word alone.
         (let ((drover-items-status-icons nil))
           (should (string-search "| 4 | done | Old fix |"
@@ -604,7 +607,8 @@ characters, one column wide in every Emacs."
                                           (retrying . "↻") (working . "◐") (idle . "·")))
          (opencode-session-status-animation-interval nil)
          (opencode-archived-icon "▣")
-         (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")))
+         (drover-items-destination-icons '((keep . "=") (subagent . "@") (session . "+") (fork . "Y") (save . "~")
+                                           (taken . ">")))
          (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d"))))
      (drover-items-test-with-org
        (drover-handoff-test-with
@@ -1584,7 +1588,12 @@ another session showing only once it was hidden and shown again."
                                            nil :json-false))))
         (should-not (alist-get 'session (alist-get 1 items)))
         (should-not (alist-get 'sessions (alist-get 1 items)))
-        (should (equal (alist-get 'session (alist-get 2 items)) "agent-session:fake/conv-other")))
+        (should (equal (alist-get 'session (alist-get 2 items)) "agent-session:fake/conv-other"))
+        ;; An item a session took went there, which nobody chose; without one, it stays.
+        (should (equal (alist-get 'goes (alist-get 2 items)) "taken"))
+        (should (equal (alist-get 'chosen_by (alist-get 2 items)) "handoff"))
+        (should (equal (alist-get 'goes (alist-get 1 items)) "keep"))
+        (should (equal (alist-get 'chosen_by (alist-get 1 items)) "default")))
       ;; A session gone since is still told, by the title it had, as archived.
       (setq drover-test-sessions (list (car drover-test-sessions)))
       (drover-backend-changed 'fake)
@@ -1596,7 +1605,7 @@ another session showing only once it was hidden and shown again."
         (should-not (alist-get 'key session))))))
 
 (ert-deftest drover-items-test-handed-over-with-a-heading ()
-  "A piece whose item has a heading is tracked by the heading: its session serves it, and nothing is written."
+  "A piece whose item has a heading is tracked by the heading: its session serves it, and no heading is written."
   (drover-items-test-with-view
     (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
       (let ((org (with-current-buffer (find-buffer-visiting file) (buffer-string))))
@@ -1607,8 +1616,10 @@ another session showing only once it was hidden and shown again."
         (should (string-prefix-p "Items:\n1. Cache key\n3. Vendor\n4. Rename\n5. Benchmark\n\nPiece:\n"
                                  (car (car drover-handoff-test-model-asked))))
         (let ((item (drover-items--find (drover-items-list-of s1) 3)))
-          ;; The session is linked to the heading as its task, and the item records none.
-          (should-not (plist-get item :session))
+          ;; The session is linked to the heading as its task, and the item records it too:
+          ;; it tells where it went, whatever else serves its heading.
+          (should (equal (drover-items-session-link (plist-get item :session)) "agent-session:handfake/conv-2"))
+          (should (eq (drover-items-goes item) 'taken))
           (should (equal (plist-get item :heading) "H-WAITING"))
           (should (equal (drover-task-id-of (drover-index-session '(fake . "s2"))) "H-WAITING"))
           (should (equal (mapcar #'drover-session-key (drover-items-sessions item)) '((fake . "s2")))))
@@ -1620,9 +1631,10 @@ another session showing only once it was hidden and shown again."
                        '("The user handed item 3 of this session's list, \"Vendor\", off to another session: [[agent-session:handfake/conv-2][Session s2]].  This notice needs no reply.")))
         (should (equal (car drover-handoff-test-messages)
                        "Session s1 is told that item 3, Vendor, went to Session s2"))
-        ;; The side list shows the session at the end of the item's line.
+        ;; The side list shows that another session took it, after its status, and the session
+        ;; at the end of the item's line.
         (with-current-buffer (drover-items-test-view)
-          (should (member "x   3 Vendor ·" (drover-items-test-lines))))
+          (should (member "x > 3 Vendor ·" (drover-items-test-lines))))
         ;; A piece of an item without a heading: the item records the session, shown alike.
         (setq drover-handoff-test-model "1")
         (drover-handoff-over (list (cons s1 "The cache key ignores the host.")) s2 "Session s2")
@@ -1630,14 +1642,44 @@ another session showing only once it was hidden and shown again."
         (should (equal (drover-items-session-link
                         (plist-get (drover-items--find (drover-items-list-of s1) 1) :session))
                        "agent-session:handfake/conv-2"))
+        (let ((item (drover-items--find (drover-items-list-of s1) 1)))
+          ;; It went to that session: nobody chose so, and nothing is left to tell its session.
+          (should-not (plist-get item :goes))
+          (should (eq (drover-items-goes item) 'taken))
+          (should (eq (drover-items-chosen-by item) 'handoff))
+          (should (equal (drover-session-key (drover-items-taker item)) '(fake . "s2")))
+          (should-not (drover-items--to-send-p item))
+          (should (equal (drover-items--goes-words item) "another session: Session s2"))
+          ;; A prompt quoting the item names the session it went to.
+          (should (string-search (concat "  Goes: another session, [[agent-session:handfake/conv-2][Session s2]] (idle)\n"
+                                         "  Sessions: [[agent-session:handfake/conv-2][Session s2]] (idle)\n")
+                                 (drover-items--quote-item item)))
+          ;; One the user sends elsewhere since goes where the user says; said to stay, it is
+          ;; still with the session that took it.
+          (should (eq (drover-items--turned item 1) 'subagent))
+          (should (eq (drover-items-goes (append (list :goes 'fork) item)) 'fork))
+          (should (eq (drover-items-goes (append (list :goes 'keep) item)) 'taken))
+          (should (equal (drover-items--turned-label item 'keep) "another session"))
+          ;; Done, it goes nowhere.
+          (should-not (drover-items-goes (append (list :status 'done) item))))
+        ;; An item no session took stays.
+        (let ((item (drover-items--find (drover-items-list-of s1) 4)))
+          (should (eq (drover-items-goes item) 'keep))
+          (should (eq (drover-items-chosen-by item) 'default))
+          (should-not (drover-items-taker item)))
         (with-current-buffer (drover-items-test-view)
-          (should (member "o   1 Cache key ·" (drover-items-test-lines)))
+          (should (member "o > 1 Cache key ·" (drover-items-test-lines)))
           (goto-char (oref (drover-items--section 1) start))
+          ;; Its icon is dim: applying tells its session nothing of it.
+          (search-forward ">" (line-end-position))
+          (should (eq (get-text-property (1- (point)) 'face) 'opencode-setting-inherited))
           (let ((at (1- (line-end-position))))
             (should (eq (get-text-property at 'face) 'opencode-session-status-idle))
             (should (equal (get-text-property at 'help-echo) "Session s2: Idle")))
-          ;; Its details name it.
+          ;; Its details name where it went, and the session.
           (magit-section-toggle (drover-items--section 1))
+          (should (equal (seq-subseq (member " Goes" (drover-items-test-lines)) 0 2)
+                         '(" Goes" " another session: Session s2")))
           (should (equal (seq-subseq (member " Link" (drover-items-test-lines)) 3 5)
                          '(" Session" " · idle · Session s2"))))
         ;; Its glyph follows the session's status.
@@ -1646,7 +1688,7 @@ another session showing only once it was hidden and shown again."
         (drover-backend-changed 'fake)
         (drover-changed-now)
         (with-current-buffer (drover-items-test-view)
-          (should (member "o   1 Cache key ◐" (drover-items-test-lines))))))))
+          (should (member "o > 1 Cache key ◐" (drover-items-test-lines))))))))
 
 (ert-deftest drover-items-test-handed-over-model-silent ()
   "A cheap model that never answers holds nothing back: the piece becomes an item, past its time."
