@@ -597,7 +597,7 @@ them: the target picker resolves every candidate, and Claude Code's
 models, made from every live shell's, took 30 ms each time.  A
 failure carries :coming t when it may not hold once the models come:
 another host has not told them in that directory yet, or, read at once
-(see `drover-models-at-once'), this host's are still on their way (see
+\(see `drover-models-at-once'), this host's are still on their way (see
 `drover-models-coming-p')."
   (let* ((session (and (drover-session-p target) target))
          (engine (if session (drover-session-engine session) (plist-get target :engine)))
