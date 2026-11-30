@@ -6197,10 +6197,17 @@ library up in `load-path' costs milliseconds a time.")
 (defun drover-remote--startable ()
   "Return the sessions this host starts for its peers, as plists.
 Each is (:backend BACKEND :engine ENGINE :label LABEL :feature FEATURE):
-the new sessions this host's prompt offers (`drover-prompt-new-targets')
-whose front end is installed, then those of the other backends
-registered that start sessions, one per engine."
-  (let ((targets nil))
+those of `drover-prompt-new-targets', in its order, the user's
+preference, that this host can start, then those of the other backends
+registered that start sessions, one per engine.  An entry can be
+started when its backend is registered here, starts sessions and runs
+its engine; or, the option set by the user, when its front end is
+installed, which starting it loads.  Its standard value names every
+front end drover knows: a host that never set it up would offer a
+harness it may not have set up."
+  (let ((targets nil)
+        (chosen (not (equal drover-prompt-new-targets
+                            (eval (car (get 'drover-prompt-new-targets 'standard-value)) t)))))
     (cl-flet ((add (backend engine label feature)
                 (unless (seq-find (lambda (target) (and (eq (plist-get target :backend) backend)
                                                          (eq (plist-get target :engine) engine)))
@@ -6211,11 +6218,13 @@ registered that start sessions, one per engine."
               (engine (plist-get entry :engine))
               (feature (plist-get entry :feature)))
           (when (and backend engine (symbolp backend) (symbolp engine) (symbolp feature)
-                     (or (null feature) (drover-remote--installed-p feature))
-                     ;; Registered, its backend tells what it starts.
-                     (or (not (memq backend (drover-backends)))
-                         (memq engine (drover-with-reporting "remote targets"
-                                        (drover-backend-engines backend)))))
+                     (if (memq backend (drover-backends))
+                         ;; Registered, its backend tells what it starts.
+                         (and (functionp (drover-backend-property backend :create))
+                              (not (drover-backend-property backend :remote))
+                              (memq engine (drover-with-reporting "remote targets"
+                                             (drover-backend-engines backend))))
+                       (and chosen (or (null feature) (drover-remote--installed-p feature)))))
             (add backend engine
                  (or (drover-remote--plain (plist-get entry :label))
                      (drover-remote--target-label backend engine))

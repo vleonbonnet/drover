@@ -3419,6 +3419,31 @@ said so, and files of no proper name are refused there."
           (drover-prompt--deliver session nil "Older" nil (list (car attachments))))
         (should (equal warned '("1 attachment went to Session s1 as text only: agent runs an older drover, which takes no file")))))))
 
+(ert-deftest drover-remote-test-startable ()
+  "A host offers its peers the new sessions it can start: its backends' own, its user's choices.
+The standard `drover-prompt-new-targets' names every front end drover
+knows: a host whose user never set it offers only what its backends
+registered start, the fake one's too."
+  (skip-unless (drover-remote-test--available-p))
+  (drover-test-with-backend nil
+    (drover-test-register-simple 'starter nil :create #'ignore :engines '(fake other))
+    (drover-test-register-simple 'viewer-only nil :engines '(fake))
+    (let ((drover-remote--located (make-hash-table :test #'eq))
+          (labels (lambda () (mapcar (lambda (target) (list (plist-get target :backend) (plist-get target :engine)))
+                                     (drover-remote--startable)))))
+      ;; The standard value: features installed here, OpenCode's among them, are not offered.
+      (let ((drover-prompt-new-targets (eval (car (get 'drover-prompt-new-targets 'standard-value)) t)))
+        (should (locate-library "opencode"))
+        (should (equal (funcall labels) '((starter fake) (starter other) (fake fake)))))
+      ;; The user's choice: its order first, an installed front end not registered offered, one
+      ;; registered for what it starts alone.
+      (let ((drover-prompt-new-targets '((:backend starter :engine other :label "Other first")
+                                         (:backend opencode :engine opencode :feature opencode :label "OpenCode")
+                                         (:backend viewer-only :engine fake :label "Starts nothing")
+                                         (:backend starter :engine nope :label "Runs no such engine")
+                                         (:backend gone :engine fake :feature no-such-feature-here :label "Gone"))))
+        (should (equal (funcall labels) '((starter other) (opencode opencode) (starter fake) (fake fake))))))))
+
 (ert-deftest drover-remote-test-new-with-attachments ()
   "A session started on another host with a prompt gets the files of its attachments there."
   (skip-unless (drover-remote-test--ptys-p))
