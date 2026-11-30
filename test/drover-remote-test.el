@@ -5608,6 +5608,102 @@ holding the heading later, those after."
       (drover-remote-test-connect (drover-remote-test-start-agent dir)))
     (should (equal (drover-remote-prompts-hosts) '(("agent" "agent" old))))))
 
+(defmacro drover-remote-test-with-long-prompts (count &rest body)
+  "Run BODY connected to an agent whose transcript holds COUNT prompts of the last hour.
+The agent waits as the command loop does (DROVER_AGENT_EVENTS), its
+heartbeat and this host's `drover-remote-test-quick-heartbeat', and each
+prompt it reads takes 5 ms there.  `now' is when the last was sent."
+  (declare (indent 1) (debug t))
+  `(drover-remote-test-with nil
+     (let* ((claude (expand-file-name "agent-claude" dir))
+            (directory (expand-file-name "work/alpha/" dir))
+            (now (float-time))
+            (id drover-remote-test--usage-id)
+            (drover-remote-heartbeat drover-remote-test-quick-heartbeat)
+            ;; This host's own homes are empty.
+            (drover-claude-code-home (expand-file-name "viewer-claude" dir))
+            (drover-prompts-engines '(claude-code))
+            (drover-prompts-ignore-regexps nil)
+            (drover-prompts-ignore-directories nil))
+       (let* ((drover-claude-code-home claude)
+              (file (drover-fixture-claude id directory :start (- now ,count 10) :prompt "Prompt 0")))
+         (apply #'drover-fixture-claude-append file
+                (cl-loop for index from 1 below ,count
+                         collect (drover-fixture-claude-user id directory (+ (- now ,count) index)
+                                                             (format "Prompt %d" index)))))
+       (with-environment-variables (("DROVER_AGENT_CLAUDE" claude)
+                                    ("DROVER_AGENT_EVENTS" "1")
+                                    ("DROVER_AGENT_HEARTBEAT" (format "%s,%s" (car drover-remote-test-quick-heartbeat)
+                                                                      (cdr drover-remote-test-quick-heartbeat))))
+         (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+       (drover-remote-test-command "slow" :feature "drover-prompts" :function "drover-prompts--claude-prompt" :ms 5)
+       ,@body)))
+
+(defun drover-remote-test--slowed ()
+  "Return what the agent tells of its slowed calls and its readings, a plist."
+  (drover-remote-test-command "slowed"))
+
+(ert-deftest drover-remote-test-prompts-link-stays ()
+  "A peer reading prompts for seconds past its heartbeat's timeout keeps its link, and answers.
+Its reading gives way between slices: Emacs waiting as its command loop
+does runs the timers due again and again before it reads its processes,
+so that a reading whose next slice is due at once, as it was, kept it
+from reading its connection, which its heartbeat dropped."
+  (require 'drover-prompts)
+  (drover-remote-test-with-long-prompts 1000
+    (let* ((peer (drover-remote--peer "agent"))
+           (stream (spyglass-connection-process (drover-remote--peer-connection peer)))
+           (drops (lambda () (seq-count (lambda (event) (eq (nth 1 event) 'drop))
+                                        (drover-remote--peer-history peer))))
+           (dropped (funcall drops))
+           (result nil))
+      (drover-prompts-gather (- now 7200) (+ now 60) (lambda (value) (setq result value)) 90)
+      (drover-remote-test-wait (lambda () result) 100)
+      (should result)
+      (should (equal (mapcar (lambda (host) (list (plist-get host :host) (plist-get host :status)
+                                                  (plist-get host :count) (plist-get host :message)))
+                             (plist-get result :hosts))
+                     '((nil ok 0 nil) ("agent" ok 1000 nil))))
+      (should (> (plist-get (drover-remote-test--slowed) :calls) 1000))
+      ;; Slower than the heartbeat's timeout, on the same stream throughout.
+      (should (= (funcall drops) dropped))
+      (should (eq (spyglass-connection-process (drover-remote--peer-connection peer)) stream))
+      (should (zerop (plist-get (drover-remote-test--slowed) :readings))))))
+
+(ert-deftest drover-remote-test-prompts-reading-stops ()
+  "A peer stops reading prompts once this host no longer wants them, and once the stream that asked ends."
+  (require 'drover-prompts)
+  (drover-remote-test-with-long-prompts 1000
+    (let ((peer (drover-remote--peer "agent"))
+          (result nil)
+          (calls nil))
+      (should (drover-remote--capable-p peer "unask"))
+      ;; Stopped here: the peer is told, and stops.
+      (let ((stop (drover-prompts-gather (- now 7200) (+ now 60) (lambda (value) (setq result value)) 90)))
+        (drover-remote-test-wait (lambda () (> (plist-get (drover-remote-test--slowed) :calls) 20)) 30)
+        (should (= (plist-get (drover-remote-test--slowed) :readings) 1))
+        (funcall stop))
+      ;; Long before it would have read them all.
+      (drover-remote-test-wait (lambda () (zerop (plist-get (drover-remote-test--slowed) :readings))) 2)
+      (should (zerop (plist-get (drover-remote-test--slowed) :readings)))
+      (setq calls (plist-get (drover-remote-test--slowed) :calls))
+      (should (< calls 500))
+      (drover-remote-test-settle 0.5)
+      (should (= (plist-get (drover-remote-test--slowed) :calls) calls))
+      (should-not result)
+      ;; The stream ends: the peer stops, the request fails here.
+      (drover-prompts-gather (- now 7200) (+ now 60) (lambda (value) (setq result value)) 90)
+      (drover-remote-test-wait (lambda () (> (plist-get (drover-remote-test--slowed) :calls) (+ calls 20))) 30)
+      (drover-remote-test-command "drop")
+      (drover-remote-test-wait (lambda () result) 10)
+      (should (equal (plist-get (cadr (plist-get result :hosts)) :status) 'failed))
+      (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open)))
+      (should (zerop (plist-get (drover-remote-test--slowed) :readings)))
+      (setq calls (plist-get (drover-remote-test--slowed) :calls))
+      (should (< calls 1000))
+      (drover-remote-test-settle 0.5)
+      (should (= (plist-get (drover-remote-test--slowed) :calls) calls)))))
+
 ;;;; Permission prompts
 
 (ert-deftest drover-remote-test-permissions ()

@@ -671,7 +671,7 @@ The prompts you sent agents over a period, of every harness and host, are for ag
         drover-prompts-ignore-directories '("~/work/automation/"))
 #+end_src
 
-=drover-prompts-engines= names the engines read, each prompt is cut to =drover-prompts-text-limit= characters (4000), its whole length told, and a period spans =drover-prompts-days-limit= days at most (31).
+=drover-prompts-engines= names the engines read, each prompt is cut to =drover-prompts-text-limit= characters (4000), its whole length told, and a period spans =drover-prompts-days-limit= days at most (31).  Each host reads in slices with a pause of =drover-slice-delay= between them, so that its Emacs keeps reading its links to other hosts and its clients while it reads.  Only the lines of a transcript or rollout that may hold a prompt are parsed: a month of Core's prompts, 903 of them, took 27 s to read in a batch Emacs, against 79 s before.  A host stops reading once the host that asked no longer waits for the answer: its link ended, or it gave up and said so.  The permission prompts of the tool =drover-permissions= are read the same way.
 
 * The prompt
 

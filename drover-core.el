@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 44
+(defconst drover-core-generation 45
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -467,6 +467,20 @@ a backend said may be of any length."
   "Show FORMAT-STRING formatted with ARGS in the echo area, bounded.
 As `message', through `drover-format-message'."
   (message "%s" (apply #'drover-format-message format-string args)))
+
+;;;; Work in slices
+
+;; Never 0.  Waiting for input, Emacs runs the timers due, redisplays,
+;; and runs those due again, as long as any ran, before it reads its
+;; processes and sockets (`wait_reading_process_output').  A slice
+;; scheduling the next at 0 is due at once: a reading so chained keeps
+;; Emacs from reading for as long as it lasts, though its timers run.
+;; Its peers then went unheard past their heartbeat's timeout, and its
+;; server answered no client, as Core's Emacs did for a minute reading
+;; a month of prompts.  A slice due a little later lets Emacs read.
+(defconst drover-slice-delay 0.005
+  "Seconds between two slices of a long work, from timers, more than 0.
+So that Emacs reads its processes and sockets between them.")
 
 ;;;; Hosts
 
@@ -6745,7 +6759,8 @@ on the next ones, as long as requests may go and for
 
 (defun drover--bulk-schedule-next (paced)
   "Schedule the next slice of the actions on several sessions, if any is due.
-At once while sessions may be acted on or finished now; after
+After `drover-slice-delay' while sessions may be acted on or finished
+now, so that Emacs reads its processes between slices; after
 `drover--bulk-pace' seconds when PACED, requests whose answers are not
 awaited having been sent as many as may be; otherwise in a second, to
 fail answers late, the answers that come running slices sooner."
@@ -6757,7 +6772,7 @@ fail answers late, the answers that come running slices sooner."
                                  (funcall (drover--bulk-kind job) (car (drover--bulk-queue job))) 0)
                                 (not paced))))
                      drover--bulk-jobs)
-           (drover--bulk-schedule 0))
+           (drover--bulk-schedule drover-slice-delay))
           (paced (drover--bulk-schedule drover--bulk-pace))
           (t (drover--bulk-schedule 1)))))
 

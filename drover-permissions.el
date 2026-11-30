@@ -24,7 +24,9 @@
 ;; one, by its request's identifier, or a call a plugin let pass
 ;; unasked; a Claude Code line is a prompt asked, whose answer its
 ;; conversation's transcript tells: a refused call's result says the
-;; user did not want to proceed.  Each host reads its own, its peers
+;; user did not want to proceed.  The ledger and the transcripts are
+;; read in slices from timers, `drover-slice-delay' apart, only the
+;; lines that may tell parsed.  Each host reads its own, its peers
 ;; answering through the protocol as for the prompts the user sent
 ;; (`drover-prompts-gather-hosts'); the AI retro reads them through
 ;; Anvil's `drover-permissions' tool.
@@ -37,7 +39,12 @@
 (require 'subr-x)
 (require 'iso8601)
 (require 'drover-core)
+(require 'drover-transcript)
 (require 'drover-prompts)
+
+;; Reloaded into an Emacs running an older drover, load its core anew.
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
+  (load "drover-core" nil t))
 
 (declare-function drover-remote-capable-hosts "drover-remote" (capability))
 (declare-function drover-remote-ask "drover-remote" (name op request callback seconds))
@@ -100,31 +107,23 @@ whose call the transcript does not show.")
             (effect (drover-permissions--line (plist-get rule :effect) 10)))
         (and action (format "%s %s %s" action (or resource "*") (or effect "ask")))))))
 
-(defun drover-permissions--read-file (file since until)
-  "Return the entries of the ledger FILE from SINCE to UNTIL, oldest first.
-Each is the line's plist, with its :time a float time; a line that is
-not JSON is skipped."
-  (let ((entries nil))
-    (when (file-readable-p file)
-      (with-temp-buffer
-        (insert-file-contents file)
-        (goto-char (point-min))
-        (while (not (eobp))
-          (let* ((line (buffer-substring-no-properties (point) (line-end-position)))
-                 (entry (and (string-prefix-p "{" line)
-                             (ignore-errors (json-parse-string line :object-type 'plist :array-type 'list
-                                                               :null-object nil :false-object nil))))
-                 (time (and (listp entry) (drover-permissions--time (plist-get entry :time)))))
-            (when (and time (<= since time) (< time until))
-              (push (plist-put entry :time time) entries)))
-          (forward-line 1))))
-    (nreverse entries)))
-
-(defun drover-permissions--ledger (engine since until)
-  "Return the entries ENGINE's ledger holds from SINCE to UNTIL, oldest first."
-  (let ((file (expand-file-name (format "%s.jsonl" engine) drover-permissions-directory)))
-    (append (drover-permissions--read-file (concat file ".1") since until)
-            (drover-permissions--read-file file since until))))
+(defun drover-permissions--ledger (engine since until then)
+  "Read the entries ENGINE's ledger holds from SINCE to UNTIL, in slices.
+THEN is called once with them, oldest first, each a line's plist with
+its :time a float time, and nil or why a file could not be read; a line
+that is not JSON is skipped.  The rotated file comes first.  Return a
+function stopping the reading, after which THEN is not called."
+  (let* ((file (expand-file-name (format "%s.jsonl" engine) drover-permissions-directory))
+         (files (seq-filter (lambda (name) (file-readable-p name)) (list (concat file ".1") file)))
+         (entries nil))
+    (drover-transcript-read-lines
+     (mapcar (lambda (name) (cons name 0)) files) '("\"time\"")
+     (lambda (_file entry)
+       (let ((time (drover-permissions--time (plist-get entry :time))))
+         (when (and time (<= since time) (< time until))
+           (push (plist-put entry :time time) entries))))
+     (lambda (failure) (funcall then (nreverse entries) failure))
+     t)))
 
 (defun drover-permissions--make (engine entry reply)
   "Return the prompt ENGINE's ledger ENTRY tells, answered REPLY, or nil."
@@ -170,49 +169,67 @@ not JSON is skipped."
   "doesn't want to proceed\\|tool use was rejected\\|user rejected"
   "What the result of a call the user refused in Claude Code says.")
 
-(defun drover-permissions--transcript-calls (file)
-  "Return the calls of Claude Code's transcript FILE, oldest first.
-Each is a plist of :id, :name, :time and :reply, `allowed' or `reject'
-as its result tells, nil without one."
-  (let ((calls nil)
-        (results (make-hash-table :test #'equal)))
-    (when (and (stringp file) (file-readable-p file))
-      (with-temp-buffer
-        (let ((size (file-attribute-size (file-attributes file))))
-          (insert-file-contents file nil (max 0 (- size drover-permissions-transcript-bytes)) size))
-        (goto-char (point-min))
-        (while (not (eobp))
-          (let* ((line (buffer-substring-no-properties (point) (line-end-position)))
-                 (record (and (string-prefix-p "{" line)
-                              (ignore-errors (json-parse-string line :object-type 'alist :array-type 'list
-                                                                :null-object nil :false-object nil))))
-                 (content (and (listp record) (alist-get 'content (alist-get 'message record)))))
-            (when (listp content)
-              (dolist (part content)
-                (when (listp part)
-                  (pcase (alist-get 'type part)
-                    ("tool_use"
-                     (when-let* ((id (alist-get 'id part)))
-                       (push (list :id id :name (alist-get 'name part)
-                                   :time (drover-permissions--time (alist-get 'timestamp record)))
-                             calls)))
-                    ("tool_result"
-                     (when-let* ((id (alist-get 'tool_use_id part)))
-                       (let ((text (format "%s" (alist-get 'content part))))
-                         (puthash id (if (string-match-p drover-permissions--refused-regexp text) "reject" "allowed")
-                                  results)))))))))
-          (forward-line 1))))
-    (mapcar (lambda (call) (plist-put call :reply (gethash (plist-get call :id) results)))
-            (nreverse calls))))
+(defun drover-permissions--note-calls (calls record)
+  "Note in CALLS the calls Claude Code's transcript RECORD begins or answers.
+CALLS is (BEGUN . RESULTS): BEGUN, the calls begun, the newest first,
+plists of :id, :name and :time; RESULTS, a table of the replies by call,
+`allowed' or `reject' as a call's result tells."
+  (let ((content (alist-get 'content (alist-get 'message record))))
+    (when (listp content)
+      (dolist (part content)
+        (when (listp part)
+          (pcase (alist-get 'type part)
+            ("tool_use"
+             (when-let* ((id (alist-get 'id part)))
+               (push (list :id id :name (alist-get 'name part)
+                           :time (drover-permissions--time (alist-get 'timestamp record)))
+                     (car calls))))
+            ("tool_result"
+             (when-let* ((id (alist-get 'tool_use_id part)))
+               (let ((text (format "%s" (alist-get 'content part))))
+                 (puthash id (if (string-match-p drover-permissions--refused-regexp text) "reject" "allowed")
+                          (cdr calls)))))))))))
+
+(defun drover-permissions--calls (calls)
+  "Return the calls CALLS noted, oldest first, each with its :reply, or nil.
+See `drover-permissions--note-calls'."
+  (mapcar (lambda (call) (plist-put call :reply (gethash (plist-get call :id) (cdr calls))))
+          (reverse (car calls))))
+
+(defun drover-permissions--read-transcripts (entries then)
+  "Read the calls of the transcripts Claude Code's ledger ENTRIES name, in slices.
+Of each, its last `drover-permissions-transcript-bytes' bytes, only the
+lines of calls and their results parsed.  THEN is called once with a
+table of the calls of each transcript read, by file, as
+`drover-permissions--calls' tells them.  Return a function stopping the
+reading, after which THEN is not called."
+  (let ((noted (make-hash-table :test #'equal))
+        (files nil))
+    (dolist (entry entries)
+      (let ((file (plist-get entry :transcript)))
+        (when (and (equal (plist-get entry :event) "asked")
+                   (stringp file) (not (gethash file noted)) (file-readable-p file))
+          (puthash file (cons nil (make-hash-table :test #'equal)) noted)
+          (push file files))))
+    (drover-transcript-read-lines
+     (mapcar (lambda (file)
+               (cons file (max 0 (- (file-attribute-size (file-attributes file))
+                                    drover-permissions-transcript-bytes))))
+             (nreverse files))
+     '("\"tool_use\"" "\"tool_result\"")
+     (lambda (file record) (drover-permissions--note-calls (gethash file noted) record))
+     (lambda (_failure)
+       (let ((transcripts (make-hash-table :test #'equal)))
+         (maphash (lambda (file calls) (puthash file (drover-permissions--calls calls) transcripts)) noted)
+         (funcall then transcripts))))))
 
 (defun drover-permissions--claude-reply (entry transcripts)
   "Return the answer to Claude Code's prompt ENTRY, as its transcript tells.
 The call is the one the hook named, else the last of its tool begun
-before the prompt; TRANSCRIPTS caches the calls of each transcript read."
+before the prompt; TRANSCRIPTS holds the calls of each transcript read,
+by file (see `drover-permissions--read-transcripts')."
   (let* ((file (plist-get entry :transcript))
-         (calls (and (stringp file)
-                     (with-memoization (gethash file transcripts)
-                       (drover-permissions--transcript-calls file))))
+         (calls (and (stringp file) (gethash file transcripts)))
          (call (or (and (plist-get entry :call)
                         (seq-find (lambda (call) (equal (plist-get call :id) (plist-get entry :call))) calls))
                    (car (last (seq-filter (lambda (call)
@@ -222,14 +239,15 @@ before the prompt; TRANSCRIPTS caches the calls of each transcript read."
                                           calls))))))
     (or (plist-get call :reply) "unknown")))
 
-(defun drover-permissions--claude-code (entries)
-  "Return the prompts Claude Code's ledger ENTRIES tell, each with its answer."
-  (let ((transcripts (make-hash-table :test #'equal)))
-    (seq-keep (lambda (entry)
-                (and (equal (plist-get entry :event) "asked")
-                     (drover-permissions--make 'claude-code entry
-                                               (drover-permissions--claude-reply entry transcripts))))
-              entries)))
+(defun drover-permissions--claude-code (entries transcripts)
+  "Return the prompts Claude Code's ledger ENTRIES tell, each with its answer.
+TRANSCRIPTS holds the calls of their transcripts, by file (see
+`drover-permissions--read-transcripts')."
+  (seq-keep (lambda (entry)
+              (and (equal (plist-get entry :event) "asked")
+                   (drover-permissions--make 'claude-code entry
+                                             (drover-permissions--claude-reply entry transcripts))))
+            entries))
 
 (defun drover-permissions-collect (since until callback)
   "Read the permission prompts this host's agents gave from SINCE to UNTIL.
@@ -240,31 +258,63 @@ session), :time, :action, :resources, :rules (those that asked, as
 text), :reply (see `drover-permissions-replies'), :message, :plugin and
 :directory; :cut, how many of the oldest were left out past
 `drover-permissions-limit'; :failures, a list of (ENGINE . MESSAGE).
-The ledger is read from a timer.  Return a function stopping it."
+The ledger, then the transcripts of Claude Code's prompts, are read in
+slices from timers, `drover-slice-delay' apart.  Return a function
+stopping the reading, after which CALLBACK is not called."
   (drover-prompts--check-period since until)
-  (let* ((stopped nil)
-         (timer (run-at-time
-                 0 nil
-                 (lambda ()
-                   (drover-with-reporting "permissions"
-                     (unless stopped
-                       (let ((prompts nil)
-                             (failures nil))
-                         (dolist (engine drover-permissions-engines)
-                           (condition-case err
-                               (let ((entries (drover-permissions--ledger engine since until)))
-                                 (setq prompts (append prompts
-                                                       (pcase engine
-                                                         ('opencode (drover-permissions--opencode entries))
-                                                         ('claude-code (drover-permissions--claude-code entries))))))
-                             (error (push (cons engine (drover-error-message err)) failures))))
-                         (let* ((sorted (sort prompts :key (lambda (prompt) (plist-get prompt :time)) :in-place t))
-                                (cut (max 0 (- (length sorted) drover-permissions-limit))))
-                           (funcall callback (list :permissions (nthcdr cut sorted) :cut cut
-                                                   :failures (nreverse failures)))))))))))
-    (lambda ()
-      (setq stopped t)
-      (cancel-timer timer))))
+  (let ((engines drover-permissions-engines)
+        (prompts nil)
+        (failures nil)
+        (stop nil)
+        (stopped nil))
+    (cl-labels
+        ((later (function)
+           (setq stop (let ((timer (run-at-time drover-slice-delay nil
+                                                (lambda ()
+                                                  (drover-with-reporting "permissions"
+                                                    (unless stopped (funcall function)))))))
+                        (lambda () (cancel-timer timer)))))
+         (fail (engine message)
+           (push (cons engine message) failures))
+         (tell (engine function)
+           ;; The prompts of ENGINE, from what was read, then the next engine's.
+           (condition-case err
+               (setq prompts (append prompts (funcall function)))
+             (error (fail engine (drover-error-message err))))
+           (later #'next))
+         (next ()
+           (if (null engines)
+               (finish)
+             (let ((engine (pop engines)))
+               (condition-case err
+                   (setq stop (drover-permissions--ledger
+                               engine since until
+                               (lambda (entries failure)
+                                 (unless stopped
+                                   (when failure (fail engine failure))
+                                   (pcase engine
+                                     ('opencode (tell engine (lambda () (drover-permissions--opencode entries))))
+                                     ('claude-code
+                                      (setq stop (drover-permissions--read-transcripts
+                                                  entries
+                                                  (lambda (transcripts)
+                                                    (unless stopped
+                                                      (tell engine (lambda ()
+                                                                     (drover-permissions--claude-code
+                                                                      entries transcripts))))))))
+                                     (_ (tell engine #'ignore)))))))
+                 (error (fail engine (drover-error-message err))
+                        (later #'next))))))
+         (finish ()
+           (setq stopped t)
+           (let* ((sorted (sort prompts :key (lambda (prompt) (plist-get prompt :time)) :in-place t))
+                  (cut (max 0 (- (length sorted) drover-permissions-limit))))
+             (funcall callback (list :permissions (nthcdr cut sorted) :cut cut
+                                     :failures (nreverse failures))))))
+      (later #'next)
+      (lambda ()
+        (setq stopped t)
+        (when stop (funcall stop))))))
 
 ;;;; Between hosts
 
@@ -334,12 +384,14 @@ gives them."
 
 (defun drover-permissions-remote-answer (message reply)
   "Answer a peer's MESSAGE asking this host's permission prompts, through REPLY.
-MESSAGE tells the period, :since and :until, float times."
+MESSAGE tells the period, :since and :until, float times.  Return a
+function stopping the reading, after which REPLY is not called, or nil
+when it answered already."
   (condition-case err
       (drover-permissions-collect
        (plist-get message :since) (plist-get message :until)
        (lambda (result) (funcall reply (drover-permissions--encode result))))
-    (error (funcall reply nil (drover-error-message err)))))
+    (error (funcall reply nil (drover-error-message err)) nil)))
 
 ;;;; Every host's
 

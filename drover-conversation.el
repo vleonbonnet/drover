@@ -22,8 +22,9 @@
 ;; they answered, the patches it applied, its errors.  They are read
 ;; from the files engines record, Claude Code's transcripts and Codex's
 ;; rollouts, a line a record: pages from the end, backward, in slices
-;; of a few milliseconds from timers, and lines appended since followed
-;; by one shared timer looking at the files.
+;; of a few milliseconds from timers, each `drover-slice-delay' after
+;; the last so that Emacs reads its processes between them, and lines
+;; appended since followed by one shared timer looking at the files.
 ;;
 ;; An entry is a plist JSON carries: :i, its identifier, the byte offset
 ;; of its line and, for the second entry of a line and after, a dot and
@@ -40,6 +41,10 @@
 (require 'drover-core)
 (require 'drover-model)
 (require 'drover-transcript)
+
+;; Reloaded into an Emacs running an older drover, load its core anew.
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
+  (load "drover-core" nil t))
 
 (declare-function drover-claude-code-session-files "drover-claude-code" (id &optional dir))
 (declare-function drover-claude-code--prompt-p "drover-claude-code" (record))
@@ -404,16 +409,22 @@ text found without parsing it whole."
       (list :y "meta" :x (format "a record too long to show (%s)%s" (or type "unknown")
                                  (if text (concat ": " (drover-bound-line text 300)) ""))))))
 
-(defun drover-conversation--line-entries (function bytes file offset directory)
+(defun drover-conversation--line-entries (function bytes file offset directory &optional keep)
   "Return the entries of the line BYTES of FILE at OFFSET, through FUNCTION.
 DIRECTORY is the session's.  A line longer than
-`drover-conversation-parse-limit', or BYTES nil for one, is not parsed."
-  (let ((entries (if (or (null bytes) (> (length bytes) drover-conversation-parse-limit))
-                     (list (drover-conversation--long file offset))
+`drover-conversation-parse-limit', or BYTES nil for one, is not parsed.
+KEEP, when non-nil, is a function of a line's BYTES returning nil for
+one that cannot give FUNCTION an entry: such a line is not parsed, nor
+is a line too long to parse, and gives none."
+  (let ((entries (cond
+                  ((or (null bytes) (length> bytes drover-conversation-parse-limit))
+                    (unless keep (list (drover-conversation--long file offset))))
+                  ((and keep (not (funcall keep bytes))) nil)
+                  (t
                    (when-let* ((record (drover-conversation--parse bytes)))
                      (condition-case nil
                          (funcall function record directory)
-                       (error nil))))))
+                       (error nil)))))))
     (let ((rank 0))
       (mapcar (lambda (entry)
                 (prog1 (append (list :i (if (zerop rank) (number-to-string offset) (format "%d.%d" offset rank)))
@@ -446,17 +457,20 @@ Return a function stopping the reading."
                #'ignore)
       (drover-conversation-page-file file function (drover-session-directory session) before count callback))))
 
-(defun drover-conversation-page-file (file function directory before count callback)
+(defun drover-conversation-page-file (file function directory before count callback &optional keep)
   "Read COUNT entries FUNCTION makes of the records of FILE before byte BEFORE.
 FUNCTION is called with each record, an alist, and DIRECTORY, and
 returns its entries, plists without :i, as an engine's :entries in
 `drover-conversation-readers'.  BEFORE and CALLBACK are as for
-`drover-conversation-page'.  Return a function stopping the reading."
+`drover-conversation-page'.  KEEP, when non-nil, is a function of a
+line's bytes, nil for a line that cannot give FUNCTION an entry, which
+is not parsed (see `drover-conversation--line-entries').  Return a
+function stopping the reading."
   (let* ((stopped nil)
          (size (file-attribute-size (file-attributes file)))
          (generation (drover-conversation-generation file))
          (end (if before (min size (max 0 before)) (drover-conversation--whole-end file size)))
-         (state (list :file file :function function :directory directory
+         (state (list :file file :function function :directory directory :keep keep
                       :wanted (max 1 (min drover-conversation-page-limit
                                           (or count drover-conversation-page-size)))
                       ;; The line being read ends at the newline before END;
@@ -482,11 +496,13 @@ returns its entries, plists without :i, as an engine's :entries in
            (unless stopped
              (condition-case err
                  (let ((until (+ (float-time) drover-conversation-slice)))
+                   (plist-put state :until until)
                    (while (and (not (plist-get state :done)) (< (float-time) until))
                      (drover-conversation--back state))
                    (if (plist-get state :done)
                        (finish)
-                     (run-at-time 0 nil (lambda () (drover-with-reporting "conversation" (step))))))
+                     (run-at-time drover-slice-delay nil
+                                  (lambda () (drover-with-reporting "conversation" (step))))))
                (error (setq stopped t)
                       (drover-with-reporting "conversation"
                         (funcall callback (list :failure (drover-error-message err)))))))))
@@ -513,7 +529,7 @@ being written."
 (defun drover-conversation--emit (state offset bytes)
   "Note the line of STATE's file at OFFSET, BYTES, or nil for one too long."
   (let ((entries (drover-conversation--line-entries (plist-get state :function) bytes (plist-get state :file)
-                                                    offset (plist-get state :directory))))
+                                                    offset (plist-get state :directory) (plist-get state :keep))))
     (plist-put state :entries (append entries (plist-get state :entries)))
     (plist-put state :count (+ (plist-get state :count) (length entries)))
     (plist-put state :first offset)
@@ -523,7 +539,9 @@ being written."
 (defun drover-conversation--back (state)
   "Read one window more of STATE's file, backward, noting the lines it completes.
 STATE is done once enough entries came, the file's start was reached,
-or `drover-conversation-scan-limit' bytes were read."
+or `drover-conversation-scan-limit' bytes were read.  Past STATE's
+:until, a time, the lines left are kept for the next call, which reads
+the window before them."
   (if (> (plist-get state :scanned) drover-conversation-scan-limit)
       (plist-put state :done t)
     (let* ((start (plist-get state :start))
@@ -533,12 +551,20 @@ or `drover-conversation-scan-limit' bytes were read."
                     (insert-file-contents-literally (plist-get state :file) nil from start)
                     (buffer-string)))
            (bytes (if (plist-get state :long) chunk (concat chunk (plist-get state :buffer))))
-           (position (length bytes)))
+           (position (length bytes))
+           ;; Where its lines end, the last first: found by Emacs's own
+           ;; search, a line at a time, rather than a byte at a time.
+           (newlines (let ((found nil)
+                           (at 0))
+                       (while (setq at (string-search "\n" bytes at))
+                         (push at found)
+                         (setq at (1+ at)))
+                       found)))
       (plist-put state :scanned (+ (plist-get state :scanned) (- start from)))
       (plist-put state :start from)
       (catch 'more
         (while (not (plist-get state :done))
-          (let ((newline (cl-position ?\n bytes :end position :from-end t)))
+          (let ((newline (pop newlines)))
             (cond
              ((or newline (= from 0))
               (let ((line-start (if newline (1+ newline) 0)))
@@ -547,7 +573,12 @@ or `drover-conversation-scan-limit' bytes were read."
                                                 (substring bytes line-start position)))
                 (plist-put state :long nil)
                 (setq position (or newline 0))
-                (unless newline (plist-put state :done t))))
+                (unless newline (plist-put state :done t))
+                (when (and (not (plist-get state :done)) (plist-get state :until)
+                           (> (float-time) (plist-get state :until)))
+                  ;; The slice is over: the lines before wait for the next.
+                  (plist-put state :buffer (substring bytes 0 position))
+                  (throw 'more nil))))
              ((or (plist-get state :long) (> position drover-conversation-parse-limit))
               ;; Its start is further back: the bytes are let go.
               (plist-put state :long t)
@@ -651,7 +682,7 @@ function stopping it."
                         (start 0))
                    (when (zerop (length chunk))
                      (setq size read-from))
-                   (while (let ((newline (cl-position ?\n bytes :start start)))
+                   (while (let ((newline (string-search "\n" bytes start)))
                             (when newline
                               (let ((offset (+ (plist-get follow :offset) start)))
                                 (setq entries (append entries
@@ -668,7 +699,7 @@ function stopping it."
                (when entries
                  (funcall (plist-get follow :callback) (list :entries entries :to (plist-get follow :offset))))
                (if (< (+ (plist-get follow :offset) (length (or (plist-get follow :pending) ""))) size)
-                   (run-at-time 0 nil #'step)
+                   (run-at-time drover-slice-delay nil #'step)
                  (plist-put follow :reading nil)))))))
     (step)))
 

@@ -159,12 +159,45 @@
           (should (equal (mapcar (lambda (prompt) (plist-get prompt :action)) (plist-get result :permissions))
                          '("a3" "a4")))
           (should (= (plist-get result :cut) 3))))
-      (cl-letf (((symbol-function 'drover-permissions--claude-code) (lambda (_) (error "Unreadable"))))
+      (cl-letf (((symbol-function 'drover-permissions--claude-code) (lambda (&rest _) (error "Unreadable"))))
         (let ((result (drover-permissions-test-collect)))
           (should (length= (plist-get result :permissions) 5))
           (should (equal (plist-get result :failures) '((claude-code . "Unreadable"))))))
       (should-error (drover-permissions-collect drover-permissions-test--base (+ drover-permissions-test--base (* 40 86400))
                                                 #'ignore)))))
+
+(ert-deftest drover-permissions-test-slices ()
+  "A large ledger is read in slices, Emacs reading its processes between them; stopped, it is read no more."
+  (drover-permissions-test-with
+    (let ((file (expand-file-name "opencode.jsonl" directory))
+          (count 20000)
+          (drover-permissions-limit 30000))
+      (with-temp-buffer
+        (dotimes (index count)
+          (insert (json-serialize (drover-permissions-test--line
+                                   (/ index 1000.0)
+                                   `((event . "asked") (session . "ses_a") (request . ,(format "per_%d" index))
+                                     (action . "shell") (resources . ["git status"]))))
+                  "\n"))
+        (write-region nil nil file nil 'silent))
+      (let ((slices 0)
+            (result nil))
+        (cl-letf (((symbol-function 'run-at-time)
+                   (let ((original (symbol-function 'run-at-time)))
+                     (lambda (time &rest arguments)
+                       ;; A slice comes some time after the last, never at once.
+                       (when (equal time drover-slice-delay) (cl-incf slices))
+                       (apply original time arguments)))))
+          (let ((stop (drover-permissions-collect drover-permissions-test--base
+                                                  (+ drover-permissions-test--base 86400)
+                                                  (lambda (value) (setq result value)))))
+            (accept-process-output nil 0.05)
+            (funcall stop)
+            (accept-process-output nil 0.3)
+            (should-not result))
+          (setq result (drover-permissions-test-collect)))
+        (should (> slices 3))
+        (should (length= (plist-get result :permissions) count))))))
 
 (ert-deftest drover-permissions-test-wire ()
   "What travels is bounded; what comes from a peer is checked, the hostile left out."

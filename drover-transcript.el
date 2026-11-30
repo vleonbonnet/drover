@@ -53,7 +53,7 @@
 (require 'drover-query)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 15))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
   (load "drover-core" nil t))
 
 (defcustom drover-transcript-scan-interval 15
@@ -1560,18 +1560,20 @@ Past the limit, the search ends, its callback told it is done."
 (defconst drover-transcript-read-chunk 524288
   "Bytes of a file `drover-transcript-read-lines' reads at a time.")
 
-(defun drover-transcript-read-lines (files keys function then)
+(defun drover-transcript-read-lines (files keys function then &optional plist)
   "Read the lines of FILES holding one of KEYS, in slices, and return at once.
 FILES is a list of (FILE . FROM), each FILE read from byte FROM to its
 end, one after the other; a line FROM cuts is skipped.  KEYS are literal
 strings: only a line holding one of them is parsed, as JSON, and
-FUNCTION called with FILE and the object it holds, an alist, arrays as
-lists, null and false as nil; a line that does not parse is skipped.
+FUNCTION called with FILE and the object it holds, an alist, a plist
+with PLIST, arrays as lists, null and false as nil; a line that does not
+parse is skipped.
 The bytes are read `drover-transcript-read-chunk' at a time, and each
 line decoded as UTF-8 once whole, so that a character cut between two
 reads still decodes; each slice of the work takes about
-`drover-transcript-slice' seconds, from a timer, so that Emacs never
-waits for a file however large.  THEN is called once, with nil once
+`drover-transcript-slice' seconds, from a timer, the next
+`drover-slice-delay' later, so that Emacs never waits for a file however
+large, and reads its processes meanwhile.  THEN is called once, with nil once
 every file was read, or with a message when one could not be: the
 others are read still.  Return a function of no argument stopping the
 reading, after which neither FUNCTION nor THEN is called.  FUNCTION and
@@ -1608,9 +1610,9 @@ THEN run out of a command: an error they signal is reported briefly."
                               (json-parse-string
                                (decode-coding-string (buffer-substring-no-properties bol eol)
                                                      'utf-8-unix t)
-                               :object-type 'alist :array-type 'list
+                               :object-type (if plist 'plist 'alist) :array-type 'list
                                :null-object nil :false-object nil))))
-               (when (and (consp record) (consp (car record)))
+               (when (and (consp record) (if plist (keywordp (car record)) (consp (car record))))
                  (drover-with-reporting "reading lines"
                    (funcall function file record)))
                (goto-char (min (1+ eol) (point-max))))))
@@ -1662,7 +1664,7 @@ THEN run out of a command: an error they signal is reported briefly."
                             file nil))))
                  (cond (stopped)
                        ((or file queue)
-                        (setq timer (run-at-time 0.005 nil #'run)))
+                        (setq timer (run-at-time drover-slice-delay nil #'run)))
                        (t (finish))))))))
       (setq timer (run-at-time 0 nil #'run))
       (lambda ()

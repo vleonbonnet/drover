@@ -42,6 +42,13 @@
 ;; as a front end resuming a conversation would, displayed as front ends
 ;; display them.  DROVER_AGENT_UNSHARE is `drover-remote-unshare-delay',
 ;; DROVER_AGENT_PERMISSIONS `drover-permissions-directory'.
+;; DROVER_AGENT_HEARTBEAT, INTERVAL,TIMEOUT, is `drover-remote-heartbeat'.
+;; With DROVER_AGENT_EVENTS set, it waits for its timers and processes
+;; as Emacs's command loop does, through `read-event', which runs the
+;; timers due again and again before it reads its processes; otherwise
+;; through `accept-process-output', which runs them once a wait.  On
+;; command, a function of its own takes longer each time it is called,
+;; as reading a large file would, the calls counted.
 ;; On command it keeps lists of items for its sessions, as their agents
 ;; give them, and writes Org files of its own for their headings and
 ;; places, its ID locations and agenda its own; its cheap model answers
@@ -154,6 +161,9 @@
 
 (defvar drover-remote-agent--calls nil
   "The actions the fake backend performed, newest first, as [ACTION ID ARGUMENT].")
+
+(defvar drover-remote-agent--slowed 0
+  "How many times the functions \"slow\" slowed down were called.")
 
 (defvar drover-remote-agent--terminals (make-hash-table :test #'equal)
   "The buffers of the fake sessions running terminals, by identifier.")
@@ -759,6 +769,32 @@ noted, and their cancellations."
          (funcall reply (list :ok t))))
       ("calls"
        (funcall reply (list :calls (vconcat (reverse drover-remote-agent--calls)))))
+      ("slow"
+       ;; The function FUNCTION of drover's FEATURE, loaded first, busy MS
+       ;; milliseconds more each time it is called, its timers and
+       ;; processes waiting.
+       (when-let* ((feature (intern-soft (plist-get args :feature)))
+                   ((string-prefix-p "drover-" (symbol-name feature))))
+         (require feature))
+       (let ((function (intern-soft (plist-get args :function)))
+             (seconds (/ (or (plist-get args :ms) 1) 1000.0)))
+         (if (not (and function (string-prefix-p "drover-" (symbol-name function)) (fboundp function)))
+             (funcall reply nil "no such function")
+           (advice-add function :around
+                       (lambda (original &rest arguments)
+                         (cl-incf drover-remote-agent--slowed)
+                         (let ((end (+ (float-time) seconds)))
+                           (while (< (float-time) end)))
+                         (apply original arguments))
+                       '((name . drover-remote-agent-slow)))
+           (funcall reply (list :ok t)))))
+      ("slowed"
+       ;; How often the functions slowed down were called, and the
+       ;; readings this host runs for its peers.
+       (funcall reply (list :calls drover-remote-agent--slowed
+                            :readings (if (fboundp 'drover-remote-readings-count)
+                                          (drover-remote-readings-count)
+                                        0))))
       ("trigger"
        ;; An event NAME, of LABEL, prompts may wait for there: taking an
        ;; argument with READ, which is its key, repeating with REPEAT,
@@ -1304,10 +1340,14 @@ noted, and their cancellations."
 
 (defun drover-remote-agent--step ()
   "Process events until the next timer is due, 10 ms at most.
-A batch Emacs waiting longer does not wake for timers armed meanwhile."
+A batch Emacs waiting longer does not wake for timers armed meanwhile.
+With DROVER_AGENT_EVENTS, as the command loop waits for input."
   (let* ((timer (car timer-list))
-         (until (and timer (timer-until timer nil))))
-    (accept-process-output nil (max 0.001 (min 0.01 (or until 0.01))))))
+         (until (and timer (timer-until timer nil)))
+         (seconds (max 0.001 (min 0.01 (or until 0.01)))))
+    (if (getenv "DROVER_AGENT_EVENTS")
+        (read-event nil nil seconds)
+      (accept-process-output nil seconds))))
 
 (defun drover-remote-agent-main ()
   "Serve as the host DROVER_AGENT_HOST until told to quit."
@@ -1374,6 +1414,9 @@ A batch Emacs waiting longer does not wake for timers armed meanwhile."
       (setq drover-remote-capabilities (split-string caps "," t)))
     (when-let* ((delay (getenv "DROVER_AGENT_UNSHARE")))
       (setq drover-remote-unshare-delay (string-to-number delay)))
+    (when-let* ((heartbeat (getenv "DROVER_AGENT_HEARTBEAT")))
+      (pcase-let ((`(,interval ,timeout) (mapcar #'string-to-number (split-string heartbeat ","))))
+        (setopt drover-remote-heartbeat (cons interval timeout))))
     (when-let* ((ledger (getenv "DROVER_AGENT_PERMISSIONS")))
       (require 'drover-permissions)
       (setq drover-permissions-directory ledger))

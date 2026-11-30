@@ -265,6 +265,127 @@ SINCE and UNTIL default to the period of the tests, a day from its base."
       (should-error (drover-prompts-collect (+ base 10) base #'ignore))
       (should-error (drover-prompts-collect base (+ base (* 86400 (1+ drover-prompts-days-limit))) #'ignore)))))
 
+(ert-deftest drover-prompts-test-lines-skipped ()
+  "Only the lines that may hold a prompt are parsed; no prompt is ever left out so.
+Every kind of record the fixtures write is looked at: a line that tells
+a prompt is a candidate, and the tools' results, the replies, the
+notes and subagents' records are not."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (id drover-prompts-test--claude)
+           (directory (expand-file-name "repo/" home))
+           (tricky (concat "Why does \"message\":{\"role\":\"user\",\"content\":[{\"tool_use_id\":\"x\","
+                           "\"type\":\"tool_result\"} and \"isMeta\":true show?"))
+           (lines (append
+                   (list (drover-fixture-claude-user id directory (+ base 1) "A prompt")
+                         (drover-fixture-claude-user id directory (+ base 2) tricky)
+                         (drover-fixture-line :parentUuid :null :isSidechain :false :type "user"
+                                              :message (list :role "user"
+                                                             :content (vector (list :type "text" :text "In blocks")
+                                                                              (list :type "image" :source
+                                                                                    (list :type "base64" :data "AAAA"))))
+                                              :uuid "u-blocks" :timestamp (drover-fixture-time (+ base 3))
+                                              :cwd directory :sessionId id)
+                         (drover-fixture-line :type "user" :message (list :role "user" :content "No order kept")
+                                              :timestamp (drover-fixture-time (+ base 4)) :isSidechain :false)
+                         (drover-fixture-claude-user id directory (+ base 5) "A note" :meta t)
+                         (drover-fixture-claude-user id directory (+ base 6) "A subagent's task" :sidechain t)
+                         (drover-fixture-claude-assistant id directory (+ base 7) "A reply")
+                         (drover-fixture-claude-tool-result id directory (+ base 8))
+                         (drover-fixture-claude-summary id directory (+ base 9))
+                         (drover-fixture-claude-api-error id directory (+ base 10) "Overloaded")
+                         (drover-fixture-claude-request id "user" "Instructions")
+                         (drover-fixture-claude-meta id "last-prompt" :lastPrompt "A prompt"))
+                   (drover-fixture-claude-launch id directory (+ base 11) "toolu_9" :backgroundTaskId "b1")
+                   (drover-fixture-claude-reopened id directory (+ base 12))
+                   (drover-fixture-claude-compaction id directory (+ base 13) :trigger "manual" :idle t)
+                   (drover-fixture-claude-exit id directory (+ base 14))
+                   (drover-fixture-claude-blob id 1000)))
+           (prompts 0)
+           (skipped nil))
+      (dolist (line lines)
+        (let* ((bytes (encode-coding-string (string-trim-right line) 'utf-8))
+               (record (json-parse-string line :object-type 'alist :array-type 'list
+                                          :null-object nil :false-object nil))
+               (told (seq-some (lambda (entry) (equal (plist-get entry :y) "user"))
+                               (drover-prompts--claude-prompt record base (+ base 86400)))))
+          (if (drover-prompts--claude-candidate-p bytes)
+              (when told (cl-incf prompts))
+            (should-not told)
+            (push (alist-get 'type record) skipped))))
+      (should (= prompts 4))
+      ;; The replies, the tools' results and the subagents' prompts; a
+      ;; note, its isMeta past its message, is parsed.
+      (should (equal (seq-count (lambda (type) (equal type "assistant")) skipped) 4))
+      (should (equal (seq-count (lambda (type) (equal type "user")) skipped) 3)))))
+
+(ert-deftest drover-prompts-test-lines-skipped-same-prompts ()
+  "The prompts read are the same whether the lines are looked at first or all parsed."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (directory (expand-file-name "repo/" home))
+           (id drover-prompts-test--claude)
+           (file (drover-fixture-claude id directory :start (- base 100) :prompt "Before the period")))
+      (dotimes (index 40)
+        (let ((time (+ base 10 (* 10 index))))
+          (apply #'drover-fixture-claude-append file
+                 (drover-fixture-claude-user id directory time (format "Prompt %d" index))
+                 (drover-fixture-claude-assistant id directory (+ time 1) (make-string 3000 ?r))
+                 (drover-fixture-claude-tool-result id directory (+ time 2))
+                 (drover-fixture-claude-user id directory (+ time 3) "A note" :meta t)
+                 (drover-fixture-claude-launch id directory (+ time 4) (format "toolu_%d" index)))))
+      (drover-fixture-codex "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" directory :start (+ base 5)
+                            :prompt "Add the export command")
+      (let ((skipping (drover-prompts-test-collect))
+            (parsing (let ((drover-prompts--skip-lines nil)) (drover-prompts-test-collect))))
+        (should (length= (plist-get skipping :prompts) 41))
+        (should (equal skipping parsing))))))
+
+(ert-deftest drover-prompts-test-gives-way ()
+  "A long reading leaves Emacs reading its processes between its slices.
+Waiting as its command loop does, through `read-event', Emacs runs the
+timers due again and again before it reads its processes: slices each
+scheduling the next at once kept it from reading for as long as the
+reading lasted, its peers unheard."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (id drover-prompts-test--claude)
+           (directory (expand-file-name "repo/" home))
+           (file (drover-fixture-claude id directory :start (+ base 1) :prompt "Prompt 0"))
+           (heard 0)
+           (talker nil)
+           (result nil))
+      (apply #'drover-fixture-claude-append file
+             (cl-loop for index from 1 below 300
+                      collect (drover-fixture-claude-user id directory (+ base 1 index) (format "Prompt %d" index))))
+      (unwind-protect
+          (let ((reader (symbol-function 'drover-prompts--claude-prompt)))
+            ;; Another process saying something every 20 ms.
+            (setq talker (make-process :name "drover-prompts-test-talker" :noquery t :connection-type 'pipe
+                                       :command (list (expand-file-name invocation-name invocation-directory)
+                                                      "-Q" "--batch" "--eval"
+                                                      "(while t (message \"x\") (sleep-for 0.02))")
+                                       :filter (lambda (_process _text) (cl-incf heard))))
+            (with-timeout (20 (error "The talker did not talk"))
+              (while (zerop heard) (accept-process-output talker 0.05)))
+            ;; Each prompt takes 4 ms to read: a reading of over a second.
+            (cl-letf (((symbol-function 'drover-prompts--claude-prompt)
+                       (lambda (&rest arguments)
+                         (let ((end (+ (float-time) 0.004)))
+                           (while (< (float-time) end)))
+                         (apply reader arguments))))
+              (let ((before heard)
+                    (start (float-time)))
+                (drover-prompts-collect base (+ base 86400) (lambda (value) (setq result value)))
+                (with-timeout (30 (error "The prompts were not read in time"))
+                  (while (not result)
+                    (read-event nil nil 0.05)))
+                (should (> (- (float-time) start) 1.0))
+                (should (length= (plist-get result :prompts) 300))
+                ;; Read every few slices, not once at the end.
+                (should (> (- heard before) 10)))))
+        (when talker (delete-process talker))))))
+
 ;;;; Between hosts
 
 (ert-deftest drover-prompts-test-wire ()

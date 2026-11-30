@@ -30,7 +30,13 @@
 ;;   (`drover-opencode-database'), read only, by time of creation;
 ;; - Claude Code's transcripts and Codex's rollouts are read backward
 ;;   from their ends, as `drover-conversation' reads them, until a
-;;   record older than the period.
+;;   record older than the period, only the lines that may hold a
+;;   prompt parsed: a look at a line's text leaves out the others, the
+;;   tools' results and the agent's replies, most of a file's bytes.
+;;
+;; Each reads in slices from timers, `drover-slice-delay' apart, so
+;; that Emacs reads its connections meanwhile: a month of prompts takes
+;; half a minute on a host of many conversations.
 ;;
 ;; Only the user's prompts count: not those of subagents, nor what the
 ;; engines add as the user, nor the conversations a program ran
@@ -51,6 +57,10 @@
 (require 'drover-conversation)
 (require 'drover-claude-code)
 (require 'drover-codex)
+
+;; Reloaded into an Emacs running an older drover, load its core anew.
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
+  (load "drover-core" nil t))
 
 (defvar drover-opencode-database)
 (declare-function drover-remote-prompts-hosts "drover-remote" ())
@@ -254,7 +264,8 @@ not be read.  Return a function stopping the reading."
                (cond
                 (failure (setq stopped t) (funcall done failure))
                 ((length< rows drover-prompts-opencode-page) (setq stopped t) (funcall done nil))
-                (t (run-at-time 0.01 nil (lambda () (drover-with-reporting "prompts of OpenCode" (step))))))))))
+                (t (run-at-time drover-slice-delay nil
+                                (lambda () (drover-with-reporting "prompts of OpenCode" (step))))))))))
       (cond
        ((not (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
         (funcall done "this Emacs has no SQLite"))
@@ -301,6 +312,40 @@ As `drover-prompts--claude-prompt'."
                     (bounded (drover-prompts--bound text)))
           (list (list :y "user" :x (car bounded) :c (cdr bounded) :t time))))))))
 
+(defvar drover-prompts--skip-lines t
+  "Non-nil leaves out unparsed the lines of transcripts that hold no prompt.
+See `drover-prompts--claude-candidate-p'; nil parses every line, as to
+compare.")
+
+;; JSON escapes every quote within a string: an unescaped "key": is a
+;; key.  Before the first brace or bracket past the line's own, it is
+;; one of the record's: a line where something else comes first is
+;; parsed.
+(defconst drover-prompts--claude-not-prompt-regexp
+  (concat "\\`{[^][{}]*"
+          "\\(?:\"is\\(?:Meta\\|Sidechain\\)\":[ \t]*true"
+          "\\|\"message\":[ \t]*{\"role\":[ \t]*\"user\",[ \t]*\"content\":[ \t]*"
+          "\\[{\"tool_use_id\":[ \t]*\"[^\"\\\\]*\",[ \t]*\"type\":[ \t]*\"tool_result\"\\)")
+  "Regexp matching a line of Claude Code that holds no prompt of the user, surely.
+A note Claude Code adds as the user, a subagent's record, or a tool's
+result: its record's message begins with one.")
+
+(defun drover-prompts--claude-candidate-p (bytes)
+  "Return non-nil when the line BYTES of a transcript may hold a prompt.
+Of the user's, as `drover-prompts--claude-prompt' reads it: a record of
+type user, but for those that surely hold none, as
+`drover-prompts--claude-not-prompt-regexp' tells.  Doubt parses."
+  (let ((case-fold-search nil))
+    (and (string-match-p "\"type\":[ \t]*\"user\"" bytes)
+         (not (string-match-p drover-prompts--claude-not-prompt-regexp bytes)))))
+
+(defun drover-prompts--codex-candidate-p (bytes)
+  "Return non-nil when the line BYTES of a rollout may hold a prompt.
+Only an event of type user_message does (see
+`drover-prompts--codex-prompt')."
+  (let ((case-fold-search nil))
+    (string-match-p "\"user_message\"" bytes)))
+
 (defun drover-prompts--codex-head (file)
   "Return what the first record of the rollout FILE tells, as (DIRECTORY . LISTED).
 LISTED is nil for a conversation the user did not have: a subagent's,
@@ -345,13 +390,14 @@ levels below DIRECTORY."
 
 (defun drover-prompts--conversations (since)
   "Return the conversations of Claude Code and Codex changed since SINCE.
-Each is a plist: :engine, :id, :file, :directory, and :reader, the
-function of a record and the period telling its prompts."
+Each is a plist: :engine, :id, :file, :directory, :reader, the
+function of a record and the period telling its prompts, and :keep, the
+function of a line's bytes telling whether it may hold one."
   (append
    (and (memq 'claude-code drover-prompts-engines)
         (mapcar (lambda (file)
                   (list :engine 'claude-code :id (file-name-base file) :file file
-                        :reader #'drover-prompts--claude-prompt))
+                        :reader #'drover-prompts--claude-prompt :keep #'drover-prompts--claude-candidate-p))
                 (drover-prompts--recent-files
                  (list (list (drover-claude-code-projects-directory) 1 "\\.jsonl\\'"))
                  since)))
@@ -361,7 +407,7 @@ function of a record and the period telling its prompts."
                           (head (ignore-errors (drover-prompts--codex-head file))))
                       (when (and (cdr head) (length> base 36))
                         (list :engine 'codex :id (substring base -36) :file file :directory (car head)
-                              :reader #'drover-prompts--codex-prompt))))
+                              :reader #'drover-prompts--codex-prompt :keep #'drover-prompts--codex-candidate-p))))
                   (drover-prompts--recent-files
                    (let ((regexp "\\`rollout-.*\\.jsonl\\'"))
                      (list (list (expand-file-name "sessions" drover-codex-home) 3 regexp)
@@ -370,8 +416,9 @@ function of a record and the period telling its prompts."
 
 (defun drover-prompts--conversation (conversation since until add done)
   "Read the prompts of CONVERSATION from SINCE to UNTIL, a page at a time.
-Its file is read backward, from its end.  CONVERSATION is as
-`drover-prompts--conversations' makes it.  ADD is called with each
+Its file is read backward, from its end, only the lines its :keep
+takes parsed, unless `drover-prompts--skip-lines' is nil.  CONVERSATION
+is as `drover-prompts--conversations' makes it.  ADD is called with each
 prompt, then DONE with nil or why they could not be read.  Return a
 function stopping the reading."
   (let* ((engine (plist-get conversation :engine))
@@ -403,7 +450,8 @@ function stopping the reading."
                                       (funcall add prompt)))))
                                (if (or old (not (plist-get result :more)))
                                    (progn (setq stopped t) (funcall done nil))
-                                 (page (plist-get result :from)))))))))))
+                                 (page (plist-get result :from)))))))
+                       (and drover-prompts--skip-lines (plist-get conversation :keep))))))
       (page nil)
       (lambda ()
         (setq stopped t)
@@ -425,8 +473,8 @@ SINCE and UNTIL are float times, the period at most
 :prompts, oldest first, as described above; :cut, how many of the
 oldest were left out past `drover-prompts-limit'; :failures, a list of
 \(ENGINE . MESSAGE) for the engines or conversations that could not be
-read.  The files and the database are read in slices from timers.
-Return a function stopping the reading."
+read.  The files and the database are read in slices from timers,
+`drover-slice-delay' apart.  Return a function stopping the reading."
   (drover-prompts--check-period since until)
   (setq drover-prompts--truenames (make-hash-table :test #'equal))
   (let* ((prompts nil)
@@ -459,13 +507,14 @@ Return a function stopping the reading."
                                                (setq ended t)
                                                (when failure
                                                  (push (cons engine failure) failures))
-                                               (run-at-time 0 nil (lambda ()
-                                                                    (drover-with-reporting "prompts" (next)))))))
+                                               (run-at-time drover-slice-delay nil
+                                                            (lambda () (drover-with-reporting "prompts" (next)))))))
                                 (error (push (cons engine (drover-error-message err)) failures)
                                        (setq ended t)
-                                       (run-at-time 0 nil (lambda () (drover-with-reporting "prompts" (next))))
+                                       (run-at-time drover-slice-delay nil
+                                                    (lambda () (drover-with-reporting "prompts" (next))))
                                        nil)))))))))
-      (run-at-time 0 nil (lambda () (drover-with-reporting "prompts" (next))))
+      (run-at-time drover-slice-delay nil (lambda () (drover-with-reporting "prompts" (next))))
       (lambda ()
         (setq stopped t)
         (when stop (funcall stop))))))
@@ -545,14 +594,16 @@ Of :prompts, :cut and :failures, as `drover-prompts-collect' gives them."
 
 (defun drover-prompts-remote-answer (message reply)
   "Answer a peer's MESSAGE asking this host's prompts, through REPLY, once read.
-MESSAGE tells the period, :since and :until, float times."
+MESSAGE tells the period, :since and :until, float times.  Return a
+function stopping the reading, after which REPLY is not called, or nil
+when it answered already."
   (let ((since (plist-get message :since))
         (until (plist-get message :until)))
     (condition-case err
         (drover-prompts-collect
          since until
          (lambda (result) (funcall reply (drover-prompts--encode result))))
-      (error (funcall reply nil (drover-error-message err))))))
+      (error (funcall reply nil (drover-error-message err)) nil))))
 
 ;;;; Every host's
 
@@ -583,7 +634,9 @@ SINCE, UNTIL and a callback of a plist holding KEY's list, :cut and
 :failures, and returns a function stopping it.  HOSTS, nil or a
 function, returns the peers as (NAME LABEL STATE), STATE `ready' for
 one to ask; ASK, called with a peer's NAME, a plist of :since and
-:until, a callback of (REPLY ERROR) and SECONDS, asks it; DECODE turns
+:until, a callback of (REPLY ERROR) and SECONDS, asks it, and may
+return a function telling the peer to stop, called once this ends,
+whether the peer answered or not; DECODE turns
 its REPLY and NAME into the plist COLLECT gives.  A peer has SECONDS,
 by default `drover-prompts-timeout', to answer.  CALLBACK gets, once, a
 plist of KEY, every host's list, oldest by :time first, each item with
@@ -643,14 +696,16 @@ is not called."
         (error (settle nil 'failed :message (drover-error-message err))))
       (pcase-dolist (`(,name ,status . ,_) entries)
         (when (and name (eq status 'pending))
-          (funcall ask
-                   name (list :since since :until until)
-                   (lambda (reply error)
-                     (drover-with-reporting what
-                       (if error
-                           (settle name 'failed :message error)
-                         (settle-result name (funcall decode reply name)))))
-                   seconds)))
+          (let ((cancel (funcall ask
+                                 name (list :since since :until until)
+                                 (lambda (reply error)
+                                   (drover-with-reporting what
+                                     (if error
+                                         (settle name 'failed :message error)
+                                       (settle-result name (funcall decode reply name)))))
+                                 seconds)))
+            (when (functionp cancel)
+              (push cancel stops)))))
       #'stop)))
 
 (provide 'drover-prompts)

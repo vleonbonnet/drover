@@ -359,7 +359,7 @@ that a peer running an older drover keeps working without it.")
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
-    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings")
+    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -489,8 +489,12 @@ headings of tasks for its peers, whichever asked the fan-out: it tells
 whether it holds the heading of a task (request `heading'), and takes
 its writes (`task-write', :for naming the host the fan-out runs for)
 from a peer of act or full access, as `drover-task-remote-write'
-allows (see `drover-remote-writes').  Told with them, \"viewer\" says
-this Emacs owns no sessions (see `drover-remote-viewer').")
+allows (see `drover-remote-writes'); \"unask\": it stops reading for
+a request `prompts', `permissions' or `cv' once the peer no longer
+wants the answer, as a message `unask' tells, naming the request's
+:ask, as it stops once the stream that asked ends (see
+`drover-remote--read-for').  Told with them, \"viewer\" says this
+Emacs owns no sessions (see `drover-remote-viewer').")
 
 (defconst drover-remote-action-batch 100
   "Sessions at most in one request of an action on a peer's sessions.")
@@ -1995,6 +1999,7 @@ one line, once in `drover-error-interval' seconds."
     (drover-remote--search-drop connection)
     (drover-remote--clone-drop connection)
     (drover-remote--cv-drop connection)
+    (drover-remote--readings-drop connection)
     (when-let* ((state (drover-remote--current)))
       (drover-remote--next-stream state connection)
       (drover-remote--unsubscribe state connection)
@@ -4089,11 +4094,13 @@ its entries there, as they are appended, and its end.")
   "Conversations followed for peers, by connection.
 Each value is a list of (ID . STOP), newest first.")
 
-(defun drover-remote--on-cv (key message reply)
+(defun drover-remote--on-cv (connection key message reply)
   "Answer through REPLY a page of what was said in session KEY, as MESSAGE asks.
 MESSAGE's :before, the start of the first line of a page told before,
 and :n, how many entries.  A session whose engine records nothing
-drover reads answers an error beginning with \"none:\"."
+drover reads answers an error beginning with \"none:\".  The reading
+stops once nobody on CONNECTION waits for it (see
+`drover-remote--read-for')."
   (require 'drover-conversation)
   (let ((record (and key (drover-remote--owner-record key "cv")))
         (before (plist-get message :before))
@@ -4103,12 +4110,16 @@ drover reads answers an error beginning with \"none:\"."
      ((not (drover-conversation-readable-p record))
       (funcall reply nil "none: its engine records nothing drover reads"))
      (t
-      (drover-conversation-page
-       record (and (natnump before) before) (and (natnump count) count)
-       (lambda (page)
-         (if-let* ((failure (plist-get page :failure)))
-             (funcall reply nil (concat "none: " (drover-bound-line failure)))
-           (funcall reply (append page (list :eng (symbol-name (drover-session-engine record))))))))))))
+      (drover-remote--read-for
+       connection message
+       (lambda (answer)
+         (drover-conversation-page
+          record (and (natnump before) before) (and (natnump count) count)
+          (lambda (page)
+            (if-let* ((failure (plist-get page :failure)))
+                (funcall answer nil (concat "none: " (drover-bound-line failure)))
+              (funcall answer (append page (list :eng (symbol-name (drover-session-engine record)))))))))
+       reply)))))
 
 (defun drover-remote--cv-send (connection id entries to)
   "Send CONNECTION's peer ENTRIES of the conversation it follows as ID, up to TO.
@@ -7258,6 +7269,7 @@ here once listed, or told once started when the wait was stopped."
         (drover-remote--follow peer))))
    ((equal type "bye") (drover-remote--on-bye peer connection message))
    ((equal type "cvc") (drover-remote--cv-stop connection (plist-get message :id) nil))
+   ((equal type "unask") (drover-remote--on-unask connection message))
    ((member type '("cvd" "cve"))
     (drover-run-hook-reporting 'drover-remote-conversation-functions peer message))
    ;; A fan-out a peer runs for this host changed: its comparison asks anew.
@@ -7353,8 +7365,8 @@ message `chg'."
         ("ls" (drover-remote--on-ls peer message reply))
         ("new" (drover-remote--on-new state peer message reply))
         ("usage" (drover-remote--on-usage message reply))
-        ("prompts" (drover-remote--on-prompts message reply))
-        ("permissions" (drover-remote--on-permissions message reply))
+        ("prompts" (drover-remote--on-prompts connection message reply))
+        ("permissions" (drover-remote--on-permissions connection message reply))
         ("task" (drover-remote--on-task peer message reply))
         ;; A host fanning out a task writes on its heading, held here; this one acts on its fan-outs.
         ("heading"
@@ -7381,7 +7393,7 @@ message `chg'."
         ("handoff"
          (require 'drover-remote-handoff)
          (drover-remote-handoff-answer state peer message reply))
-        ("cv" (drover-remote--on-cv key message reply))
+        ("cv" (drover-remote--on-cv connection key message reply))
         ("cvs" (drover-remote--on-cvs peer connection key message reply))
         ("dirs" (drover-remote--on-dirs peer message reply))
         ("push" (if (featurep 'drover-remote-push)
@@ -7505,33 +7517,129 @@ CALLBACK gets (REPLY ERROR) once."
       (drover-remote--request peer (append (list :op "usage") request) callback nil t)
     (funcall callback nil (format "%s is not a peer" name))))
 
+;;;; Readings for peers
+
+;; A request answered once read, as a month of prompts, runs for a
+;; minute or more.  It is kept by the connection that asked, so that
+;; its reading stops once nobody waits for the answer: the stream ended,
+;; the peer said so, or newer readings replaced it.
+
+(defconst drover-remote-readings 4
+  "Readings at most this host runs at once for one connection's peer.
+A fifth stops the oldest, which answers so.")
+
+(defvar drover-remote--readings (make-hash-table :test #'eq :weakness 'key)
+  "The readings this host runs for its peers' requests, by connection.
+Each value is a list of (ID STOP ANSWER), newest first: ID, the
+request's :ask or one made here; STOP, the function stopping its
+reading, nil until known; ANSWER, the function answering it.")
+
+(defvar drover-remote--reading-serial 0
+  "The number of the last reading for a peer whose request named none.")
+
+(defun drover-remote--read-for (connection message start reply)
+  "Read for CONNECTION's peer's request MESSAGE through START, answering by REPLY.
+START is called with a function of (VALUE &optional ERROR) answering
+the request once read, and returns a function stopping its reading, or
+nil once it answered.  The reading stops when CONNECTION's stream ends
+\(see `drover-remote--readings-drop'), when the peer tells, in a message
+`unask', that it no longer wants the answer, naming MESSAGE's :ask, and
+when a reading past `drover-remote-readings' comes."
+  (let* ((ask (plist-get message :ask))
+         (id (if (and (stringp ask) (string-match-p drover-remote--id-regexp ask))
+                 ask
+               (format "here-%d" (cl-incf drover-remote--reading-serial))))
+         (link (drover-link connection))
+         (entry (list id nil nil))
+         (done nil)
+         (answer (lambda (value &optional error)
+                   (unless done
+                     (setq done t)
+                     (when-let* ((connection (drover-linked link)))
+                       (drover-remote--reading-forget connection entry))
+                     (funcall reply value error))))
+         (readings (gethash connection drover-remote--readings)))
+    (setf (nth 2 entry) answer)
+    (when (>= (length readings) drover-remote-readings)
+      (drover-remote--reading-stop connection (car (last readings)) "a newer reading replaced it"))
+    (puthash connection (cons entry (gethash connection drover-remote--readings)) drover-remote--readings)
+    (let ((stop (condition-case err
+                    (funcall start answer)
+                  (error (funcall answer nil (drover-error-message err)) nil))))
+      (unless done
+        (setf (nth 1 entry) stop)))))
+
+(defun drover-remote--reading-forget (connection entry)
+  "Forget ENTRY, a reading for CONNECTION's peer, without stopping it."
+  (let ((readings (delq entry (gethash connection drover-remote--readings))))
+    (if readings
+        (puthash connection readings drover-remote--readings)
+      (remhash connection drover-remote--readings))))
+
+(defun drover-remote--reading-stop (connection entry why)
+  "Stop ENTRY, a reading for CONNECTION's peer; answer WHY, unless nil."
+  (drover-remote--reading-forget connection entry)
+  (pcase-let ((`(,_id ,stop ,answer) entry))
+    (when stop
+      (drover-with-reporting "remote reading"
+        (funcall stop)))
+    (when why
+      (funcall answer nil why))))
+
+(defun drover-remote--on-unask (connection message)
+  "Stop the reading for CONNECTION's peer whose :ask MESSAGE names."
+  (when-let* ((ask (plist-get message :ask))
+              ((stringp ask))
+              (entry (assoc ask (gethash connection drover-remote--readings))))
+    (drover-remote--reading-stop connection entry "the peer no longer wants it")))
+
+(defun drover-remote--readings-drop (connection)
+  "Stop the readings for the peer of CONNECTION, whose stream ended."
+  (dolist (entry (gethash connection drover-remote--readings))
+    (drover-remote--reading-stop connection entry nil))
+  (remhash connection drover-remote--readings))
+
+(defun drover-remote-readings-count (&optional connection)
+  "Return how many readings this host runs for its peers, or for CONNECTION's."
+  (if connection
+      (length (gethash connection drover-remote--readings))
+    (apply #'+ (mapcar #'length (hash-table-values drover-remote--readings)))))
+
 ;;;; Prompts
 
 (declare-function drover-prompts-remote-answer "drover-prompts" (message reply))
 
-(defun drover-remote--on-prompts (message reply)
-  "Answer a peer's MESSAGE asking the prompts this host's user sent, through REPLY.
-This host reads its own (see `drover-prompts-remote-answer')."
+(defun drover-remote--on-prompts (connection message reply)
+  "Answer CONNECTION's peer's MESSAGE asking the prompts this host's user sent.
+Through REPLY, once read: this host reads its own (see
+`drover-prompts-remote-answer'), stopping when nobody waits any more
+\(see `drover-remote--read-for')."
   (require 'drover-prompts)
-  (condition-case err
-      (drover-prompts-remote-answer message
-                                    (lambda (value &optional error)
-                                      (drover-with-reporting "remote prompts"
-                                        (funcall reply value error))))
-    (error (funcall reply nil (drover-error-message err)))))
+  (drover-remote--read-for
+   connection message
+   (lambda (answer)
+     (drover-prompts-remote-answer message
+                                   (lambda (value &optional error)
+                                     (drover-with-reporting "remote prompts"
+                                       (funcall answer value error)))))
+   reply))
 
 (declare-function drover-permissions-remote-answer "drover-permissions" (message reply))
 
-(defun drover-remote--on-permissions (message reply)
-  "Answer a peer's MESSAGE asking this host's permission prompts, through REPLY.
-This host reads its own ledger (see `drover-permissions-remote-answer')."
+(defun drover-remote--on-permissions (connection message reply)
+  "Answer CONNECTION's peer's MESSAGE asking this host's permission prompts.
+Through REPLY, once read: this host reads its own ledger (see
+`drover-permissions-remote-answer'), stopping when nobody waits any
+more (see `drover-remote--read-for')."
   (require 'drover-permissions)
-  (condition-case err
-      (drover-permissions-remote-answer message
-                                        (lambda (value &optional error)
-                                          (drover-with-reporting "remote permissions"
-                                            (funcall reply value error))))
-    (error (funcall reply nil (drover-error-message err)))))
+  (drover-remote--read-for
+   connection message
+   (lambda (answer)
+     (drover-permissions-remote-answer message
+                                       (lambda (value &optional error)
+                                         (drover-with-reporting "remote permissions"
+                                           (funcall answer value error)))))
+   reply))
 
 (defun drover-remote--capable-state (peer capability)
   "Return how PEER stands for CAPABILITY: `ready', `old' or `offline'.
@@ -7564,11 +7672,27 @@ Such as \"goals\", for what this host asks of NAME about its sessions."
   "Ask the peer NAME the request OP of REQUEST, for CALLBACK, within SECONDS.
 OP is a request a peer reads a period with, such as \"prompts\";
 REQUEST is a plist of :since and :until, float times; CALLBACK gets
-\(REPLY ERROR) once."
+\(REPLY ERROR) once.  Return a function telling the peer to stop
+reading, once called before it answered (message `unask', to a peer
+telling \"unask\"), or nil when NAME is no peer."
   (if-let* ((peer (drover-remote--peer name)))
-      (drover-remote--request peer (append (list :op op) request) callback
-                              (+ (float-time) seconds) t)
-    (funcall callback nil (format "%s is not a peer" name))))
+      (let ((ask (drover-remote--action-id peer))
+            (link (drover-link peer))
+            (answered nil))
+        (drover-remote--request peer (append (list :op op :ask ask) request)
+                                (lambda (reply error)
+                                  (setq answered t)
+                                  (funcall callback reply error))
+                                (+ (float-time) seconds) t)
+        (lambda ()
+          (unless answered
+            (setq answered t)
+            (when-let* ((peer (drover-linked link))
+                        (connection (drover-remote--peer-connection peer))
+                        ((drover-remote--capable-p peer "unask")))
+              (drover-remote--send connection (list :t "unask" :ask ask))))))
+    (funcall callback nil (format "%s is not a peer" name))
+    nil))
 
 (defun drover-remote-ask-prompts (name request callback seconds)
   "Ask the peer NAME for the prompts REQUEST tells, for CALLBACK, within SECONDS.
@@ -9632,6 +9756,8 @@ starts again at once: its peers keep this host's sessions meanwhile."
   (mapc #'drover-remote--export-drop (hash-table-keys drover-remote--exports))
   (dolist (connection (hash-table-keys drover-remote--cv-streams))
     (drover-remote--cv-drop connection))
+  (dolist (connection (hash-table-keys drover-remote--readings))
+    (drover-remote--readings-drop connection))
   (when (featurep 'drover-remote-schedule)
     (drover-remote-schedule-stop))
   (remove-hook 'opencode-state-updated-functions #'drover-remote--oc-updated)
