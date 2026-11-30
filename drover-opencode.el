@@ -2640,9 +2640,10 @@ its overlays hide left out, such as the blocks of a collapsed group or
 the hidden prompt string (see `opencode-transcript-text').  For
 `opencode-old-input-function', which drover sets to it when nil, so
 that RET anywhere in a session's transcript, on an earlier prompt, the
-agent's text or a block's summary, does what \\[drover-dispatch] \" does; set that
-option to `opencode-put-old-input' to put the text in the session's
-input."
+agent's text or a block's summary, does what \\[drover-dispatch] \" does: on a
+row of the table of the session's items, it quotes the item, as the
+side list does (see `drover-opencode--items-quote').  Set that option
+to `opencode-put-old-input' to put the text in the session's input."
   (require 'drover-prompt)
   (with-current-buffer buffer
     (drover-prompt-add-context (substring-no-properties text))))

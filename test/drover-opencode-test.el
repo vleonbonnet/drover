@@ -4522,7 +4522,22 @@ shows nothing, and leaves the table where it is."
               (should (eql (drover-opencode--items-row-at (point)) 3))
               (should (eq (key-binding (kbd "<right>")) #'drover-opencode-items-goes-next))
               (should (eq (key-binding (kbd "<left>")) #'drover-opencode-items-goes-previous))
-              (should (eq (key-binding (kbd "C-c C-c")) #'drover-opencode-items-apply)))
+              (should (eq (key-binding (kbd "C-c C-c")) #'drover-opencode-items-apply))
+              ;; RET there quotes the item, as C-' " does, not the row's text.
+              (let ((quoted nil)
+                    (opencode-old-input-function #'drover-opencode-quote-old-input))
+                (cl-letf (((symbol-function 'drover-prompt--add) (lambda (text &rest _) (push text quoted))))
+                  (call-interactively (key-binding (kbd "RET")))
+                  (drover-prompt-add-context)
+                  (let ((list (drover-items-list-of session)))
+                    (should (equal (car quoted) (cadr quoted)))
+                    (should (equal (car quoted)
+                                   (drover-items-quote session list (list (nth 2 (plist-get list :items)))))))
+                  ;; Off the table, the line as the transcript shows it.
+                  (save-excursion
+                    (goto-char (overlay-start (opencode-block "call_1")))
+                    (drover-opencode-quote-old-input "Shown line" (current-buffer)))
+                  (should (string-search "Shown line" (car quoted))))))
             ;; An item that stays shows its status alone; turned, the icon of where it goes after it.
             (should (equal (drover-opencode-test-status 3) "x blocked"))
             (call-interactively #'drover-opencode-items-goes-next)

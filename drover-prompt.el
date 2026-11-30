@@ -1022,7 +1022,10 @@ The context is the active region, else the line at point, whole even
 where fields, such as a Comint prompt, divide it, as the buffer copies
 it (see `drover-prompt--copied-text'), formatted by
 `drover-prompt-format-context'; TEXT, when given, is quoted in their
-place, linked to the line at point as they are.  In drover's own lists,
+place, linked to the line at point as they are.  A buffer quoting its
+own way (`drover-prompt-quote-function') quotes those lines so, TEXT
+given or not, as a session's buffer quotes the items of its table.  In
+drover's own lists,
 those setting `drover-view-p', it is the sessions selected, or the one
 at point, each on a line telling how it stands, by
 `drover-prompt-quote-sessions'; a buffer telling a session at point,
@@ -1039,7 +1042,7 @@ window, or while the prompt is hidden where the user left point."
            (start (if (use-region-p) (region-beginning) (pos-bol)))
            (end (if (use-region-p) (region-end) (pos-eol)))
            ;; The buffer's own quote of those lines, when it has one.
-           (own (and (null text) drover-prompt-quote-function
+           (own (and drover-prompt-quote-function
                      (drover-with-reporting "quoting"
                        (let ((quote (funcall drover-prompt-quote-function start end)))
                          (and (stringp quote) (not (string-blank-p quote)) quote)))))
