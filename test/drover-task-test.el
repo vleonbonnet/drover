@@ -1063,5 +1063,33 @@ directory is gone goes alike; nothing else is removed."
                   (should-error (drover-task-sweep-remove-at-point) :type 'user-error))
               (kill-buffer))))))))
 
+(ert-deftest drover-task-test-removal-waits-for-commands ()
+  "A worktree is removed only once drover's commands in it ended.
+Windows deletes no directory a process works in, as a fan-out's
+comparison reading an attempt being discarded."
+  (let* ((dir (file-name-as-directory (make-temp-file "drover-unused" t)))
+         (inside (expand-file-name "inside/" dir))
+         (ended nil)
+         (called nil))
+    (unwind-protect
+        (progn
+          (make-directory inside)
+          (drover-command-run "test sleep" (list "sh" "-c" "sleep 0.5") (lambda (_) (setq ended (float-time))) inside)
+          (should (drover-command-running-in-p dir))
+          (should-not (drover-command-running-in-p (expand-file-name "other/" dir)))
+          (drover-task--when-unused (directory-file-name dir) (lambda () (setq called (float-time))))
+          (should-not called)
+          (let ((end (+ (float-time) 20)))
+            (while (and (not called) (< (float-time) end))
+              (accept-process-output nil 0.05)))
+          (should called)
+          (should ended)
+          (should (>= called ended))
+          ;; None running: at once.
+          (let ((now nil))
+            (drover-task--when-unused dir (lambda () (setq now t)))
+            (should now)))
+      (delete-directory dir t))))
+
 (provide 'drover-task-test)
 ;;; drover-task-test.el ends here

@@ -2452,24 +2452,45 @@ A failure is told, and the cleanup goes on."
                                       (drover-warn "Teardown of %s: %s" (drover-task--get context :title) why))
                                     (funcall next nil)))))))
 
+(defconst drover-task-remove-wait 30
+  "Seconds removing a worktree waits at most for drover's commands in it to end.
+Windows deletes no directory a process works in: a command reading the
+worktree then, as a fan-out's comparison reads its attempts, would have
+the removal fail.")
+
+(defun drover-task--when-unused (directory then &optional until)
+  "Call THEN once no command of drover runs in DIRECTORY, or at UNTIL.
+UNTIL defaults to `drover-task-remove-wait' seconds from now; THEN is
+called at once when none runs (see `drover-command-running-in-p')."
+  (let ((until (or until (+ (float-time) drover-task-remove-wait))))
+    (if (or (not (drover-command-running-in-p directory)) (> (float-time) until))
+        (funcall then)
+      (run-at-time 0.1 nil (lambda ()
+                             (drover-with-reporting "worktree removal"
+                               (drover-task--when-unused directory then until)))))))
+
 (defun drover-task--step-remove (context next)
-  "Unlock and remove the worktree of CONTEXT, for NEXT; forced only once kept."
+  "Unlock and remove the worktree of CONTEXT, for NEXT; forced only once kept.
+Once no command of drover runs in it (see `drover-task--when-unused')."
   (let ((checkout (drover-task--get context :checkout))
         (worktree (directory-file-name (drover-task--get context :worktree))))
-    (drover-task-git checkout (list "worktree" "unlock" worktree)
-                     (lambda (_)
-                       (drover-task-git checkout (append (list "worktree" "remove")
-                                                         (and (drover-task--get context :dirty)
-                                                              (drover-task--get context :snapshot)
-                                                              (list "--force"))
-                                                         (list worktree))
-                                        (lambda (result)
-                                          (if (plist-get result :ok)
-                                              (progn (drover-task--put context :removed t)
-                                                     (funcall next nil))
-                                            (funcall next (concat "git worktree remove failed: "
-                                                                  (drover-task-git-why result)))))
-                                        :timeout 300)))))
+    (drover-task--when-unused
+     worktree
+     (lambda ()
+       (drover-task-git checkout (list "worktree" "unlock" worktree)
+                        (lambda (_)
+                          (drover-task-git checkout (append (list "worktree" "remove")
+                                                            (and (drover-task--get context :dirty)
+                                                                 (drover-task--get context :snapshot)
+                                                                 (list "--force"))
+                                                            (list worktree))
+                                           (lambda (result)
+                                             (if (plist-get result :ok)
+                                                 (progn (drover-task--put context :removed t)
+                                                        (funcall next nil))
+                                               (funcall next (concat "git worktree remove failed: "
+                                                                     (drover-task-git-why result)))))
+                                           :timeout 300)))))))
 
 (defun drover-task--step-delete-branch (context next)
   "Delete the branch of CONTEXT once merged, for NEXT; kept otherwise, as told."

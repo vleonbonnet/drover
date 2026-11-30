@@ -1680,8 +1680,12 @@ As `drover-fanout-parse-diff' tells them, kept by the tree they are of."
   (let ((base (plist-get fanout :base))
         (key (drover-fanout--run-key fanout attempt))
         (stats (drover-fanout--table-stats (drover-fanout--state))))
-    (if (not base)
-        (funcall callback nil)
+    (cond
+     ((not base) (funcall callback nil))
+     ;; Going as another was kept: its worktree, being removed, is read no more.
+     ((and (eq (plist-get fanout :state) 'kept) (not (eql (plist-get attempt :n) (plist-get fanout :kept))))
+      (funcall callback (cdr (gethash key stats))))
+     (t
       (drover-fanout--tree
        attempt
        (lambda (tree)
@@ -1698,7 +1702,7 @@ As `drover-fanout-parse-diff' tells them, kept by the tree they are of."
                                                      (drover-fanout-parse-diff (plist-get result :output)))))
                                     (when parsed
                                       (puthash key (cons tree parsed) stats))
-                                    (funcall callback parsed)))))))))))))
+                                    (funcall callback parsed))))))))))))))
 
 (defun drover-fanout-known-stats (fanout attempt)
   "Return the changes of ATTEMPT of FANOUT as last told, or nil."

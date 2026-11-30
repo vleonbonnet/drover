@@ -109,9 +109,10 @@ waits for the commands it started.")
 
 (defvar drover-command--jobs (make-hash-table)
   "The commands running, by identifier, each a plist.
-Its members are :name, what it is called in reports; :callback; :timer,
-stopping it at its time; :process, its runner, or itself when started
-directly; and :pid, once the runner told it.")
+Its members are :name, what it is called in reports; :callback;
+:directory, where it runs, a directory name; :timer, stopping it at its
+time; :process, its runner, or itself when started directly; and :pid,
+once the runner told it.")
 
 (defvar drover-command--serial 0
   "The identifier of the latest command.")
@@ -137,7 +138,8 @@ the command's identifier, for `drover-command-live-p' and
                                      (cons directory command)))
                       (not (file-remote-p directory))
                       (drover-command--current-runner))))
-    (puthash id (list :name name :callback callback :tail tail) drover-command--jobs)
+    (puthash id (list :name name :callback callback :tail tail :directory (file-name-as-directory directory))
+             drover-command--jobs)
     (condition-case err
         (if runner
             (progn
@@ -161,6 +163,17 @@ the command's identifier, for `drover-command-live-p' and
 (defun drover-command-live-p (id)
   "Return non-nil while the command ID of `drover-command-run' runs."
   (and id (gethash id drover-command--jobs) t))
+
+(defun drover-command-running-in-p (directory)
+  "Return non-nil while a command of `drover-command-run' runs in DIRECTORY.
+In it or in a directory under it."
+  (let ((directory (file-name-as-directory (expand-file-name directory))))
+    (catch 'found
+      (maphash (lambda (_id job)
+                 (when (string-prefix-p directory (plist-get job :directory) (memq system-type '(windows-nt cygwin)))
+                   (throw 'found t)))
+               drover-command--jobs)
+      nil)))
 
 (defun drover-command-wait (id seconds)
   "Wait up to SECONDS for the process of the command ID to end.
