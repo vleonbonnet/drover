@@ -40,7 +40,11 @@
 ;; it on its list and replies with its link.  An agent learns of
 ;; handing off from that text alone.  `drover-handoff', h on a session,
 ;; sends it the region quoted, or the line at point, followed by such a
-;; line, at once: it asks nothing.
+;; line, at once: it asks nothing.  On a session's row in a list, where
+;; a region selects sessions and no text is the session's, the piece is
+;; the session's last reply, read as its recap reads it and quoted as
+;; its own buffer's text is (`drover-handoff-last-reply'); on several
+;; rows, each session's, as a job.
 ;;
 ;; The prompt of `drover-handoff' goes through the queue of scheduled
 ;; prompts, as a wrap-up's does: out of every window, never over a
@@ -67,7 +71,7 @@
 (require 'drover-schedule)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 48))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-schedule-later "drover-remote-schedule"
@@ -79,6 +83,7 @@
 (declare-function drover-task-org-place-id "drover-task-org" (marker))
 (declare-function drover-items-hand-over "drover-items" (session piece target callback))
 (declare-function drover-prompt-format-context "drover-prompt" (buffer region language))
+(declare-function drover-prompt-format-session-quote "drover-prompt" (session text &optional language))
 (declare-function drover-prompt--copied-text "drover-prompt" (start end))
 (declare-function drover-prompt-language "drover-prompt" (mode))
 (declare-function drover-prompt-to-markdown "drover-prompt" (text))
@@ -897,26 +902,171 @@ its session's link in a session's own buffer (see
     (let ((fence (make-string length ?`)))
       (concat fence "\n" (string-trim text "[\n\r]+" "[ \t\n\r]+") "\n" fence))))
 
+(defun drover-handoff--takes-prompts-p (session)
+  "Return non-nil when SESSION takes the prompts drover submits, as a hand-off's."
+  (drover-supports-p session :submit))
+
 (defun drover-handoff--read ()
   "Return the arguments of `drover-handoff', read where the user is.
-Nothing is asked: the session is the one at point, the piece the region
-or the line there, and a prefix argument asks for a fork."
-  (let* ((sessions (drover-selected-sessions))
-         (session (if (cdr sessions)
-                      (user-error "A hand-off is of one session: %d are selected" (length sessions))
-                    (car sessions)))
-         (piece (cond ((bound-and-true-p drover-dispatch-quote))
-                      ((drover-session-list-p)
-                       (user-error "Select the piece where you read the session: in a list, a region selects sessions"))
-                      (t (drover-handoff-quote-here)))))
-    (unless piece
-      (user-error "No piece to hand off: the line at point is blank"))
-    (list session piece (and current-prefix-arg t))))
+Nothing is asked.  In a session's buffer, the session is its own, the
+piece the region or the line there.  In a list, where a region selects
+sessions, the sessions are those selected that take a prompt, else the
+one at point, and the piece is nil, the last reply of each; unless the
+dispatch menu, acting on that list from another buffer, quoted a piece
+there (`drover-dispatch-quote'), which is of one session.  A prefix
+argument asks for a fork."
+  (let ((fork (and current-prefix-arg t))
+        (quoted (bound-and-true-p drover-dispatch-quote)))
+    (if (and (drover-session-list-p) (not quoted))
+        (list (drover--selected-for nil #'drover-handoff--takes-prompts-p "takes a prompt from drover")
+              nil fork)
+      (let* ((sessions (drover-selected-sessions))
+             (session (if (cdr sessions)
+                          (user-error "A hand-off of a piece is of one session: %d are selected" (length sessions))
+                        (car sessions)))
+             (piece (or quoted (drover-handoff-quote-here))))
+        (unless piece
+          (user-error "No piece to hand off: the line at point is blank"))
+        (list session piece fork)))))
+
+(defun drover-handoff--ask (session piece fork)
+  "Send SESSION the prompt handing PIECE off; return non-nil when it waits.
+PIECE is a quote in Markdown, or a text, which is quoted in a block; a
+line /handoff follows it, /handoff to fork with FORK, replaced with its
+instruction (see `drover-handoff-expand').  It goes as
+`drover-handoff-send' sends a prompt."
+  (let* ((line (if fork "/handoff to fork" "/handoff"))
+         (expanded (drover-handoff-expand (concat piece "\n\n" line)))
+         ;; A text that is no quote is quoted in a block.
+         (expanded (if (= (nth 1 expanded) 1)
+                       expanded
+                     (drover-handoff-expand (concat (drover-handoff--fenced piece) "\n\n" line)))))
+    (drover-handoff-send session (car expanded))))
+
+(defun drover-handoff--fork-refusal (session fork)
+  "Say why SESSION cannot be forked for a piece, or nil when it can.
+Nil without FORK.  A session of this host whose harness cannot fork is
+refused here, the harness named; one of another host, by its host."
+  (and fork (not (drover-session-host session))
+       (drover-fork-refusal session)))
+
+;;;; The last reply of a session
+
+(defun drover-handoff-reply-quote (session told)
+  "Return the last reply of SESSION quoted as drover's prompt quotes its text.
+TOLD is what `drover-last-reply' told of it.  In Markdown, as a prompt
+sends it: a line naming SESSION by its link, then the reply in a block
+of code, as a region of the buffer of SESSION is quoted (see
+`drover-prompt-format-session-quote').  A reply cut to its bound is
+followed by a line saying so, with how many of its characters the quote
+holds when that is known."
+  (require 'drover-prompt)
+  (let* ((reply (plist-get told :reply))
+         (quoted (string-trim (drover-prompt-to-markdown (drover-prompt-format-session-quote session reply))))
+         (whole (plist-get told :length)))
+    (cond
+     (whole
+      (format "%s\n\nThe quote above is cut: it holds the first %d of the %d characters of the reply."
+              quoted (length reply) whole))
+     ((plist-get told :cut)
+      (concat quoted "\n\nThe quote above is cut: it holds the first lines of the reply."))
+     (t quoted))))
+
+(defun drover-handoff-reply (session fork then else)
+  "Have SESSION hand its last reply off, then call THEN, or ELSE when it cannot.
+The reply is read as `drover-last-reply' reads it, whole up to
+`drover-reply-limit' characters, quoted (see
+`drover-handoff-reply-quote') and sent with a line /handoff, /handoff to
+fork with FORK, as `drover-handoff' sends a piece.  THEN gets WAITS,
+non-nil when the prompt waits for a turn to end, and what was told of
+the reply; ELSE a line telling why nothing was sent: SESSION takes no
+prompt from drover, cannot be forked, replied nothing yet, or its reply
+was not read.  Either is called once, possibly before this returns;
+nothing is waited for."
+  (if-let* ((why (cond ((not (drover-handoff--takes-prompts-p session))
+                        (format "its harness, %s, takes no prompt from drover"
+                                (drover-harness-name (drover-session-harness session))))
+                       ((when-let* ((why (drover-handoff--fork-refusal session fork)))
+                          (format "it cannot be forked: %s" why))))))
+      (funcall else why)
+    (drover-last-reply
+     session
+     (lambda (told)
+       (cond
+        ((plist-get told :failure)
+         (funcall else (format "its last reply was not read: %s" (plist-get told :failure))))
+        ((null (plist-get told :reply))
+         (funcall else "it has no reply yet"))
+        (t
+         (pcase (condition-case err
+                    (list (drover-handoff--ask session (drover-handoff-reply-quote session told) fork))
+                  (error (drover-error-message err)))
+           ((and (pred stringp) why) (funcall else why))
+           (`(,waits) (funcall then waits told))))))
+     drover-reply-limit)))
 
 ;;;###autoload
-(defun drover-handoff (session piece &optional fork)
+(defun drover-handoff-last-reply (sessions &optional fork)
+  "Have each of SESSIONS hand its last reply off to a session of its own.
+SESSIONS is a session or a list.  Each is sent its last reply, what its
+agent said last to the user, as the recap of its last turn reads it,
+quoted as drover's prompt quotes a text of the session, a line naming
+it by its link then the reply in a block, followed by a line /handoff,
+which the instruction of `drover-handoff-instruction' replaces: its
+agent writes the first prompt of a fresh session, starts it, records it
+on its list and replies with its link.  With FORK non-nil, the line is
+/handoff to fork.  A reply longer than `drover-reply-limit' characters
+is cut there, and a line under the quote says so.  The prompt goes as
+`drover-handoff' sends one; a session of another host has its reply
+read from its host, and gets its prompt through it.
+
+A session that replied nothing yet is refused, said so, and so is one
+whose harness takes no prompt from drover, or cannot fork when FORK.
+Of several sessions, each is done whatever happens to the others, as a
+job, as the other actions on several sessions are, which reports once
+with those refused.
+
+Interactively, SESSIONS are the selected sessions that take a prompt,
+or the session at point (see `drover--selected-for'); a prefix argument
+asks for a fork.  It is what `drover-handoff' does on the rows of a
+list."
+  (interactive (list (drover--selected-for nil #'drover-handoff--takes-prompts-p "takes a prompt from drover")
+                     (and current-prefix-arg t)))
+  (drover-start)
+  (if (not (drover-session-p sessions))
+      (drover--act sessions #'ignore "Asked for a hand-off of the last reply of %s"
+                   :verb "Handing off the last reply of"
+                   :step (lambda (session settle)
+                           (drover-handoff-reply session fork
+                                                 (lambda (&rest _) (funcall settle t))
+                                                 (lambda (why) (funcall settle nil why))))
+                   ;; Its reply is read, from a service or another host, then its prompt goes.
+                   :kind (lambda (_session) 'confirmed))
+    (let ((title (drover-bound-line (drover-session-display-title sessions) 80))
+          (returned nil)
+          (refused nil))
+      (drover-handoff-reply
+       sessions fork
+       (lambda (waits told)
+         (drover-message "%s is asked to hand its last reply off to %s%s: %s" title (drover-handoff-mode fork)
+                         (if waits ", once its turn ends" "")
+                         (drover-bound-line (replace-regexp-in-string "[\n\r]+" " " (plist-get told :reply)) 120)))
+       (lambda (why)
+         ;; Told in the command when it is known there, else as what went wrong since.
+         (if returned
+             (drover-warn "%s is not asked to hand its last reply off: %s" title why)
+           (setq refused why))))
+      (setq returned t)
+      (when refused
+        (user-error "%s is not asked to hand its last reply off: %s" title refused)))))
+
+;;;###autoload
+(defun drover-handoff (session &optional piece fork)
   "Have SESSION hand PIECE, a piece of its work, off to a session of its own.
-SESSION is sent PIECE, a quote in Markdown, or a text, which is quoted
+Without PIECE, the piece is the last reply of SESSION, a session or a
+list of sessions, each handing off its own (see
+`drover-handoff-last-reply').  SESSION is sent PIECE, a quote in
+Markdown, or a text, which is quoted
 in a block, followed by a line /handoff, which the instruction of
 `drover-handoff-instruction' replaces (see `drover-handoff-expand'): its
 agent writes the first prompt of a fresh session, starts it, records it
@@ -934,28 +1084,24 @@ its host.
 Interactively, SESSION is the session at point, in its own buffer or,
 from the dispatch menu acting on a list beside, in that list; PIECE the
 active region, else the line at point, quoted as drover's prompt quotes
-it, of the buffer the command or the menu was called from: in a list
-itself, a region selects sessions, and nothing tells a piece.  A prefix
-argument asks for a fork."
+it, of the buffer the command or the menu was called from.  In a list
+itself, a region selects sessions, and no text there is a session's:
+the piece is the last reply of the session at point, or of each
+session selected.  A prefix argument asks for a fork."
   (interactive (drover-handoff--read))
   (drover-start)
-  (let* ((piece (and (stringp piece) (string-trim (substring-no-properties piece))))
-         (title (drover-bound-line (drover-session-display-title session) 80))
-         (line (if fork "/handoff to fork" "/handoff")))
-    (when (or (null piece) (string-empty-p piece))
-      (user-error "No piece to hand off"))
-    (when-let* (((and fork (not (drover-session-host session))))
-                (why (drover-fork-refusal session)))
-      (user-error "%s cannot be forked: %s" title why))
-    (let* ((expanded (drover-handoff-expand (concat piece "\n\n" line)))
-           ;; A text that is no quote is quoted in a block.
-           (expanded (if (= (nth 1 expanded) 1)
-                         expanded
-                       (drover-handoff-expand (concat (drover-handoff--fenced piece) "\n\n" line))))
-           (waits (drover-handoff-send session (car expanded))))
-      (drover-message "%s is asked to hand off to %s%s: %s" title (drover-handoff-mode fork)
-                      (if waits ", once its turn ends" "")
-                      (drover-bound-line (replace-regexp-in-string "[\n\r]+" " " piece) 120)))))
+  (if (null piece)
+      (drover-handoff-last-reply session fork)
+    (let* ((piece (and (stringp piece) (string-trim (substring-no-properties piece))))
+           (title (drover-bound-line (drover-session-display-title session) 80)))
+      (when (or (null piece) (string-empty-p piece))
+        (user-error "No piece to hand off"))
+      (when-let* ((why (drover-handoff--fork-refusal session fork)))
+        (user-error "%s cannot be forked: %s" title why))
+      (let ((waits (drover-handoff--ask session piece fork)))
+        (drover-message "%s is asked to hand off to %s%s: %s" title (drover-handoff-mode fork)
+                        (if waits ", once its turn ends" "")
+                        (drover-bound-line (replace-regexp-in-string "[\n\r]+" " " piece) 120))))))
 
 (defun drover-handoff-unload-function ()
   "Stop following the prompts of hand-offs; those queued stay in the queue."

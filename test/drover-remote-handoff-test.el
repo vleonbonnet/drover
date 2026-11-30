@@ -200,6 +200,60 @@ three items, 1, open, 2, done, and 3, whose heading waits."
         (should (string-match-p "tells no conversation yet" (plist-get told :failure)))
         (should-not (drover-remote-test-calls "send"))))))
 
+(ert-deftest drover-remote-handoff-test-row-last-reply ()
+  "The last reply of another host's session is read from its host, whole, and its prompt goes through it."
+  (drover-remote-handoff-test-with nil
+    (let ((s0 (drover-remote-items-test-session))
+          (warnings nil)
+          (sent (lambda () (mapcar (lambda (call) (nth 2 call)) (drover-remote-test-calls "send")))))
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) warnings))))
+        ;; On its row in a list here: nothing is waited for, and its host gives it the prompt.
+        (with-temp-buffer
+          (setq-local drover-view-p t)
+          (setq-local drover-session-at-point-function (lambda () s0))
+          (call-interactively #'drover-handoff))
+        (should (drover-remote-test-wait (lambda () (funcall sent))))
+        ;; Exactly the quote, the session named with its host, and the line, replaced here.
+        (should (equal (funcall sent)
+                       (list (concat "From agent session [[agent-session://agent/fake/s0][Session s0]]:\n"
+                                     "```markdown\nReply of s0\n```\n\n"
+                                     (drover-handoff-instruction-text)))))
+        ;; A reply longer than a recap tells, and than the bound: its host cuts it at the bound,
+        ;; and tells its length.
+        (let* ((length (plist-get (drover-remote-test-command "reply" :id "s0" :lines 1500) :length))
+               (told nil))
+          (should (> length drover-reply-limit))
+          (drover-recap s0 (lambda (recap) (setq told recap)))
+          (should (drover-remote-test-wait (lambda () told)))
+          (should (length< (plist-get told :reply) 4002))
+          (setq told nil)
+          (drover-last-reply s0 (lambda (reply) (setq told (or reply 'none))))
+          (should (drover-remote-test-wait (lambda () told)))
+          (should (equal (plist-get told :length) length))
+          (should (length= (plist-get told :reply) drover-reply-limit))
+          (should (string-prefix-p "Line 1 of the reply.\nLine 2 of the reply.\n" (plist-get told :reply)))
+          (drover-handoff-last-reply s0 t)
+          (should (drover-remote-test-wait (lambda () (length= (funcall sent) 2))))
+          (let ((text (seq-find (lambda (text) (string-search "Line 2 of the reply." text)) (funcall sent))))
+            (should (string-prefix-p (concat "From agent session [[agent-session://agent/fake/s0][Session s0]]:\n"
+                                             "```markdown\nLine 1 of the reply.\nLine 2 of the reply.\n")
+                                     text))
+            (should (string-suffix-p (format (concat "\n```\n\nThe quote above is cut: it holds the first %d of the %d "
+                                                     "characters of the reply.\n\n%s")
+                                             drover-reply-limit length (drover-handoff-instruction-text t))
+                                     text))))
+        ;; A session that replied nothing: refused once its host told so, and nothing goes.
+        (drover-remote-test-command "reply" :id "s0")
+        (should-not warnings)
+        (drover-handoff-last-reply s0)
+        (should (drover-remote-test-wait (lambda () warnings)))
+        (should (equal warnings '("Session s0 is not asked to hand its last reply off: it has no reply yet")))
+        (drover-remote-test-settle 0.3)
+        (should (length= (funcall sent) 2))
+        ;; Nothing of it is kept here.
+        (should-not (drover-notices-pending (drover--conversation-key s0)))))))
+
 (ert-deftest drover-remote-handoff-test-phone ()
   "What a phone sends: a request `handoff' for a session quoted, and a prompt whose lines its host replaces."
   (skip-unless (drover-remote-test--ptys-p))

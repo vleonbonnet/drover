@@ -1296,6 +1296,11 @@ takes prompts."
         (should (member "h" (drover-keys-test-apt 'drover-dispatch)))))
     (drover-keys-test-in 'view nil
       (should-not (member "h" (drover-keys-test-apt 'drover-dispatch))))
+    ;; On rows selected, it acts on each: their last replies are handed off.
+    (drover-keys-test-in 'view nil
+      (setq-local drover-selected-sessions-function
+                  (lambda () (list (drover-find 'fake "s") (drover-test-session "other"))))
+      (should (member "h" (drover-keys-test-apt 'drover-dispatch))))
     ;; It runs where the list is, and takes the region where the user is.
     (let ((suffix (seq-find (lambda (suffix) (eq (oref suffix command) 'drover-handoff))
                             (cdr (drover-keys-test-in 'view "s" (drover-keys-test-suffixes 'drover-dispatch))))))

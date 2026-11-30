@@ -1329,6 +1329,37 @@ its line; several are the items of a list under theirs."
 
 ;;;; Text
 
+(defun drover-prompt--session-header (session)
+  "Return the line naming SESSION above a quote of its text, without its colon.
+By its link (see `drover-session-link'), else its title: the lines
+quoted are those of a rendering, which an agent cannot open, and the
+session itself can be."
+  (format "From agent session %s"
+          (or (drover-session-link session)
+              (format "\"%s\"" (replace-regexp-in-string
+                                "[\n\r\t]+" " "
+                                (format "%s" (drover-session-display-title session)))))))
+
+(defun drover-prompt--format-quote (header text language)
+  "Return the Org context of HEADER, a line, then TEXT quoted, or HEADER alone.
+TEXT, a string or nil, goes in a code block of LANGUAGE, escaped so that
+no line of it ends the block or opens a heading, without the blank
+lines around it."
+  (let ((text (and text (replace-regexp-in-string "\\`\\([ \t]*\n\\)+\\|\\(\n[ \t]*\\)+\\'" "" text))))
+    (concat header
+            (if text
+                (format ":\n#+begin_src %s\n%s\n#+end_src\n\n"
+                        language (org-escape-code-in-string text))
+              "\n\n"))))
+
+(defun drover-prompt-format-session-quote (session text &optional language)
+  "Return the Org context quoting TEXT, a text of SESSION, as its own buffer's.
+A line naming SESSION by its link, then TEXT in a code block of
+LANGUAGE, \"markdown\" by default: what `drover-prompt-format-context'
+writes of a region of the buffer of SESSION, for a text read otherwise,
+as its last reply."
+  (drover-prompt--format-quote (drover-prompt--session-header session) text (or language "markdown")))
+
 (defun drover-prompt-format-context (buffer region language)
   "Return the Org context of BUFFER at point: a link, then REGION quoted.
 The link names the file and line at point; in the buffer of a session,
@@ -1344,30 +1375,17 @@ without trailing spaces."
            (session (and (not file) (drover-prompt--buffer-own-session buffer)))
            (header (cond
                     (file (format "From [[file:%s::%d][%s:%d]]" file line (buffer-name) line))
-                    (session
-                     ;; Its lines are those of a rendering, which the
-                     ;; agent cannot open: the session itself can be.
-                     (format "From agent session %s"
-                             (or (drover-session-link session)
-                                 (format "\"%s\"" (replace-regexp-in-string
-                                                   "[\n\r\t]+" " "
-                                                   (format "%s" (drover-session-display-title session)))))))
+                    (session (drover-prompt--session-header session))
                     ((drover-prompt--context-header))
                     (t (format "From buffer %s line %d" (buffer-name) line))))
            (terminal (derived-mode-p 'vterm-mode 'term-mode 'eat-mode 'ghostel-mode 'comint-mode))
-           ;; Whitespace after the last newline goes too, as when a
-           ;; selection runs into the next line's indentation.
-           (region (and region
-                        (replace-regexp-in-string "\\`\\([ \t]*\n\\)+\\|\\(\n[ \t]*\\)+\\'" "" region)))
            ;; Terminals pad lines to their width.
            (region (if (and region terminal)
                        (replace-regexp-in-string "[ \t]+$" "" region)
                      region)))
-      (concat header
-              (if region
-                  (format ":\n#+begin_src %s\n%s\n#+end_src\n\n"
-                          language (org-escape-code-in-string region))
-                "\n\n")))))
+      ;; Whitespace after the last newline goes too, as when a
+      ;; selection runs into the next line's indentation.
+      (drover-prompt--format-quote header region language))))
 
 (defun drover-prompt--context-header ()
   "Return the line `drover-prompt-context-functions' name this buffer by, or nil.

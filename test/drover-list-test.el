@@ -2632,7 +2632,12 @@ still runs."
                         (should (eq (key-binding [??]) #'describe-mode)))
                        (t (should-not (commandp theirs))))))
                   drover-session-map)
-      (should (seq-set-equal-p keys '("o" "A" "D" "<tab>" "h" "*" "E" "K" "s" "w" "!" "J" "u" "c" "r" "x" "z" "Z" "g" "+" "v" "R" "G" "V"))))))
+      (should (seq-set-equal-p keys '("o" "A" "D" "<tab>" "h" "*" "E" "K" "s" "w" "!" "J" "u" "c" "r" "x" "z" "Z" "g" "+" "v" "R" "G" "V"))))
+    ;; h hands a session's last reply off, in the list and in the sidebar, where ? is describe-mode still.
+    (should (eq (key-binding (kbd "h")) #'drover-handoff))
+    (dolist (map (list drover-list-mode-map drover-list-sidebar-mode-map))
+      (should (eq (keymap-lookup map "h") #'drover-handoff))
+      (should (eq (keymap-lookup map "?") #'describe-mode)))))
 
 (ert-deftest drover-list-test-session-keys-typed ()
   "Typed through the command loop, each session key does its work.
@@ -2676,6 +2681,24 @@ Redraws keep point on the session."
                 (should (equal (type "r Renamed RET") '((:rename "s" "Renamed"))))
                 (should (equal (type "x yes RET") '((:delete "s"))))
                 (should (equal (type "z y") '((:archive "s"))))
+                ;; h hands the last reply of the row's session off: the reply quoted, then
+                ;; the line /handoff, which its instruction replaces.  It asks nothing.
+                (require 'drover-handoff)
+                (let ((handed nil)
+                      (drover-test-recap-calls nil))
+                  (setf (alist-get 'fake drover--backends)
+                        (append (list :submit #'ignore) (alist-get 'fake drover--backends)))
+                  (cl-letf (((symbol-function 'drover-handoff-send)
+                             (lambda (session text &rest _)
+                               (push (cons (drover-session-id session) text) handed)
+                               nil)))
+                    ;; Nothing of the session is asked but its reply; drover is started, as by any command of its own.
+                    (should (equal (type "h") '((:start nil)))))
+                  (should (equal drover-test-recap-calls '("s")))
+                  (should (equal handed
+                                 (list (cons "s" (concat "From agent session \"Session s\":\n"
+                                                         "```markdown\nReply of s\n```\n\n"
+                                                         (drover-handoff-instruction-text)))))))
                 (should (equal (type "+") '((:new "/work/s/"))))
                 (should (equal (type "v") '((:preview "s"))))
                 (should (get-buffer-window drover-peek-buffer))

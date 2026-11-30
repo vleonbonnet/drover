@@ -117,6 +117,7 @@
 (autoload 'drover-goal "drover-goal" nil t)
 (autoload 'drover-wrap-up "drover-wrap-up" nil t)
 (autoload 'drover-handoff "drover-handoff" nil t)
+(autoload 'drover-handoff-last-reply "drover-handoff" nil t)
 (autoload 'drover-handoff-quote-here "drover-handoff")
 (autoload 'drover-items "drover-items" nil t)
 (autoload 'drover-goal-list "drover-goal" nil t)
@@ -713,7 +714,8 @@ SESSION awaits, as the user may choose."
 (defun drover-handoff-p (session)
   "Return non-nil when SESSION may be asked to hand a piece of its work off.
 See `drover-handoff': its backend takes the prompts drover submits, as
-those scheduled."
+those scheduled.  The piece is a text quoted where the user reads the
+session, or, on its row in a list, its last reply."
   (and session (drover-supports-p session :submit)))
 
 ;;;; The items of a session
@@ -746,7 +748,9 @@ The region there, else the line at point, as drover's prompt quotes
 them (see `drover-handoff-quote-here').  Bound while the menu runs, in
 a list shown beside, a command taking a text from where the user is, as
 `drover-handoff' takes its piece: the command runs in the list's
-window, where a region selects sessions.")
+window, where a region selects sessions.  Nil in the list itself, and
+where nothing is quoted: the piece is then the last reply of each
+session the menu acts on.")
 
 ;;;; Session keys
 
@@ -2775,7 +2779,7 @@ key, then h, hands off as \\[universal-argument] after it does."
                      :inapt-if-not (lambda () (drover-dispatch-selection :dismiss #'drover-pending-p)))
                     ("G" "Goal" drover-goal :advice* drover--dispatch-goal :inapt-if-not drover-dispatch-goal-p)
                     ("h" "Hand off" drover-handoff :advice* drover--dispatch-handoff
-                     :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-handoff-p)))]
+                     :inapt-if-not (lambda () (drover-dispatch-selection nil #'drover-handoff-p)))]
           drover--view-columns
           ;; Only while the menu acts on one of drover's lists, here or in
           ;; another window.  Moving stays in the menu, which follows the new

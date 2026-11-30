@@ -165,7 +165,7 @@ In every list of sessions (drover's list, and the lists of other front ends that
 | =x= | =drover-delete=            | delete it for good, after confirmation                         |
 | =z= | =drover-archive-toggle=    | archive it, and close its buffer; restore it when archived     |
 | =Z= | =drover-wrap-up=           | have it clean up after itself, then archive and close it       |
-| =h= | =drover-handoff=           | have it hand a piece of its work off to a session of its own (see [[*Handing a piece off][Handing a piece off]]) |
+| =h= | =drover-handoff=           | have it hand a piece of its work off to a session of its own: on its row in a list, its last reply; where you read it, the region or the line at point (see [[*Handing a piece off][Handing a piece off]]) |
 | =*= | =drover-items=             | show or hide the side list of its items, where you say where each goes (see [[*The items of a session][The items of a session]]) |
 | =g= | =drover-refresh=           | refresh the list, or reload the session's buffer               |
 | =+= | =drover-new-session=       | start a session in its directory, on its host                  |
@@ -188,7 +188,7 @@ Set =drover-bury-handed-off= to have drover bury those buffers itself: each wind
 
 =z= archives a session in its front end's archive, such as OpenCode's, or in drover's own when its front end has none, without asking, and closes its buffer (see [[*Archived sessions][Archived sessions]]); on an archived session, from the list showing archived sessions or from the session's buffer while it is open, =z= restores it. The menu names what it does, =Archive= or =Unarchive=. =Z= wraps a session up: its agent is told you are closing it and cleans up what it left behind, then it is archived and its buffer closed, unless the agent asks you something first (see [[*Wrapping sessions up][Wrapping sessions up]]).
 
-=h= has a session hand a piece of its work off to a session of its own (=drover-handoff=).  The piece is the region, else the line at point: in the session's buffer, or, when the menu acts on a list beside, in the buffer you are in.  It asks nothing.  =C-u h= asks for a fork of the session instead.  See [[*Handing a piece off][Handing a piece off]].  In the lists, =h= was a second key for =describe-mode=, which =?= still runs.
+=h= has a session hand a piece of its work off to a session of its own (=drover-handoff=).  The piece is the region, else the line at point: in the session's buffer, or, when the menu acts on a list beside, in the buffer you are in.  On a session's row in a list or in the sidebar, where no text is the session's, the piece is the session's last reply; on several rows selected, each session hands off its own, as a job.  It asks nothing.  =C-u h= asks for a fork of the session instead.  See [[*Handing a piece off][Handing a piece off]].  In the lists, =h= was a second key for =describe-mode=, which =?= still runs.
 
 =s=, =K=, =z=, =Z= and =x= act on every session selected, when a region selects several (see [[*Selecting sessions][Selecting sessions]]): =K= on those that run a turn, =s= on those whose turn ended unseen, =z= on those not archived, or restores them all when all are, =Z= on those that may be wrapped up; =K= and =x= after one confirmation naming them all, such as =Delete 3 sessions for good: A, B, C?=, and each with one report, such as =Archived 3 sessions=, naming those that failed without stopping the others; a confirmation names five of them at most, and counts the others.  Deleting a session lets the list of its items go with it (see [[*The items of a session][The items of a session]]).
 
@@ -1030,7 +1030,7 @@ A long session collects pieces of work that stand alone.  A piece goes to a sess
 | Who writes the new session's prompt | What you do                                                                                              |
 |-------------------------------------+----------------------------------------------------------------------------------------------------------|
 | you                                 | quote the piece in =*drover*=, write your prompt, and send it to another session with =C-' RET=          |
-| the session's agent                 | write =/handoff= under a quote in a prompt to the session, or press =h= on the piece in its buffer       |
+| the session's agent                 | write =/handoff= under a quote in a prompt to the session, press =h= on the piece in its buffer, or press =h= on its row in a list, for its last reply |
 
 ** You write the prompt
 
@@ -1103,7 +1103,34 @@ As the prompt is sent, each such line is replaced with an instruction, made from
 
 A quote is a block of code, as =C-' "= quotes a buffer, an Org block, or lines that begin with =>=.  Each =/handoff= line takes the quotes above it, back to the =/handoff= line before.  A prompt scheduled from =*drover*= (=C-' S-RET=) has its lines replaced the same way.  The kill ring keeps the prompt as you wrote it.
 
-=h= on a session does it in one key: it sends the session the region quoted, followed by =/handoff=, at once.  Without a region, it takes the line at point, as =C-' "= does.  =C-u h= (=C-' C-u h= or =C-u C-' h= through the menu) sends =/handoff to fork=; a session of this host whose harness cannot fork is refused, its harness named, and nothing is sent.  =h= asks nothing: no Org node, and nothing in the minibuffer.  In a list itself, a region selects sessions and tells no piece: press =h= where you read the session, or through the menu while it acts on a list beside.  The prompt goes as a wrap-up's does: out of every window, never over a draft, and once the session's turn ended when one runs.  Work that an ended turn left running, a subagent or a shell, holds it back no longer, whatever =J= shows.
+=h= on a session does it in one key: it sends the session the region quoted, followed by =/handoff=, at once.  Without a region, it takes the line at point, as =C-' "= does.  =C-u h= (=C-' C-u h= or =C-u C-' h= through the menu) sends =/handoff to fork=; a session of this host whose harness cannot fork is refused, its harness named, and nothing is sent.  =h= asks nothing: no Org node, and nothing in the minibuffer.  The prompt goes as a wrap-up's does: out of every window, never over a draft, and once the session's turn ended when one runs.  Work that an ended turn left running, a subagent or a shell, holds it back no longer, whatever =J= shows.
+
+In a list of sessions and in the sidebar, a region selects sessions, and no text is a session's.  =h= on a session's row hands off the session's last reply: what its agent said last to you, as the recap of its last turn reads it (=drover-handoff-last-reply=).  The session gets the reply quoted as =C-' "= quotes a text of its buffer, a line naming it by its link then the reply in a block, followed by =/handoff=, which the instruction replaces:
+
+#+begin_example
+  From agent session [[agent-session:opencode/ses_1][Fix the login redirect]]:
+  ```markdown
+  The redirect loses the query string.
+
+  Next: keep it in the callback.
+  ```
+
+  Hand the piece quoted above off to a fresh session:
+  …
+#+end_example
+
+| On a row                          | What =h= does                                                                                                                                       |
+|-----------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------|
+| a session that replied            | sends it the quote and the line; the echo area tells so, with the start of the reply                                                                |
+| =C-u h=                           | the line is =/handoff to fork=; a session of this host whose harness cannot fork is refused, and its reply is not read                              |
+| a session with no reply yet       | refused: =Fix the login redirect is not asked to hand its last reply off: it has no reply yet=; nothing is sent                                    |
+| a reply of more than 20,000 characters | its first 20,000 are quoted (=drover-reply-limit=), and a line under the quote says so: =The quote above is cut: it holds the first 20000 of the 31000 characters of the reply.= |
+| a session of another host         | its host tells the reply, whole to the same bound, and gives the session the prompt, as a prompt to it goes; the link names its host                |
+| a harness drover sends no prompt to | refused, the harness named                                                                                                                        |
+| several rows selected             | each session hands off its own last reply, as a job, as =z= archives several: one report, =Asked for a hand-off of the last reply of 2 sessions; failed for B (it has no reply yet)= |
+| =?=                               | =describe-mode=, as before: =h= was its second key in the lists                                                                                     |
+
+A refusal known in the command is told in the echo area; one known later, as a reply read from OpenCode's service or from another host, is a warning.  Through the menu, =C-' h= does the same on the list it acts on: with a region or a line to quote in the buffer you are in, that piece; from the list itself, the last reply.
 
 ** Notices
 

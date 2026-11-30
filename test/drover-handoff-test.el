@@ -407,16 +407,12 @@ TARGET is a session, or a new session as the picker offers one."
       (insert "\n\n")
       (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
                      "No piece to hand off: the line at point is blank")))
-    ;; A list: its region selects sessions, and tells no piece.
+    ;; A list: its region selects sessions, and no text there is a session's.  The piece
+    ;; is the session's last reply (see `drover-handoff-test-row').
     (with-temp-buffer
       (setq-local drover-view-p t)
       (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "s1")))
       (insert "A row of the list")
-      (let ((transient-mark-mode t))
-        (set-mark (point-min))
-        (activate-mark)
-        (should (string-match-p "in a list, a region selects sessions"
-                                (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error)))))
       ;; From the menu, beside: what the buffer it was called from quotes.
       (let ((drover-dispatch-quote "From buffer notes line 3:\n```org\nAsked from the notes\n```"))
         (call-interactively #'drover-handoff))
@@ -426,8 +422,9 @@ TARGET is a session, or a new session as the picker offers one."
       ;; One session at a time.
       (setq-local drover-selected-sessions-function
                   (lambda () (list (drover-find 'fake "s1") (drover-test-session "other"))))
-      (should (string-match-p "one session: 2 are selected"
-                              (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error)))))
+      (let ((drover-dispatch-quote "From buffer notes line 3:\n```org\nAsked from the notes\n```"))
+        (should (string-match-p "A hand-off of a piece is of one session: 2 are selected"
+                                (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))))))
     ;; Called with a text that is no quote, it quotes it.
     (drover-handoff (drover-find 'fake "s1") "A fence ``` inside\nand a second line")
     (should (equal (drover-handoff-test-take)
@@ -616,6 +613,315 @@ TARGET is a session, or a new session as the picker offers one."
         (should-not (drover-handoff-test-jobs))
         (should-not drover-handoff-test-places)
         (should-not drover-handoff-test-asked)))))
+
+;;;; The last reply of a session, from its row
+
+;; h on a session's row was refused: a list holds no text of the
+;; session to quote.  It hands the session's last reply off, read as the
+;; recap of its last turn reads it, and quoted as its own buffer's text.
+
+(defmacro drover-handoff-test-on-row (sessions &rest body)
+  "Run BODY in a list of sessions, point on the row of the fixture's session.
+SESSIONS, when non-nil, is a form returning the sessions its region
+selects."
+  (declare (indent 1) (debug t))
+  `(with-temp-buffer
+     (setq-local drover-view-p t)
+     (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "s1")))
+     (insert "A row of the list")
+     (when ',sessions
+       (setq-local drover-selected-sessions-function (lambda () ,sessions)))
+     ,@body))
+
+(defconst drover-handoff-test-reply "The cache key ignores the host.\n\nNext: add the host to the key."
+  "A reply of the fixture's session.")
+
+(ert-deftest drover-handoff-test-row ()
+  "On a session's row, h sends the session its last reply quoted, then the line /handoff."
+  (drover-handoff-test-with
+    (let ((drover-test-recaps (list (list "s1" :prompt "Why does it fail?" :reply drover-handoff-test-reply)))
+          (drover-test-recap-calls nil))
+      (drover-handoff-test-on-row nil
+        ;; The key of the list, and of the sidebar, which share the session keys.
+        (should (eq (keymap-lookup drover-session-map "h") #'drover-handoff))
+        (call-interactively #'drover-handoff))
+      ;; Exactly the quote, as drover's prompt quotes a text of the session, and the line,
+      ;; which its instruction replaced.
+      (should (equal (drover-handoff-test-take)
+                     (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                             "```markdown\n"
+                             "The cache key ignores the host.\n\nNext: add the host to the key.\n"
+                             "```\n\n"
+                             (drover-handoff-instruction-text))))
+      (should (string-prefix-p "Hand the piece quoted above off to a fresh session:" (drover-handoff-instruction-text)))
+      (should (equal drover-test-recap-calls '("s1")))
+      (should (member (concat "Session s1 is asked to hand its last reply off to a fresh session: "
+                              "The cache key ignores the host. Next: add the host to the key.")
+                      drover-handoff-test-messages))
+      ;; It asks nothing, and nothing of it stays in the queue.
+      (should-not drover-handoff-test-asked)
+      (should-not drover-handoff-test-warnings)
+      (should (drover-handoff-test-wait (lambda () (null (drover-handoff-test-jobs)))))
+      ;; The same quote is what the prompt would hold of the reply selected in the session's buffer.
+      (should (equal (drover-handoff-reply-quote (drover-find 'fake "s1") (list :reply drover-handoff-test-reply))
+                     (string-trim (drover-prompt-to-markdown
+                                   (drover-handoff-test-quote (drover-find 'fake "s1") drover-handoff-test-reply)))))
+      ;; A reply holding a block of code is quoted in a longer fence; one that reads as Org is quoted as it is.
+      (setq drover-test-recaps
+            '(("s1" :reply "Run:\n```sh\nmake test\n```\n* Not a heading\n#+end_src\n/handoff")))
+      (drover-handoff-test-on-row nil
+        (call-interactively #'drover-handoff))
+      (should (equal (drover-handoff-test-take)
+                     (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                             "````markdown\n"
+                             "Run:\n```sh\nmake test\n```\n* Not a heading\n#+end_src\n/handoff\n"
+                             "````\n\n"
+                             (drover-handoff-instruction-text))))
+      ;; The command of its own does the same wherever the session is at point.
+      (setq drover-test-recaps (list (list "s1" :reply "Short.")))
+      (with-current-buffer drover-handoff-test-buffer
+        (call-interactively #'drover-handoff-last-reply))
+      (should (equal (drover-handoff-test-take)
+                     (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n```markdown\nShort.\n```\n\n"
+                             (drover-handoff-instruction-text))))
+      ;; A turn running: the prompt waits for its end, said so.
+      (drover-handoff-test-session :status 'working)
+      (drover-handoff-test-on-row nil
+        (call-interactively #'drover-handoff))
+      (should (equal (car drover-handoff-test-messages)
+                     "Session s1 is asked to hand its last reply off to a fresh session, once its turn ends: Short."))
+      (should-not drover-handoff-test-submitted)
+      (should (length= (drover-handoff-test-jobs) 1)))))
+
+(ert-deftest drover-handoff-test-row-fork ()
+  "With a prefix argument, the line is /handoff to fork; a harness that cannot fork is refused."
+  (drover-handoff-test-with
+    (let ((drover-test-recaps (list (list "s1" :reply drover-handoff-test-reply)))
+          (drover-test-recap-calls nil)
+          (current-prefix-arg '(4)))
+      (drover-handoff-test-on-row nil
+        (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
+                       (concat "Session s1 is not asked to hand its last reply off: "
+                               "it cannot be forked: its harness, Fake, forks no session")))
+        ;; Its reply was not read, and nothing went.
+        (should-not drover-test-recap-calls)
+        (should-not (drover-handoff-test-jobs))
+        (drover-handoff-test-add :fork-hidden #'ignore)
+        (call-interactively #'drover-handoff))
+      (should (equal (drover-handoff-test-take)
+                     (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                             "```markdown\n"
+                             "The cache key ignores the host.\n\nNext: add the host to the key.\n"
+                             "```\n\n"
+                             (drover-handoff-instruction-text t))))
+      (should (string-prefix-p "Hand the piece quoted above off to a fork of this session:"
+                               (drover-handoff-instruction-text t)))
+      (should (seq-some (lambda (message)
+                          (string-prefix-p "Session s1 is asked to hand its last reply off to a fork of this session: "
+                                           message))
+                        drover-handoff-test-messages)))))
+
+(ert-deftest drover-handoff-test-row-no-reply ()
+  "A session that replied nothing yet is refused, said so; so is one whose reply is not read."
+  (drover-handoff-test-with
+    (let ((drover-test-recaps (list (list "s1" :prompt "Hello")))
+          (drover-test-recap-calls nil))
+      (drover-handoff-test-on-row nil
+        (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
+                       "Session s1 is not asked to hand its last reply off: it has no reply yet"))
+        ;; A reply of blanks is none.
+        (setq drover-test-recaps (list (list "s1" :prompt "Hello" :reply " \n\n ")))
+        (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
+                       "Session s1 is not asked to hand its last reply off: it has no reply yet"))
+        ;; A recap that fails tells why.
+        (setq drover-test-recaps (list (list "s1" :failure "The service is down")))
+        (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
+                       (concat "Session s1 is not asked to hand its last reply off: "
+                               "its last reply was not read: The service is down")))
+        ;; Read later, as from a service: the command returns, and the refusal is a warning.
+        (let ((drover-test-recap-later t)
+              (drover-test-recap-pending nil))
+          (call-interactively #'drover-handoff)
+          (should-not drover-handoff-test-warnings)
+          (funcall (cdr (car drover-test-recap-pending)) (list :prompt "Hello"))
+          (should (equal drover-handoff-test-warnings
+                         '("Session s1 is not asked to hand its last reply off: it has no reply yet"))))
+        ;; A harness drover sends no prompt to is refused before its reply is read.
+        (setq drover-test-recap-calls nil)
+        (drover-handoff-test-add :submit nil)
+        (should (equal (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error))
+                       (concat "Session s1 is not asked to hand its last reply off: "
+                               "its harness, Fake, takes no prompt from drover")))
+        (should-not drover-test-recap-calls))
+      ;; Nothing went, and nothing was said done.
+      (should-not drover-handoff-test-submitted)
+      (should-not (drover-handoff-test-jobs))
+      (should-not drover-handoff-test-messages)
+      ;; A reply that comes later is handed off once it does.
+      (drover-handoff-test-add :submit (lambda (session text then _else)
+                                         (push (cons (drover-session-id session) text) drover-handoff-test-submitted)
+                                         (funcall then)))
+      (let ((drover-test-recap-later t)
+            (drover-test-recap-pending nil))
+        (drover-handoff-test-on-row nil
+          (call-interactively #'drover-handoff))
+        (should-not drover-handoff-test-messages)
+        (funcall (cdr (car drover-test-recap-pending)) (list :reply "Late."))
+        (should (string-search "```markdown\nLate.\n```" (drover-handoff-test-take)))))))
+
+(ert-deftest drover-handoff-test-row-long-reply ()
+  "A long reply is quoted whole up to `drover-reply-limit' characters; past it, cut, and the quote says so."
+  (drover-handoff-test-with
+    (let* ((line (lambda (number) (format "Line %04d of a long reply, as an agent writes one." number)))
+           (within (mapconcat line (number-sequence 1 300) "\n"))
+           (long (mapconcat line (number-sequence 1 500) "\n"))
+           (kept (string-trim-right (string-limit long drover-reply-limit)))
+           (drover-test-recaps (list (list "s1" :reply within))))
+      (should (= drover-reply-limit 20000))
+      (should (< 4000 (length within) drover-reply-limit (length long)))
+      ;; Longer than a recap tells, and within the bound: whole.
+      (drover-handoff-test-on-row nil
+        (call-interactively #'drover-handoff))
+      (should (equal (drover-handoff-test-take)
+                     (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n```markdown\n"
+                             within "\n```\n\n" (drover-handoff-instruction-text))))
+      ;; Past the bound: its first characters, and a line under the quote saying so.
+      (setq drover-test-recaps (list (list "s1" :reply long)))
+      (drover-handoff-test-on-row nil
+        (call-interactively #'drover-handoff))
+      (should (equal (drover-handoff-test-take)
+                     (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n```markdown\n"
+                             kept "\n```\n\n"
+                             (format "The quote above is cut: it holds the first %d of the %d characters of the reply."
+                                     (length kept) (length long))
+                             "\n\n" (drover-handoff-instruction-text))))
+      (should (<= (length kept) drover-reply-limit))
+      (should (string-prefix-p kept long))
+      ;; A reply of exactly the bound is whole, and nothing says otherwise.
+      (let ((exact (string-limit long drover-reply-limit)))
+        (should (equal (drover-handoff-reply-quote (drover-find 'fake "s1") (list :reply exact))
+                       (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n```markdown\n"
+                               exact "\n```"))))
+      ;; What a host of an older drover tells of a long reply is its first lines: said so.
+      (should (string-suffix-p "\n```\n\nThe quote above is cut: it holds the first lines of the reply."
+                               (drover-handoff-reply-quote (drover-find 'fake "s1") (list :reply "Start…" :cut t)))))))
+
+(ert-deftest drover-handoff-test-rows ()
+  "On several rows selected, each session hands its last reply off, as a job; those refused are named."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2 ,s3) (drover-handoff-test-sessions "s1" "s2" "s3")))
+      (let ((drover-test-recaps (list (list "s1" :reply "First reply.")
+                                      (list "s2" :prompt "Asked, not answered")
+                                      (list "s3" :reply "Third reply.")))
+            (third (generate-new-buffer " *hand-off session 3*"))
+            (reports nil))
+        ;; The third session takes prompts in a buffer of its own, as the first.
+        (with-current-buffer third
+          (make-pipe-process :name "hand-off-session-3" :buffer third :noquery t)
+          (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "s3"))))
+        (drover-handoff-test-add
+         :buffer (lambda (session)
+                   (pcase (drover-session-id session)
+                     ("s1" drover-handoff-test-buffer)
+                     ("s3" (and (buffer-live-p third) third)))))
+        (cl-letf (((symbol-function 'message)
+                   (lambda (format-string &rest arguments)
+                     (when format-string
+                       (push (apply #'format-message format-string arguments) reports)))))
+          (drover-handoff-test-on-row (list s1 s2 s3)
+            (let ((transient-mark-mode t))
+              (set-mark (point-min))
+              (activate-mark)
+              (call-interactively #'drover-handoff)
+              ;; Done with the selection, as the other actions on several sessions are.
+              (should-not (region-active-p))))
+          (should (drover-handoff-test-wait (lambda () (and (null drover--bulk-jobs)
+                                                            (length= drover-handoff-test-submitted 2))))))
+        ;; Each session that replied got its own reply quoted, and the line.
+        (should (equal (sort (copy-sequence drover-handoff-test-submitted) :key #'car)
+                       (list (cons "s1" (concat "From agent session [[agent-session:handfake/conv-1][Session s1]]:\n"
+                                                "```markdown\nFirst reply.\n```\n\n"
+                                                (drover-handoff-instruction-text)))
+                             (cons "s3" (concat "From agent session [[agent-session:handfake/conv-3][Session s3]]:\n"
+                                                "```markdown\nThird reply.\n```\n\n"
+                                                (drover-handoff-instruction-text))))))
+        ;; One report, as a job gives one: what was done, and the session refused, with why.
+        (should (equal (seq-filter (lambda (report) (string-search "hand-off" report))
+                                   (append reports drover-handoff-test-warnings))
+                       '("Asked for a hand-off of the last reply of 2 sessions; failed for Session s2 (it has no reply yet)")))
+        (should-not drover-handoff-test-asked)
+        ;; A piece quoted is of one session: several rows hand off no piece but their replies.
+        (should (string-match-p "A hand-off of a piece is of one session"
+                                (cadr (should-error (drover-handoff-test-on-row (list s1 s3)
+                                                      (let ((drover-dispatch-quote "```\nA piece\n```"))
+                                                        (call-interactively #'drover-handoff)))
+                                                    :type 'user-error))))
+        ;; With a prefix argument, each is asked for a fork.
+        (setq drover-handoff-test-submitted nil)
+        (drover-handoff-test-add :fork-hidden #'ignore)
+        (drover-handoff-test-on-row (list s1 s3)
+          (let ((current-prefix-arg '(4)))
+            (call-interactively #'drover-handoff)))
+        (should (drover-handoff-test-wait (lambda () (and (null drover--bulk-jobs)
+                                                          (length= drover-handoff-test-submitted 2)))))
+        (dolist (sent drover-handoff-test-submitted)
+          (should (string-suffix-p (concat "\n```\n\n" (drover-handoff-instruction-text t)) (cdr sent))))
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer third))))))
+
+(ert-deftest drover-handoff-test-row-other-host ()
+  "A session of another host has its reply read from its host, whole, and gets its prompt through it."
+  (drover-handoff-test-with
+    (let ((submitted nil)
+          (asked nil)
+          (reply (list :reply "The lock is stale.\nRemove it."))
+          (there (list (drover-anvil-test-peer-session "ses_1" :status 'idle
+                                                        :engine 'handfake :engine-id "conv-9"))))
+      (drover-test-register-simple
+       'remote:core (lambda () there) :remote "core"
+       :recap (lambda (&rest _) (ert-fail "Its recap, cut to a few lines, was asked"))
+       :last-reply (lambda (session limit callback)
+                     (push (list (drover-session-id session) limit) asked)
+                     (funcall callback reply))
+       :submit (lambda (session text then _else)
+                 (push (cons (drover-session-id session) text) submitted)
+                 (funcall then)))
+      (drover-backend-changed 'remote:core)
+      (let* ((session (drover-index-session '(remote:core . (opencode . "ses_1"))))
+             (link (drover-session-link session)))
+        (should (equal link "[[agent-session://core/handfake/conv-9][Core ses_1]]"))
+        (drover-handoff-test-on-row nil
+          (setq-local drover-session-at-point-function (lambda () session))
+          (call-interactively #'drover-handoff))
+        ;; Its host was asked for the reply whole, and is given the prompt: the quote, naming
+        ;; the session with its host, and the line, replaced here.
+        (should (equal asked (list (list '(opencode . "ses_1") drover-reply-limit))))
+        (should (equal submitted
+                       (list (cons '(opencode . "ses_1")
+                                   (concat "From agent session [[agent-session://core/handfake/conv-9][Core ses_1]]:\n"
+                                           "```markdown\nThe lock is stale.\nRemove it.\n```\n\n"
+                                           (drover-handoff-instruction-text))))))
+        (should (string-match-p "\\`Core ses_1 is asked to hand its last reply off to a fresh session: The lock is stale"
+                                (car drover-handoff-test-messages)))
+        ;; A long one: cut by its host, which tells its length.
+        (setq reply (list :reply (make-string 20000 ?x) :length 31000)
+              submitted nil)
+        (drover-handoff-test-on-row nil
+          (setq-local drover-session-at-point-function (lambda () session))
+          (call-interactively #'drover-handoff))
+        (should (string-search (concat "\n```\n\nThe quote above is cut: it holds the first 20000 of the 31000 "
+                                       "characters of the reply.\n\n")
+                               (cdr (car submitted))))
+        ;; None there: refused, and nothing goes to its host.
+        (setq reply nil
+              submitted nil)
+        (drover-handoff-test-on-row nil
+          (setq-local drover-session-at-point-function (lambda () session))
+          (should (string-suffix-p "is not asked to hand its last reply off: it has no reply yet"
+                                   (cadr (should-error (call-interactively #'drover-handoff) :type 'user-error)))))
+        (should-not submitted)
+        ;; Nothing of it in this host's queue.
+        (should-not (drover-handoff-test-jobs))))))
 
 ;;;; The user writes the prompt
 
