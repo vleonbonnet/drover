@@ -526,6 +526,50 @@ archived sessions are fetched."
         (should (equal (mapcar #'drover-session-id (drover-task-sessions info)) '("other")))
         (should (equal (mapcar #'drover-session-id (drover-task-sessions info t)) '("other" "wrapped")))))))
 
+(ert-deftest drover-items-test-serving-table-kept ()
+  "The sessions serving headings are found once, and anew once what they come from changed.
+That is a session reported changed, a task noted, or the buffer
+selected that chooses which backend's record of a conversation two
+backends show is kept."
+  (let ((drover-items--serving-cache nil)
+        (drover-task--noted (make-hash-table :test #'equal))
+        (drover-task--ids (make-hash-table :test #'eq))
+        (other (generate-new-buffer " other"))
+        (own (generate-new-buffer " fake"))
+        (conversation (cons :conversation '(opencode . "ses_1"))))
+    (unwind-protect
+        (drover-test-with-backend (list (drover-test-session "a" :engine 'opencode :engine-id "ses_1")
+                                        (drover-test-session "b"))
+          (drover-test-register-simple
+           'other (list (drover-session-create :backend 'other :id "x" :engine 'opencode :engine-id "ses_1"))
+           :buffer (lambda (_) other))
+          (setf (alist-get 'fake drover--backends)
+                (append (list :buffer (lambda (session) (and (equal (drover-session-id session) "a") own)))
+                        (alist-get 'fake drover--backends)))
+          (drover-task-note-session '(fake . "b") "H-1")
+          (switch-to-buffer own)
+          (let ((first (drover-items--serving-table)))
+            (should (eq (drover-items--serving-table) first))
+            (should (equal (mapcar #'drover-session-key (gethash conversation first)) '((fake . "a"))))
+            (should (equal (mapcar #'drover-session-key (gethash "H-1" first)) '((fake . "b"))))
+            ;; The other backend's buffer selected: its record is the conversation's now.
+            (switch-to-buffer other)
+            (let ((second (drover-items--serving-table)))
+              (should-not (eq second first))
+              (should (equal (mapcar #'drover-session-key (gethash conversation second)) '((other . "x"))))
+              (should (eq (drover-items--serving-table) second))
+              ;; A task noted.
+              (drover-task-note-session '(fake . "b") "H-2")
+              (let ((third (drover-items--serving-table)))
+                (should-not (eq third second))
+                (should (equal (mapcar #'drover-session-key (gethash "H-2" third)) '((fake . "b"))))
+                (should-not (gethash "H-1" third))
+                ;; A change reported, before its hook runs.
+                (drover-backend-changed 'fake)
+                (should-not (eq (drover-items--serving-table) third))))))
+      (kill-buffer other)
+      (kill-buffer own))))
+
 ;;;; No review, and when the list shows
 
 (ert-deftest drover-items-test-no-review ()

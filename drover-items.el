@@ -643,19 +643,61 @@ Bound while a list is drawn or told, by `drover-items-with-serving':
 each item then looks its sessions up, rather than look through every
 session drover knows.")
 
+(defvar drover-items--serving-cache nil
+  "The sessions serving headings as last found, and what they were found from.
+A list (LAYOUT GENERATIONS TABLE CHOICES): TABLE as
+`drover-items--serving-table' returns it, made when `drover-session'
+had LAYOUT and the counts `drover--sessions-generation' and
+`drover-task--generation' were GENERATIONS, with CHOICES the merges of
+conversations `drover--preferred-backend' made (see
+`drover--preference-log').  Each draw of a list of items used to make
+the table anew, about 0.26 s with 3,600 sessions known, several times
+for one move between sessions.")
+
+;; Records of the version of this file loaded before are found anew.
+(setq drover-items--serving-cache nil)
+
+(defvar drover-task--generation)
+
+(defun drover-items--serving-generations ()
+  "Return the counts whose change makes the sessions serving headings stale."
+  (list drover--sessions-generation (bound-and-true-p drover-task--generation)))
+
 (defun drover-items--serving-table ()
   "Return the sessions serving headings, a hash table by Org ID.
 Each value lists them as `drover-task-sessions' does with ALL: the live
 ones, most recent first, then those archived and the older ones.  The
 sessions of each conversation are there too, in that order, under
 \\(:conversation . ENGINE-KEY), for the items telling the session that
-took them (see `drover-items--find-session')."
+took them (see `drover-items--find-session').  The table is the one
+found before until a session or the task of one changes, or the
+conversation two backends show would now be another backend's record
+\(see `drover-items--serving-cache'); callers only read it."
+  (pcase-let ((`(,layout ,generations ,table ,choices) drover-items--serving-cache))
+    (if (and table
+             (drover-layout-matches-p layout)
+             (equal generations (drover-items--serving-generations))
+             (drover--preferences-hold-p choices))
+        table
+      (let* ((log (list 'choices))
+             (generations (drover-items--serving-generations))
+             (table (let ((drover--preference-log log))
+                      (drover-items--find-serving))))
+        (setq drover-items--serving-cache
+              (list (drover-layout 'drover-session) generations table (cdr log)))
+        table))))
+
+(defun drover-items--find-serving ()
+  "Make the table `drover-items--serving-table' returns."
   (let* ((table (make-hash-table :test #'equal))
          (live (drover-sessions))
+         (live-set (let ((set (make-hash-table :test #'eq :size (length live))))
+                     (dolist (session live set) (puthash session t set))))
          (recent (lambda (sessions)
                    (sort sessions :key (lambda (session) (- (or (drover-session-updated session) 0)))))))
     ;; Pushed last first, so that each list ends up in order.
-    (dolist (sessions (list (funcall recent (seq-difference (drover-known-sessions live t) live #'eq))
+    (dolist (sessions (list (funcall recent (seq-remove (lambda (session) (gethash session live-set))
+                                                        (drover-known-sessions live t)))
                             (funcall recent live)))
       (dolist (session (reverse sessions))
         (when-let* ((id (drover-task-id-of session)))

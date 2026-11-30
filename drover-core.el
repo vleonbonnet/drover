@@ -2674,11 +2674,19 @@ kept among the older sessions (see `drover--age-one')."
   (or (seq-position (reverse (drover-backends)) backend)
       (length drover--backends)))
 
+(defvar drover--preference-log nil
+  "While a cons, the choices `drover--preferred-backend' makes go on its cdr.
+Each is (RECORDS . BACKEND).  The choice follows the buffers the user
+selected, which no change reports, so what is made of merged sessions
+holds only while the same records still give the same backend (see
+`drover--preferences-hold-p').")
+
 (defun drover--preferred-backend (records)
   "Return the backend that keeps the session RECORDS describe.
 RECORDS are records of one conversation by several backends.  It is
 the backend whose buffer for its record the user selected last, else,
-without any buffer, the one registered first."
+without any buffer, the one registered first.  The choice is noted in
+`drover--preference-log' while it is a cons."
   (let ((buffers (buffer-list))
         (best nil)
         (best-rank nil))
@@ -2688,9 +2696,20 @@ without any buffer, the one registered first."
         (when (or (null best-rank) (< rank best-rank))
           (setq best (drover-session-backend record)
                 best-rank rank))))
-    (or best
-        (car (sort (delete-dups (mapcar #'drover-session-backend records))
-                   (lambda (a b) (< (drover--registration-rank a) (drover--registration-rank b))))))))
+    (let ((chosen (or best
+                      (car (sort (delete-dups (mapcar #'drover-session-backend records))
+                                 (lambda (a b) (< (drover--registration-rank a)
+                                                  (drover--registration-rank b))))))))
+      (when (consp drover--preference-log)
+        (push (cons records chosen) (cdr drover--preference-log)))
+      chosen)))
+
+(defun drover--preferences-hold-p (choices)
+  "Return non-nil when each of CHOICES would be made again now.
+CHOICES are entries of `drover--preference-log'."
+  (let ((drover--preference-log nil))
+    (seq-every-p (lambda (choice) (eq (drover--preferred-backend (car choice)) (cdr choice)))
+                 choices)))
 
 (defun drover--merge-duplicates (sessions)
   "Return SESSIONS with each conversation shown by one backend only.
@@ -3569,6 +3588,12 @@ not tell.")
 (defvar drover--changed-backends nil
   "Backends reported changed, without a session, since the hook last ran.")
 
+(defvar drover--sessions-generation 0
+  "A count that grows whenever the sessions drover knows may have changed.
+A change reported (`drover-backend-changed', `drover-views-changed') or
+found by `drover-index-refresh' increments it before the hook runs, so
+what is made of the sessions holds while the count is the same.")
+
 (defvar drover--changed-all nil
   "Non-nil when views must draw everything anew the next time the hook runs.")
 
@@ -3618,7 +3643,10 @@ dropped, and views draw everything anew from an index made again."
     (drover-run-hook-reporting 'drover-changed-hook)))
 
 (defun drover--schedule-changed ()
-  "Run `drover-changed-hook' after `drover-refresh-delay' seconds of quiet."
+  "Run `drover-changed-hook' after `drover-refresh-delay' seconds of quiet.
+The sessions may have changed from now on: `drover--sessions-generation'
+grows at once, not when the hook runs."
+  (cl-incf drover--sessions-generation)
   (when (timerp drover--change-timer)
     (cancel-timer drover--change-timer))
   (setq drover--change-timer
@@ -4235,6 +4263,7 @@ something changed."
             (push backend relist))))
       (pcase-let ((`(,changed . ,moved) (drover--index-take drover--index keys (nreverse relist))))
         (when (or changed moved (drover--index-cyclic drover--index))
+          (cl-incf drover--sessions-generation)
           (let ((drover-changed-sessions (drover--index-changes drover--index changed moved)))
             (drover-run-hook-reporting 'drover-changed-hook)))))))
 
