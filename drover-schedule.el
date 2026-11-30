@@ -95,6 +95,9 @@
 
 (defvar vertico-preselect)
 (autoload 'drover-handoff-expand-sent "drover-handoff")
+(autoload 'drover-handoff-scheduled-sources "drover-handoff")
+(autoload 'drover-handoff-scheduled-there "drover-handoff")
+(declare-function drover-prompt--handed "drover-prompt" (content target label))
 (declare-function drover-remote-schedule-target "drover-remote-schedule" (session))
 (declare-function drover-remote-schedule-events "drover-remote-schedule" (name))
 (declare-function drover-remote-schedule-now "drover-remote-schedule"
@@ -449,6 +452,9 @@ left as it is, and nothing is scheduled."
         (setf (drover-schedule--queue-jobs queue) jobs
               (drover-schedule--queue-loaded queue) t)
         (add-hook 'drover-changed-hook #'drover-schedule--turn-check)
+        ;; A prompt keeping the sessions it quotes tells them as it goes.
+        (when (seq-some (lambda (job) (plist-get job :handoff)) jobs)
+          (require 'drover-handoff))
         (when (or (file-exists-p file) (cdr former))
           (drover-schedule--save))
         (dolist (former-file (cdr former))
@@ -1904,7 +1910,10 @@ the session's turn while one runs, whatever its front end.  Its text,
 or its active region, goes with the agent, model and effort chosen in
 it, and leaves the prompt as a send does, its lines /handoff replaced
 as a send replaces them (see `drover-handoff-expand-sent'); an empty
-prompt is read instead.  A prompt with attachments is refused: the
+prompt is read instead.  The sessions it quotes are asked about as a
+send asks, and those the user said yes for are told where their pieces
+went once the prompt went (see `drover-handoff-scheduled-sources').  A
+prompt with attachments is refused: the
 queue keeps text.  A session of another host has its host keep the
 prompt, the prompt left only once that host took it (see
 `drover-schedule-enqueue')."
@@ -1917,15 +1926,26 @@ prompt, the prompt left only once that host took it (see
          (_ (unless (or (drover-session-buffer session) (drover-session-host session))
               (user-error "%s has no live buffer" (drover-session-display-title session))))
          (target (drover-schedule-session-target session))
-         (options (drover-prompt-explicit-options prompt)))
+         (options (drover-prompt-explicit-options prompt))
+         ;; Asked as a send asks, told once it went.
+         (sources (and content
+                       (drover-handoff-scheduled-sources
+                        (drover-prompt--handed content session
+                                               (drover-bound-line (format "%s" (drover-session-display-title session))
+                                                                  60)))))
+         (scheduled nil))
     (drover-prompt-options-for session options t)
-    (drover-schedule--schedule-for
-     (append target (list :options (and (seq-some (lambda (key) (plist-get options key))
-                                                  '(:agent :model :provider :variant))
-                                        options)))
-     (and (drover-session-turn-open-p session) t)
-     ;; Its lines /handoff, as a send replaces them.
-     (and content (drover-handoff-expand-sent (plist-get content :text))))
+    (setq scheduled
+          (drover-schedule--schedule-for
+           (append target (list :options (and (seq-some (lambda (key) (plist-get options key))
+                                                        '(:agent :model :provider :variant))
+                                              options))
+                   (and sources (not (plist-get target :host)) (list :handoff sources)))
+           (and (drover-session-turn-open-p session) t)
+           ;; Its lines /handoff, as a send replaces them.
+           (and content (drover-handoff-expand-sent (plist-get content :text)))))
+    (when (and sources (plist-get target :host))
+      (drover-handoff-scheduled-there scheduled sources))
     ;; A blank region read instead leaves the rest of the prompt alone.
     (when (or content (string-blank-p (with-current-buffer prompt (buffer-string))))
       (drover-prompt-consume content prompt))))

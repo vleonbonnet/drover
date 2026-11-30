@@ -1038,7 +1038,7 @@ A long session collects pieces of work that stand alone.  A piece goes to a sess
 2. Write the prompt in =*drover*=.
 3. Send it with =C-' RET= to another session, new or not.
 
-The prompt goes as you wrote it.  Each session whose buffer it quotes, other than the session it goes to, is a source.  For each source, =C-' RET= asks once the target is chosen, at every such send:
+The prompt goes as you wrote it.  Each session whose buffer it quotes, other than the session it goes to, is a source.  For each source, =C-' RET= asks once the target is chosen, at every such send, and so does =C-' S-RET=, which schedules the prompt:
 
 #+begin_example
   Tell Fix the login redirect that the piece quoted from it went to Rework the cache? (y or n)
@@ -1051,6 +1051,8 @@ For each source you answer yes for, drover does three things, without asking the
 | finds the piece's item   | the host's cheap model (see [[*The cheap model of a host][The cheap model of a host]]) is given the quoted text and the titles of the source's items that are not done                                |
 | notes the session        | the item records the session that took the piece, shows it with its live status, and goes to =another session= from then on; an item that has a heading has the session linked to the heading as its task too (see [[*Tasks][Tasks]]) |
 | tells the source         | the source gets a notice, which starts no turn (see [[*Notices][Notices]])                                                                                                                           |
+
+A scheduled prompt tells the sources you said yes for once it went, not as you schedule it: the queue keeps them with the prompt, across restarts, and a recurring prompt or a watch tells them with its first copy sent.  A prompt that another host keeps tells them once that host says it went, this host following its queue meanwhile; one cancelled there tells nothing.
 
 A piece that no item is about becomes a new item, open, titled from the first line of the quote, 80 characters at most.  So does a piece when the model fails or does not answer within a minute (=drover-items-match-timeout=).  A session without a list gets one.  No review is asked.  Emacs never waits for the model: the echo area tells what was noted once it is.  A session quoted on a line of a list (=Agent session: …=) quotes no text, so it is no source.
 

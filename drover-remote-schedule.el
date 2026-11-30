@@ -343,14 +343,30 @@ As `drover-remote-schedule--decode' reads them, the newest first.")
 (defvar drover-remote-schedule--followed (make-hash-table :test #'equal)
   "The connection each peer's queue is followed on, by the peer's name.")
 
+(defvar drover-remote-schedule-wanted-functions nil
+  "Functions of no argument telling, any non-nil, that peers' queues are wanted.
+As a hand-off waits for a prompt a peer keeps to go (see
+`drover-handoff-scheduled-there').")
+
+(defvar drover-remote-schedule-told-functions nil
+  "Functions called with a peer's name once it told its queue anew.
+`drover-remote-schedule-views' then tells its prompts as they are.")
+
 (defun drover-remote-schedule--wanted-p ()
   "Return non-nil when this host has a use for its peers' queues.
-While the list of scheduled prompts shows them, and while an event of
-this host is recognized in prompts sent (:recognize) or shared, whose
-offers and relays need what the peers' prompts wait for."
+While the list of scheduled prompts shows them, while an event of this
+host is recognized in prompts sent (:recognize) or shared, whose offers
+and relays need what the peers' prompts wait for, and while a function
+of `drover-remote-schedule-wanted-functions' says so."
   (or (get-buffer drover-schedule--list-buffer)
       (seq-some (lambda (entry) (or (plist-get (cdr entry) :recognize) (plist-get (cdr entry) :shared)))
-                drover-schedule--triggers)))
+                drover-schedule--triggers)
+      (progn
+        ;; Hand-offs waiting since an earlier Emacs: drover-handoff tells them.
+        (when (and (not (featurep 'drover-handoff))
+                   (file-exists-p (expand-file-name "handoff-scheduled.eld" drover-state-directory)))
+          (require 'drover-handoff))
+        (run-hook-with-args-until-success 'drover-remote-schedule-wanted-functions))))
 
 (defvar drover-remote-schedule--events (make-hash-table :test #'equal)
   "The events a prompt may wait for on each peer, by its name.
@@ -423,7 +439,8 @@ prompts told wait for are asked for here."
                             (seq-take jobs drover-remote-schedule-limit))
              drover-remote-schedule--peers)
     (drover-remote-schedule--hold)
-    (drover-schedule-redraw)))
+    (drover-schedule-redraw)
+    (drover-run-hook-reporting 'drover-remote-schedule-told-functions name)))
 
 (defun drover-remote-schedule--keep (view)
   "Keep VIEW, a prompt of a peer as it told it now, among those it told."
@@ -432,7 +449,8 @@ prompts told wait for are asked for here."
                                          (gethash name drover-remote-schedule--peers)))
              drover-remote-schedule--peers)
     (drover-remote-schedule--hold)
-    (drover-schedule-redraw)))
+    (drover-schedule-redraw)
+    (drover-run-hook-reporting 'drover-remote-schedule-told-functions name)))
 
 ;;;###autoload
 (defun drover-remote-schedule-follow (peer &optional how)

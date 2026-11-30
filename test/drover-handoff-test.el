@@ -912,5 +912,91 @@ TARGET is a session, or a new session as the picker offers one."
         (should (string-suffix-p (concat "The parser drops commas.\n```\n\n" (drover-handoff-instruction-text))
                                  (plist-get job :prompt)))))))
 
+(ert-deftest drover-handoff-test-scheduled-told-once-sent ()
+  "A prompt scheduled that quotes another session asks as a send asks, and tells it once the prompt went.
+Before, scheduling asked nothing.  Told at once, the source would learn
+of a piece that had not gone, and might never go."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1 ,s2) (drover-handoff-test-sessions "s1" "s2")))
+      (drover-items-set s2 (list (list :title "Rework the cache key" :status 'open)))
+      (setq drover-handoff-test-model "1")
+      (with-current-buffer (drover-prompt-buffer t)
+        (setq default-directory temporary-file-directory)
+        (insert (drover-handoff-test-quote s2 "The cache key ignores the host.") "Fix this later.")
+        (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) s1))
+                  ((symbol-function 'drover-schedule-read-when)
+                   (lambda (&optional _) (drover-schedule-when "in 1h"))))
+          (drover-schedule-prompt)))
+      ;; Asked as a send asks, at once.
+      (should (equal drover-handoff-test-asked
+                     '("Tell Session s2 that the piece quoted from it went to Session s1? ")))
+      (let ((job (seq-find (lambda (job) (equal (plist-get job :instruction) "in 1h")) (drover-schedule--jobs))))
+        (should (equal (plist-get job :handoff)
+                       '((:conversation (:engine handfake :id "conv-2" :host nil)
+                                        :piece "The cache key ignores the host."))))
+        ;; Kept with the prompt, across a restart, and nothing told before it goes.
+        (drover-schedule--save)
+        (setq drover-schedule--queue (drover-schedule--queue-make))
+        (drover-schedule-load)
+        (should (plist-get (seq-find (lambda (other) (equal (plist-get other :id) (plist-get job :id)))
+                                     (drover-schedule--jobs))
+                           :handoff))
+        (should-not (nth 2 (car (drover-handoff-test-items s2))))
+        ;; It goes: then the session quoted is told.
+        (let ((job (seq-find (lambda (other) (equal (plist-get other :id) (plist-get job :id)))
+                             (drover-schedule--jobs))))
+          (drover-schedule--status job 'sent)
+          (drover-handoff--scheduled-sent)
+          (should-not (plist-get job :handoff))))
+      (should (drover-handoff-test-wait (lambda () (nth 2 (car (drover-handoff-test-items s2))))))
+      (should (equal (drover-handoff-test-items s2) '((1 "Rework the cache key" "agent-session:handfake/conv-1"))))
+      ;; Once: the queue changing again tells nothing more.
+      (drover-handoff--scheduled-sent)
+      (should (length= (drover-handoff-test-notices s2) 1))
+      ;; Said no, nothing is kept.
+      (setq drover-handoff-test-asked nil
+            drover-handoff-test-answers (list nil))
+      (with-current-buffer (drover-prompt-buffer t)
+        (erase-buffer)
+        (insert (drover-handoff-test-quote s2 "Another piece.") "Later too.")
+        (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) s1))
+                  ((symbol-function 'drover-schedule-read-when)
+                   (lambda (&optional _) (drover-schedule-when "in 2h"))))
+          (drover-schedule-prompt)))
+      (should (length= drover-handoff-test-asked 1))
+      (should-not (plist-get (seq-find (lambda (job) (equal (plist-get job :instruction) "in 2h")) (drover-schedule--jobs))
+                             :handoff)))))
+
+(ert-deftest drover-handoff-test-scheduled-there-told-once-sent ()
+  "A prompt another host keeps tells the sessions it quotes once that host says it went."
+  (drover-handoff-test-with
+    (pcase-let ((`(,s1) (drover-handoff-test-sessions "s1")))
+      (drover-items-set s1 (list (list :title "Rework the cache key" :status 'open)))
+      (setq drover-handoff-test-model "1")
+      (require 'drover-remote-schedule)
+      (let ((views nil)
+            (drover-handoff--there-read nil))
+        (cl-letf (((symbol-function 'drover-remote-schedule-views) (lambda () views))
+                  ((symbol-function 'drover-remote--peer) #'ignore))
+          (drover-handoff-scheduled-there
+           (list :host "core" :id "job-1" :link "agent-session://core/handfake/conv-9" :title "Over there")
+           (drover-handoff-scheduled-sources (list (cons s1 "The cache key ignores the host."))))
+          (should (file-exists-p (drover-handoff-there-file)))
+          (should (drover-handoff--there-wanted-p))
+          ;; Pending there: nothing told.
+          (setq views (list (list :host "core" :id "job-1" :status 'pending)))
+          (drover-handoff--there-told "core")
+          (should (length= (drover-handoff--there) 1))
+          (should-not (drover-handoff-test-notices s1))
+          ;; Across a restart, read again.
+          (setq drover-handoff--there nil drover-handoff--there-read nil)
+          (should (length= (drover-handoff--there) 1))
+          ;; Sent there: told, as of a session of that host.
+          (setq views (list (list :host "core" :id "job-1" :status 'sent)))
+          (drover-handoff--there-told "core")
+          (should-not (drover-handoff--there))
+          (should-not (file-exists-p (drover-handoff-there-file)))
+          (should (drover-handoff-test-wait (lambda () (drover-handoff-test-notices s1)))))))))
+
 (provide 'drover-handoff-test)
 ;;; drover-handoff-test.el ends here

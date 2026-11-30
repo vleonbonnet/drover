@@ -698,6 +698,178 @@ what waits, and what failed, which it sends again."
 
 (add-hook 'drover-schedule-changed-hook #'drover-handoff--schedule-changed)
 
+;;;; Pieces quoted in prompts scheduled
+
+;; A prompt scheduled that quotes other sessions asks, as a prompt sent
+;; does, whether to tell each that its piece went where the prompt
+;; goes (`drover-prompt--handed').  The sessions the user said yes for
+;; are told once the prompt went, not as it is scheduled: they are kept
+;; with it, by their conversations, :handoff of a prompt of this host's
+;; queue; for a prompt another host keeps, in a file of this host, until
+;; that host tells it went (`drover-handoff--scheduled-there').
+
+(defun drover-handoff-scheduled-sources (handed)
+  "Return HANDED, of `drover-handoff-ask', as a prompt scheduled keeps it.
+A list of plists of :conversation, the session's, as
+`drover-links-conversation' tells it, and :piece; a session whose
+conversation is not known yet is left out, as one with nothing to name."
+  (seq-keep (lambda (entry)
+              (when-let* ((conversation (drover-links-conversation (car entry))))
+                (list :conversation conversation :piece (cdr entry))))
+            handed))
+
+(defun drover-handoff--scheduled-handed (sources)
+  "Return SOURCES, a prompt scheduled keeps, as (SESSION . PIECE) pairs.
+As `drover-handoff-scheduled-sources' keeps them.  Those whose session
+drover no longer knows are left out, warned of."
+  (seq-keep (lambda (source)
+              (let ((conversation (plist-get source :conversation)))
+                (or (when-let* ((session (and (plistp conversation)
+                                              (drover-handoff--conversation-session conversation))))
+                      (cons session (plist-get source :piece)))
+                    (progn
+                      (drover-warn "A session quoted in a prompt scheduled is not told where its piece went: drover knows %s no longer"
+                                   (drover-links-link conversation))
+                      nil))))
+            sources))
+
+(defun drover-handoff--scheduled-over (sources link title)
+  "Tell the sessions of SOURCES their pieces went to the session LINK names.
+SOURCES as `drover-handoff-scheduled-sources' keeps them; LINK, an
+agent-session link, and TITLE are the prompt's session's."
+  (when-let* ((handed (drover-handoff--scheduled-handed sources)))
+    (let* ((conversation (and (stringp link)
+                              (drover-links-parse (string-remove-prefix (concat drover-links-type ":") link))))
+           (target (or (and conversation (drover-handoff--conversation-session conversation))
+                       (and conversation (list :conversation conversation :title title))))
+           (label (drover-bound-line (format "%s" (or title "the session")) 60)))
+      (drover-handoff-over handed target label))))
+
+(defun drover-handoff--job-owner (job jobs)
+  "Return the prompt among JOBS keeping the hand-off of JOB, sent, or nil.
+JOB itself when it keeps one; else the recurring prompt or the watch it
+is a copy of, which tells its pieces with its first copy sent."
+  (if (plist-get job :handoff)
+      job
+    (when-let* ((parent (or (plist-get job :recurrence) (plist-get job :watch))))
+      (seq-find (lambda (other) (and (equal (plist-get other :id) parent) (plist-get other :handoff)))
+                jobs))))
+
+(defun drover-handoff--scheduled-sent ()
+  "Tell the sessions quoted in prompts of this host's queue that went.
+On `drover-schedule-changed-hook'.  A prompt keeps them until it went,
+across restarts, as the queue keeps it."
+  (drover-with-reporting "hand-off"
+    (let ((jobs (drover-schedule--jobs))
+          (told nil))
+      (dolist (job jobs)
+        (when-let* (((eq (plist-get job :status) 'sent))
+                    (owner (drover-handoff--job-owner job jobs)))
+          (push (list (plist-get owner :handoff) (plist-get job :link) (plist-get job :title)) told)
+          (setf (plist-get owner :handoff) nil)))
+      (when told
+        (drover-schedule--save)
+        (pcase-dolist (`(,sources ,link ,title) (nreverse told))
+          (drover-with-reporting "hand-off"
+            (drover-handoff--scheduled-over sources link title)))))))
+
+(add-hook 'drover-schedule-changed-hook #'drover-handoff--scheduled-sent)
+
+(defconst drover-handoff--there-version 1
+  "Version of the format of the file of the hand-offs another host's prompts make.")
+
+(defvar drover-handoff--there nil
+  "The hand-offs of prompts scheduled on other hosts, not sent yet, or `unread'.
+Each a plist of :host, the peer's name, :id, the prompt's identifier
+there, :sources, as `drover-handoff-scheduled-sources' keeps them, :link
+and :title, its session's.  Kept in `drover-handoff-there-file'.")
+
+(defvar drover-handoff--there-read nil
+  "The file `drover-handoff--there' was read from, or nil.")
+
+(defun drover-handoff-there-file ()
+  "Return the file of the hand-offs of prompts other hosts keep.
+It is in `drover-state-directory'."
+  (expand-file-name "handoff-scheduled.eld" drover-state-directory))
+
+(defun drover-handoff--there ()
+  "Return the hand-offs of prompts other hosts keep, read from their file once."
+  (let ((file (drover-handoff-there-file)))
+    (unless (equal drover-handoff--there-read file)
+      (setq drover-handoff--there-read file
+            drover-handoff--there
+            (condition-case err
+                (seq-filter (lambda (entry)
+                              (and (plistp entry) (stringp (plist-get entry :host)) (stringp (plist-get entry :id))
+                                   (proper-list-p (plist-get entry :sources))))
+                            (drover-read-data file drover-handoff--there-version :handoffs))
+              (error (drover-warn "The hand-offs of prompts other hosts keep were not read: %s"
+                                  (drover-error-message err))
+                     nil))))
+    drover-handoff--there))
+
+(defun drover-handoff--there-save (entries)
+  "Keep ENTRIES as the hand-offs of prompts other hosts keep; write their file."
+  (setq drover-handoff--there entries)
+  (condition-case err
+      (if entries
+          (drover-write-data (drover-handoff-there-file) "Hand-offs of prompts scheduled on other hosts"
+                             drover-handoff--there-version :handoffs entries)
+        ;; None waits: nothing to load drover-handoff for at the next start.
+        (when (file-exists-p (drover-handoff-there-file))
+          (delete-file (drover-handoff-there-file))))
+    (error (drover-warn "The hand-offs of prompts other hosts keep were not kept: %s" (drover-error-message err)))))
+
+(declare-function drover-remote-schedule-views "drover-remote-schedule" ())
+(declare-function drover-remote-schedule-follow "drover-remote-schedule" (peer &optional how))
+(declare-function drover-remote--peer "drover-remote" (name))
+
+(defun drover-handoff-scheduled-there (view sources)
+  "Tell SOURCES their pieces went once VIEW, a prompt another host keeps, went.
+VIEW is that prompt, as `drover-schedule-view' describes it, with its
+:host and :id; SOURCES as `drover-handoff-scheduled-sources' keeps
+them.  That host's queue is followed meanwhile (see
+`drover-remote-schedule-follow')."
+  (when (and sources (plist-get view :host) (plist-get view :id))
+    (drover-handoff--there-save
+     (append (drover-handoff--there)
+             (list (list :host (plist-get view :host) :id (plist-get view :id) :sources sources
+                         :link (plist-get view :link) :title (plist-get view :title)))))
+    (when-let* ((peer (and (fboundp 'drover-remote--peer) (drover-remote--peer (plist-get view :host)))))
+      (drover-remote-schedule-follow peer))))
+
+(defun drover-handoff--there-wanted-p ()
+  "Return non-nil while a prompt another host keeps waits to tell its pieces.
+For `drover-remote-schedule-wanted-functions': its host's queue is then
+followed."
+  (and (drover-handoff--there) t))
+
+(defun drover-handoff--there-told (name)
+  "Tell the sessions quoted in the prompts the peer NAME told went.
+For `drover-remote-schedule-told-functions'.  A prompt it tells gone
+or cancelled tells nothing."
+  (drover-with-reporting "hand-off"
+    (when-let* ((entries (seq-filter (lambda (entry) (equal (plist-get entry :host) name))
+                                     (drover-handoff--there))))
+      (let ((views (seq-filter (lambda (view) (equal (plist-get view :host) name))
+                               (drover-remote-schedule-views)))
+            (done nil))
+        (dolist (entry entries)
+          (let ((view (seq-find (lambda (view) (equal (plist-get view :id) (plist-get entry :id))) views)))
+            (pcase (and view (plist-get view :status))
+              ('sent (push (cons entry t) done))
+              ((or 'cancelled 'nil) (push (cons entry nil) done)))))
+        (when done
+          (drover-handoff--there-save (seq-remove (lambda (entry) (assq entry done)) (drover-handoff--there)))
+          (pcase-dolist (`(,entry . ,sent) (nreverse done))
+            (when sent
+              (drover-with-reporting "hand-off"
+                (drover-handoff--scheduled-over (plist-get entry :sources) (plist-get entry :link)
+                                                (plist-get entry :title))))))))))
+
+(add-hook 'drover-remote-schedule-wanted-functions #'drover-handoff--there-wanted-p)
+(add-hook 'drover-remote-schedule-told-functions #'drover-handoff--there-told)
+
 ;;;; The command
 
 (defun drover-handoff-quote-here ()
