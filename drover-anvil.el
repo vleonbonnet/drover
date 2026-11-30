@@ -1368,8 +1368,13 @@ must apply (see :apply-options and :settable in
 (defun drover-anvil--fork (id caller session task prompt &optional agent)
   "Fork SESSION in no window for the job ID, of CALLER, and settle it.
 The fork is linked to TASK, the ID of an Org heading, when given,
-switched to AGENT, when given, then sent PROMPT, when given.  A fork
-whose agent could not be set is sent nothing: the job fails, naming it."
+switched to AGENT, when given, then sent PROMPT, when given.  PROMPT
+goes as an agent's prompt does, through the backend's :submit when it
+has one: a fork holds the thinking of its original's turns, which
+OpenCode refuses a turn for unless the prompt consents to lose it, and
+a prompt sent as the user's own asks the user.  A fork whose agent
+could not be set is sent nothing: the job fails, naming it; so does one
+that did not take its prompt."
   (let ((source (drover-anvil-key-string session)))
     (drover-anvil--call
      id #'drover-backend-call session :fork-hidden
@@ -1377,11 +1382,8 @@ whose agent could not be set is sent nothing: the job fails, naming it."
        (drover-anvil--call
         id (lambda ()
              (let ((key (drover-session-key fork))
-                   (finish
+                   (answer
                     (lambda ()
-                      (when prompt
-                        (drover-backend-call fork :send prompt nil)
-                        (puthash (drover-session-key fork) (float-time) drover-anvil--sent))
                       (drover-anvil--done
                        id `((outcome . "forked")
                             (key . ,(drover-anvil-key-string fork))
@@ -1394,7 +1396,32 @@ whose agent could not be set is sent nothing: the job fails, naming it."
                             (sent . ,(if prompt t :json-false))
                             (note . ,(if prompt
                                          "Wait for its turn with drover-session-wait"
-                                       "It holds the conversation so far: send it a prompt with drover-session-send")))))))
+                                       "It holds the conversation so far: send it a prompt with drover-session-send"))))))
+                   (finish nil))
+               (setq finish
+                     (lambda ()
+                       (cond
+                        ((null prompt) (funcall answer))
+                        ;; An agent's prompt, sent as drover-session-send sends one: nobody is
+                        ;; there to consent to what the fork loses of its original's thinking,
+                        ;; which its harness then refuses the turn for.
+                        ((and (functionp (drover-backend-property fork :submit))
+                              (drover-supports-p fork :submit))
+                         (drover-anvil--call
+                          id #'drover-backend-call fork :submit prompt
+                          (lambda (&rest _)
+                            (drover-with-reporting "Anvil fork"
+                              (puthash key (float-time) drover-anvil--sent)
+                              (funcall answer)))
+                          (lambda (&optional message &rest _)
+                            (drover-with-reporting "Anvil fork"
+                              (drover-anvil--fail
+                               id (format "The fork exists, %s, but did not take its prompt: %s"
+                                          (drover-anvil-key-string fork) (or message "refused")))))))
+                        (t
+                         (drover-backend-call fork :send prompt nil)
+                         (puthash key (float-time) drover-anvil--sent)
+                         (funcall answer)))))
                (when caller
                  (puthash key caller drover-anvil--started))
                ;; A fork's first prompt is the original's, which names no item.

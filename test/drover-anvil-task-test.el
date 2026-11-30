@@ -385,6 +385,37 @@ until BODY gives it a :fork-hidden."
     (should (seq-find (lambda (line) (string-match-p "drover-session-fork\tcaller=fake/me\tsession=fake/me\trefused" line))
                       (drover-anvil-test-log)))))
 
+(ert-deftest drover-anvil-task-test-fork-prompt-submitted ()
+  "A fork's first prompt goes as an agent's prompt, which consents to the thinking the fork loses."
+  (drover-anvil-task-test-with-fork
+    (let ((submitted nil)
+          (refuse nil))
+      (drover-anvil-task-test-add
+       :fork-hidden #'drover-anvil-task-test-fork-hidden
+       :submit (lambda (session text then else &rest _)
+                 (push (list (drover-session-id session) text) submitted)
+                 (if refuse
+                     (funcall else "Stale thinking: 4 thinking blocks from earlier turns no longer match")
+                   (funcall then))))
+      ;; Through :submit, as drover-session-send sends: OpenCode's sends it with thinkingLoss
+      ;; accept, where a prompt sent as the user's own asks, and the fork's first turn failed.
+      (let ((answer (drover-anvil-task-test-answer (drover-anvil--tool-fork nil nil "Take the logs on."))))
+        (should (equal (alist-get 'outcome answer) "forked"))
+        (should (eq (alist-get 'sent answer) t))
+        (should (equal submitted '(("fork-1" "Take the logs on."))))
+        (should-not (assq :send drover-test-calls))
+        (should (gethash '(fake . "fork-1") drover-anvil--sent)))
+      ;; A fork that does not take its prompt is told, the fork named: it exists.
+      (setq refuse t)
+      (let ((why (cadr (should-error (drover-anvil-task-test-answer (drover-anvil--tool-fork nil nil "Again."))))))
+        (should (string-match-p "\\`The fork exists, fake/fork-2, but did not take its prompt: Stale thinking" why)))
+      (should-not (gethash '(fake . "fork-2") drover-anvil--sent))
+      ;; No prompt: nothing is submitted.
+      (setq submitted nil
+            refuse nil)
+      (should (eq (alist-get 'sent (drover-anvil-task-test-answer (drover-anvil--tool-fork))) :false))
+      (should-not submitted))))
+
 (ert-deftest drover-anvil-task-test-session-fork ()
   "The caller's session is forked unshown, linked to a heading, and sent a prompt."
   (drover-anvil-task-test-with-fork
@@ -403,7 +434,9 @@ until BODY gives it a :fork-hidden."
       (should (equal (alist-get 'task answer) drover-anvil-task-test-id))
       (should (eq (alist-get 'sent answer) t))
       (should (equal (assq :fork-hidden drover-test-calls) '(:fork-hidden "me")))
-      (should (equal (assq :send drover-test-calls) '(:send "fork-1" "Take the logs on." nil)))
+      ;; Sent as an agent's prompt, not as the user's own (see `drover-anvil-task-test-fork-prompt-submitted').
+      (should (equal (assq :submit drover-test-calls) '(:submit "fork-1" "Take the logs on.")))
+      (should-not (assq :send drover-test-calls))
       ;; Its first prompt is the original's: the link tells its task, and is kept.
       (should (equal (drover-task-id-of fork) drover-anvil-task-test-id))
       (should (file-exists-p (drover-task-links-file)))
@@ -442,12 +475,12 @@ until BODY gives it a :fork-hidden."
       (should (equal (alist-get 'agent answer) "plan"))
       (should (eq (alist-get 'sent answer) t))
       (pcase-let ((`(,forked ,applied ,sent)
-                   (seq-filter (lambda (call) (memq (car call) '(:fork-hidden :apply-options :send)))
+                   (seq-filter (lambda (call) (memq (car call) '(:fork-hidden :apply-options :send :submit)))
                                (reverse drover-test-calls))))
         (should (equal forked '(:fork-hidden "me")))
         (should (equal (seq-take applied 2) '(:apply-options "fork-1")))
         (should (equal (plist-get (nth 2 applied) :agent) "plan"))
-        (should (equal sent '(:send "fork-1" "Take the logs on." nil))))
+        (should (equal sent '(:submit "fork-1" "Take the logs on."))))
       (should (equal (drover-task-id-of (drover-find 'fake "fork-1")) drover-anvil-task-test-id)))
     (should (seq-find (lambda (line) (string-match-p "drover-session-fork\t.*\tacting\t.*, agent plan" line))
                       (drover-anvil-test-log)))
