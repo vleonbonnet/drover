@@ -359,7 +359,8 @@ that a peer running an older drover keeps working without it.")
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
-    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask")
+    "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
+    "handoff-lines" "jobs-handoff")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -493,7 +494,21 @@ allows (see `drover-remote-writes'); \"unask\": it stops reading for
 a request `prompts', `permissions' or `cv' once the peer no longer
 wants the answer, as a message `unask' tells, naming the request's
 :ask, as it stops once the stream that asked ends (see
-`drover-remote--read-for').  Told with them, \"viewer\" says this
+`drover-remote--read-for'); \"handoff-lines\": it replaces the lines
+/handoff of the prompt of a request `new', and of a request `schedule',
+when the peer asks it (:handoff true), as it does those of an action
+`send', with its own instruction: those of a session it starts before
+the session takes its prompt, those of a prompt it keeps as the prompt
+goes, not as it is scheduled (see `drover-remote-handoff-expand' and
+:handoff-lines of a prompt of `drover-schedule'); \"jobs-handoff\": a
+request `schedule' may name the sessions its prompt quotes (:tell,
+each its :key, its :host when another host runs it, and the :piece
+quoted from it), which it tells once the prompt went that their pieces
+were handed over, as it tells those its own user's prompt quotes: one
+of its own in its list and with a notice, one of another host through
+that host's request `handoff' (see `drover-remote-schedule--told').
+Told with them,
+\"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
 (defconst drover-remote-action-batch 100
@@ -6446,7 +6461,10 @@ made from its names, its variants unknown."
 
 (defun drover-remote--new-args (message)
   "Return what the request MESSAGE asks to start, checked, as a plist.
-A line tells why it cannot be started here."
+A line tells why it cannot be started here.  With MESSAGE's :handoff
+true, the lines /handoff of its prompt are replaced with this host's
+instruction, as an action `send' has them (see
+`drover-remote-handoff-expand')."
   (let* ((backend (drover-remote--symbol (plist-get message :b)))
          (engine (drover-remote--symbol (plist-get message :e)))
          (target (and backend engine
@@ -6457,6 +6475,8 @@ A line tells why it cannot be started here."
          (directory (and asked (file-name-absolute-p asked)
                          (file-name-as-directory (expand-file-name asked))))
          (text (plist-get message :text))
+         ;; A peer holding no instruction, as a phone, has its lines /handoff replaced here.
+         (handoff (eq (plist-get message :handoff) t))
          (model (plist-get message :model))
          (agent (drover-remote--line (plist-get message :agent) 200))
          (files (and (not (memq (plist-get message :files) '(nil :false)))
@@ -6480,7 +6500,11 @@ A line tells why it cannot be started here."
      ((and files (not (stringp text))) "files without a prompt")
      (t
       (list :target target :directory directory :files files
-            :text (and (stringp text) (not (string-blank-p text)) text)
+            :text (and (stringp text) (not (string-blank-p text))
+                       (if handoff
+                           (progn (require 'drover-remote-handoff)
+                                  (drover-remote-handoff-expand text))
+                         text))
             :agent (and agent (not (string-empty-p agent)) agent)
             :model (and (vectorp model)
                         (drover-remote--told-model engine
