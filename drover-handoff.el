@@ -829,17 +829,23 @@ It is in `drover-state-directory'."
 (declare-function drover-remote-schedule-follow "drover-remote-schedule" (peer &optional how))
 (declare-function drover-remote--peer "drover-remote" (name))
 
-(defun drover-handoff-scheduled-there (view sources)
+(defun drover-handoff-scheduled-there (view sources &optional target)
   "Tell SOURCES their pieces went once VIEW, a prompt another host keeps, went.
 VIEW is that prompt, as `drover-schedule-view' describes it, with its
 :host and :id; SOURCES as `drover-handoff-scheduled-sources' keeps
-them.  That host's queue is followed meanwhile (see
-`drover-remote-schedule-follow')."
+them; TARGET, the session it goes to, when known.  The session that
+took the pieces is named by TARGET's conversation, its host with it,
+else by VIEW's link, which names its host as it arrives (see
+`drover-remote-schedule--link').  That host's queue is followed
+meanwhile (see `drover-remote-schedule-follow')."
   (when (and sources (plist-get view :host) (plist-get view :id))
     (drover-handoff--there-save
      (append (drover-handoff--there)
              (list (list :host (plist-get view :host) :id (plist-get view :id) :sources sources
-                         :link (plist-get view :link) :title (plist-get view :title)))))
+                         :link (or (when-let* ((conversation (and target (drover-links-conversation target))))
+                                     (drover-links-link conversation))
+                                   (plist-get view :link))
+                         :title (plist-get view :title)))))
     (when-let* ((peer (and (fboundp 'drover-remote--peer) (drover-remote--peer (plist-get view :host)))))
       (drover-remote-schedule-follow peer))))
 

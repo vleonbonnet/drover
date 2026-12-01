@@ -200,6 +200,85 @@ three items, 1, open, 2, done, and 3, whose heading waits."
         (should (string-match-p "tells no conversation yet" (plist-get told :failure)))
         (should-not (drover-remote-test-calls "send"))))))
 
+(ert-deftest drover-remote-handoff-test-scheduled-there ()
+  "A prompt scheduled here on another host's queue, quoting a session there for another there, names the target with its host.
+As on 2026-12-01: scheduled on Core for two sessions of Reaver, the
+prompt went there, and the source's item named the target as Core's,
+agent-session://core/opencode/…, archived: the link Reaver's queue told
+of the prompt names no host, as a host names its own conversations, and
+read here it named one of this host."
+  (drover-remote-handoff-test-with nil
+    (require 'drover-remote-schedule)
+    (let* ((s0 (drover-remote-items-test-session))
+           (s1 (drover-remote-test-session "s1"))
+           (drover-handoff--there nil)
+           (drover-handoff--there-read nil)
+           (job nil))
+      (drover-remote-test-command "terminal" :id "s1")
+      (drover-remote-handoff-test-model "1")
+      (with-current-buffer (drover-prompt-buffer t)
+        (setq default-directory temporary-file-directory)
+        (erase-buffer)
+        (insert (format "From agent session %s:\n#+begin_src markdown\nThe cache key ignores the host.\n#+end_src\n\n"
+                        (drover-session-link s0))
+                "Fix this there.")
+        (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) s1))
+                  ((symbol-function 'drover-schedule-read-when)
+                   (lambda (&optional _) (drover-schedule-when "when turn ends"))))
+          (drover-schedule-prompt)))
+      (should (equal asked '("Tell Session s0 that the piece quoted from it went to Session s1? ")))
+      ;; Kept there, its hand-off here until it went, the target named with its host.
+      (setq job (car (drover-handoff--there)))
+      (should (equal (plist-get job :host) "agent"))
+      (should (equal (plist-get job :link) "agent-session://agent/fake/s1"))
+      ;; What that host tells of the prompt names its host too.
+      (should (drover-remote-test-wait
+               (lambda () (seq-find (lambda (view) (equal (plist-get view :id) (plist-get job :id)))
+                                    (drover-remote-schedule-views)))
+               20))
+      (should (equal (plist-get (seq-find (lambda (view) (equal (plist-get view :id) (plist-get job :id)))
+                                          (drover-remote-schedule-views))
+                                :link)
+                     "agent-session://agent/fake/s1"))
+      ;; It goes there; the source's item then names the target as its owner's own.
+      (should (drover-remote-test-wait (lambda () (car (drover-remote-handoff-test-sessions))) 30))
+      (should-not (drover-handoff--there))
+      (should (equal (drover-remote-handoff-test-sessions) '("agent-session:fake/s1" nil nil)))
+      (should (equal (car (car (drover-remote-handoff-test-notices)))
+                     (format drover-remote-handoff-test-notice 1 "Cache key"
+                             "[[agent-session:fake/s1][Session s1]]")))
+      ;; A prompt this host keeps, for its own session, quoting one there:
+      ;; the target is named as this host's.
+      (drover-remote-handoff-test-model nil)
+      (with-current-buffer (drover-prompt-buffer t)
+        (erase-buffer)
+        (insert (format "From agent session %s:\n#+begin_src markdown\nThe report is out.\n#+end_src\n\n"
+                        (drover-session-link s0))
+                "Read it later.")
+        (let* ((buffer (generate-new-buffer " *session t*"))
+               (session-buffer (symbol-function 'drover-session-buffer)))
+          (with-current-buffer buffer
+            (setq-local drover-session-at-point-function (lambda () (drover-find 'fake "t"))))
+          (unwind-protect
+              (cl-letf (((symbol-function 'drover-prompt-read-target) (lambda (&rest _) (drover-find 'fake "t")))
+                        ((symbol-function 'drover-session-buffer)
+                         (lambda (session)
+                           (if (equal (drover-session-id session) "t") buffer (funcall session-buffer session))))
+                        ((symbol-function 'drover-schedule-read-when)
+                         (lambda (&optional _) (drover-schedule-when "in 1h"))))
+                (drover-schedule-prompt))
+            (kill-buffer buffer))))
+      (should-not (drover-handoff--there))
+      (let ((job (seq-find (lambda (job) (equal (plist-get job :instruction) "in 1h")) (drover-schedule--jobs))))
+        (should (equal (plist-get job :handoff)
+                       '((:conversation (:engine fake :id "s0" :host "agent") :piece "The report is out."))))
+        (drover-schedule--status job 'sent)
+        (drover-handoff--scheduled-sent))
+      ;; Its piece, matching no item, becomes item 4 there.
+      (should (drover-remote-test-wait (lambda () (nth 3 (drover-remote-handoff-test-sessions))) 30))
+      (should (equal (drover-remote-handoff-test-sessions)
+                     '("agent-session:fake/s1" nil nil "agent-session://viewer/fake/conv-t"))))))
+
 (ert-deftest drover-remote-handoff-test-row-last-reply ()
   "The last reply of another host's session is read from its host, whole, and its prompt goes through it."
   (drover-remote-handoff-test-with nil

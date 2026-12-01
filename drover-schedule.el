@@ -1945,7 +1945,7 @@ prompt, the prompt left only once that host took it (see
            ;; Its lines /handoff, as a send replaces them.
            (and content (drover-handoff-expand-sent (plist-get content :text)))))
     (when (and sources (plist-get target :host))
-      (drover-handoff-scheduled-there scheduled sources))
+      (drover-handoff-scheduled-there scheduled sources session))
     ;; A blank region read instead leaves the rest of the prompt alone.
     (when (or content (string-blank-p (with-current-buffer prompt (buffer-string))))
       (drover-prompt-consume content prompt))))

@@ -395,11 +395,25 @@ As (CONNECTION . EVENTS), told on that connection.")
                               ", ")))
       (and (not (string-empty-p text)) text))))
 
+(defun drover-remote-schedule--link (name link)
+  "Return LINK, of a prompt the peer NAME keeps, naming its conversation's host.
+NAME writes the link of a conversation of its own without a host, as
+links of this host name its own: read here, it would name one of this
+host.  A link naming a host, or no conversation, is LINK as it is."
+  (let ((prefix (concat drover-links-type ":")))
+    (if-let* (((stringp link))
+              ((string-prefix-p prefix link))
+              (conversation (drover-links-parse (string-remove-prefix prefix link)))
+              ((null (plist-get conversation :host))))
+        (drover-links-link (plist-put conversation :host name))
+      link)))
+
 (defun drover-remote-schedule--decode (name data offset)
   "Return DATA, a scheduled prompt the peer NAME told, as a plist, or nil.
 In the shape of `drover-schedule-view', its :host NAME, :key its
-session's key here, or nil; its times are moved OFFSET seconds, NAME's
-clock being that far ahead."
+session's key here, or nil, :link its conversation's, naming NAME (see
+`drover-remote-schedule--link'); its times are moved OFFSET seconds,
+NAME's clock being that far ahead."
   (when (and (consp data) (keywordp (car data)))
     (let* ((key (drover-remote--key (plist-get data :k)))
            (w (and (consp (plist-get data :w)) (keywordp (car (plist-get data :w))) (plist-get data :w)))
@@ -409,7 +423,7 @@ clock being that far ahead."
         (list :host name
               :id id
               :key (and key (drover-remote-session-key name key))
-              :link (drover-remote--line (plist-get data :ln) 300)
+              :link (drover-remote-schedule--link name (drover-remote--line (plist-get data :ln) 300))
               :title (or (drover-remote--line (plist-get data :ti)) "")
               :prompt (or (drover-remote--text (plist-get data :p)) "")
               :length (drover-remote--number (plist-get data :pn))
