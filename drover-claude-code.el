@@ -1276,11 +1276,12 @@ installed in Claude Code's settings for the events UserPromptSubmit and
 PostToolBatch, with `drover-claude-code-notices-directory' as its
 argument (see `drover-claude-code-notice-hook-command').  Drover then
 leaves the notices of Claude Code's conversations to it (see
-`drover-notice'), those of claude-code-ide's terminals and those no
-front end shows: it writes them to a file of that directory, which the
-hook takes as the user sends a prompt in the terminal, or between two
-steps of a running turn.  A turn calling no tool gets a notice with the
-next prompt, and an idle session once the user prompts it.
+`drover-notice'), those of claude-code-ide's terminals, of
+agent-shell's shells and those no front end shows: it writes them to a
+file of that directory, which the hook takes as a prompt goes, typed or
+sent, or between two steps of a running turn.  A turn calling no tool
+gets a notice with the next prompt, and an idle session once the user
+prompts it.
 
 Nil, the default, as long as the hooks are not installed: a notice then
 waits for the next prompt drover itself sends the session, and goes

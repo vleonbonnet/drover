@@ -286,6 +286,11 @@ The prompts the shell queues meanwhile are set aside as the turn ends
   "The prompts this shell queued, set aside as drover interrupted its turn.
 Oldest first; they are queued again once the turn ended.")
 
+(defvar-local drover-agent-shell--hook-missed nil
+  "Non-nil once Claude Code's notice hook was seen to miss this shell's file.
+Its notices then go with the next prompt drover sends it (see
+`drover-agent-shell--notice-check').")
+
 ;;;; Shells
 
 (defun drover-agent-shell--live-p (buffer)
@@ -1249,9 +1254,12 @@ viewport does."
         ('file-write
          (drover-agent-shell--note-change (map-elt data :path)))
         ('turn-complete
-         (setq drover-agent-shell--request-times nil
-               drover-agent-shell--running-calls (drover-agent-shell--unfinished-calls agent-shell--state))
-         (drover-agent-shell--end-activity)
+         (let ((prompted (eq drover-agent-shell--in-turn t)))
+           (setq drover-agent-shell--request-times nil
+                 drover-agent-shell--running-calls (drover-agent-shell--unfinished-calls agent-shell--state))
+           (drover-agent-shell--end-activity)
+           (when (and prompted (equal (map-elt data :stop-reason) "end_turn"))
+             (drover-agent-shell--notice-check)))
          (let ((reason (map-elt data :stop-reason)))
            (drover-agent-shell--held-turn-end reason)
            (pcase reason
@@ -1282,7 +1290,8 @@ viewport does."
          (drover-agent-shell--tell-title (current-buffer)))
         ('session-selected
          ;; Another conversation, whose activity is its own.
-         (setq drover-agent-shell--outcome nil
+         (setq drover-agent-shell--hook-missed nil
+               drover-agent-shell--outcome nil
                drover-agent-shell--request-times nil
                drover-agent-shell--in-turn nil
                drover-agent-shell--activity nil))
@@ -2062,6 +2071,58 @@ EVENT is the click."
     (delete-overlay drover-agent-shell--brief-overlay)
     (setq drover-agent-shell--brief-overlay nil)))
 
+;;;; Notices
+
+;; A shell running Claude Code leaves its notices to Claude Code's hooks,
+;; as the CLI's terminals do (see `drover-claude-code-notice'): the
+;; ACP adapter loads the user's settings, hooks included, and names the
+;; conversation as the ACP session the shell tells.  A shell of another
+;; engine, or whose session drover does not know yet, gets its notices
+;; with the next prompt drover sends it.
+
+(defun drover-agent-shell--notice (session notices)
+  "Leave NOTICES, pending for SESSION, to Claude Code's hooks, when it runs it.
+Return the identifiers of those held.  SESSION is a shell's.  One of
+Claude Code, the ACP session of its conversation known, has them
+written for the hooks, as `drover-claude-code-notice' writes them; but
+once the hook missed its file (see `drover-agent-shell--notice-check'),
+and for any other, none is held, and they go with the next prompt
+drover sends it.  The backend's :notice."
+  (let ((buffer (drover-session-buffer session)))
+    (if (and (buffer-live-p buffer) (buffer-local-value 'drover-agent-shell--hook-missed buffer))
+        (let ((drover-claude-code-notice-hooks nil))
+          (drover-claude-code-notice session notices))
+      (drover-claude-code-notice session notices))))
+
+(defun drover-agent-shell--notice-check ()
+  "Stop leaving notices to the hook once it missed the current shell's file.
+As a prompted turn of the shell ended.  A file of the shell's
+conversation written before that turn's prompt, and still there, was
+not taken by the hook UserPromptSubmit, which runs with every prompt:
+the hooks do not run for this conversation, as when the adapter cleared
+its context, running Claude Code under another identifier it does not
+tell.  The user is warned, and the notices go with the next prompt
+drover sends the shell.  A prompt beginning with a slash, which may
+run a command of the CLI, tells nothing."
+  (when-let* ((drover-claude-code-notice-hooks)
+              ((not drover-agent-shell--hook-missed))
+              ((eq (drover-agent-shell--engine) 'claude-code))
+              (start drover-agent-shell--turn-start)
+              ((not (string-prefix-p "/" (string-trim-left (format "%s" (or drover-agent-shell--prompt ""))))))
+              (id (drover-agent-shell--session-id (current-buffer)))
+              ((string-match-p drover-claude-code--notice-id-regexp id))
+              (attributes (file-attributes (drover-claude-code-notice-file id)))
+              ((< (float-time (file-attribute-modification-time attributes)) start))
+              (session (drover-agent-shell--buffer-session)))
+    (setq drover-agent-shell--hook-missed t)
+    (drover-warn "Claude Code's hook took no notice of %s: its notices go with the next prompt drover sends it"
+                 (drover-bound-line (format "%s" (drover-session-display-title session)) 80))
+    (let* ((key (drover--conversation-key session))
+           (pending (drover-notices-pending key)))
+      ;; Its file goes, and no notice is held.
+      (drover-agent-shell--notice session pending)
+      (drover-notices-release key (mapcar (lambda (notice) (plist-get notice :id)) pending)))))
+
 ;;;; Registering and installing
 
 (defun drover-agent-shell--caches ()
@@ -2114,6 +2175,7 @@ see `drover-recorded-run'.  The backend's :caches."
    :pending-prompts #'drover-agent-shell--pending-prompts
    :edit-pending #'drover-agent-shell--edit-pending
    :withdraw-pending #'drover-agent-shell--withdraw-pending
+   :notice #'drover-agent-shell--notice
    :submit #'drover-agent-shell--deliver)
   ;; Another package may describe Gemini CLI better: keep its registration.
   (unless (memq 'gemini-cli (drover-engines))

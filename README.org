@@ -1145,12 +1145,12 @@ A notice is no prompt.  It never starts a turn, and nothing that waits for the s
 | The session runs in                         | How the notice reaches the agent                                                                                                           |
 |---------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------|
 | OpenCode                                    | at once, as a synthetic message of the service that resumes nothing: it joins the running turn, or goes with the next prompt               |
-| Claude Code, with the hooks installed       | through two hooks of Claude Code: with the next prompt you type in the terminal, or between two steps of a running turn                    |
+| Claude Code, with the hooks installed       | through two hooks of Claude Code: with the next prompt, typed or sent, in the terminal or the shell, or between two steps of a running turn |
 | any other front end                         | with the next prompt drover itself sends the session, whoever sends it: you, a scheduled prompt, an agent, another host                    |
 
 Several pending notices go together, after the prompt, a blank line before each.  A prompt that begins with a slash carries none, a command or not: a command would read a notice as its argument.  They wait for the next prompt, unless the front end delivers them itself, as OpenCode's and Claude Code's do.  A prompt that fails keeps them pending.  At most 12 notices wait for one conversation, the newest, each 600 characters at most: past them the oldest is dropped, which a warning tells, and the agent learns how many went from a line before the oldest notice it gets.  The cost on OpenCode: a notice moves the session's activity time.
 
-A front end that delivers notices itself tells drover so with =:notice= of =drover-register-backend=, as OpenCode's and Claude Code's backends do.
+A front end that delivers notices itself tells drover so with =:notice= of =drover-register-backend=, as OpenCode's and Claude Code's backends do, and agent-shell's for a shell running Claude Code.
 
 *** The hooks of Claude Code
 
@@ -1174,7 +1174,9 @@ To install them:
    #+end_src
 3. Set =drover-claude-code-notice-hooks= to =t=.
 
-With the option on, drover leaves the notices of Claude Code's conversations to the hooks: those of claude-code-ide's terminals, and those no front end shows, as a conversation in a terminal of its own.  It writes the notices pending for a conversation to =DIRECTORY/SESSION-ID.json=, anew as each comes.  The hook takes the file away, then returns its notices: no two calls return the same notice.  The next time drover looks, the file is gone, and drover drops those notices from its own store.  With the option off, the default, such a session gets its notices as any other front end's: with the next prompt drover sends it.  A shell of agent-shell running Claude Code does so too, whatever the option.
+With the option on, drover leaves the notices of Claude Code's conversations to the hooks: those of claude-code-ide's terminals, of agent-shell's shells, and those no front end shows, as a conversation in a terminal of its own.  It writes the notices pending for a conversation to =DIRECTORY/SESSION-ID.json=, anew as each comes.  The hook takes the file away, then returns its notices: no two calls return the same notice.  The next time drover looks, the file is gone, and drover drops those notices from its own store.  With the option off, the default, such a session gets its notices as any other front end's: with the next prompt drover sends it.
+
+A shell of agent-shell runs Claude Code through Claude's ACP adapter, which loads the same settings: version 0.113.0 of =@agentclientprotocol/claude-agent-acp= passes =settingSources: ["user", "project", "local"]= to Claude Code, and a shell's transcript records =hook_success= for =UserPromptSubmit= and =PostToolBatch=.  Its file is named after the ACP session the shell tells, which is Claude Code's.  A shell whose session is not known yet, and a shell of another engine, get their notices with the next prompt drover sends.  The adapter can run a conversation under an identifier it does not tell: as a plan is accepted with its context cleared, Claude Code starts afresh under a new one.  The hook then never finds the shell's file.  So when a prompt of the shell ends its turn, and the file written before that prompt is still there, drover warns once, removes the file, and sends that shell's notices with its next prompts.
 
 | The hook program                                    | Returns                                                         |
 |-----------------------------------------------------+-----------------------------------------------------------------|

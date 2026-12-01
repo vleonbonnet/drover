@@ -735,6 +735,144 @@ A turn running holds it back no more: the shell queues it."
         (should (equal drover-agent-shell-test--warnings
                        '("sending is gone; the prompt is in the kill ring")))))))
 
+;;;; Notices
+
+(defun drover-agent-shell-test-notice-file (id)
+  "Return the texts of the notices the file of the conversation ID holds, or nil without one."
+  (let ((file (drover-claude-code-notice-file id)))
+    (when (file-exists-p file)
+      (mapcar (lambda (notice) (alist-get 'text notice))
+              (alist-get 'notices (with-temp-buffer
+                                    (insert-file-contents file)
+                                    (json-parse-buffer :object-type 'alist :array-type 'list)))))))
+
+(defun drover-agent-shell-test-held (session)
+  "Return the texts of the notices pending for SESSION, each with whether it is held."
+  (mapcar (lambda (notice) (cons (plist-get notice :text) (and (plist-get notice :held) t)))
+          (drover-notices-pending (drover--conversation-key session))))
+
+(ert-deftest drover-agent-shell-test-notice-hooks ()
+  "A shell of Claude Code leaves its notices to the hooks, under its ACP session.
+Claude's ACP adapter 0.113.0 loads the user's settings, hooks
+included, and runs Claude Code under the ACP session's identifier: a
+transcript of agent-shell's shell on Core recorded hook_success for
+UserPromptSubmit and PostToolBatch."
+  (drover-agent-shell-test-with
+    (drover-test-with-state
+      (drover-agent-shell-test-with-submit
+        (let* ((drover-claude-code-notice-hooks t)
+               (id "6c1f0a7e-0000-4000-8000-00000000000a")
+               (shell (drover-agent-shell-test-shell 'claude-code "claude shell"))
+               (session (with-current-buffer shell
+                          (drover-agent-shell--setup t)
+                          (drover-session-at-point)))
+               (send (drover-backend-property 'agent-shell :send)))
+          ;; Its conversation not known yet: no file, the next prompt carries it.
+          (drover-notice session "Fact one.")
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one."))))
+          (should-not (file-exists-p (drover-claude-code-notices-directory)))
+          (drover-agent-shell-test-initialize shell id)
+          (setq session (drover-agent-shell-test-session shell))
+          (should (equal (drover-session-engine-id session) id))
+          ;; Known, the notices of its conversation go to its file, held.
+          (drover-notice session "Fact two.")
+          (should (equal (drover-agent-shell-test-notice-file id) '("Fact two.")))
+          (should (equal (drover-agent-shell-test-held session) '(("Fact two." . t))))
+          ;; A prompt drover sends carries none of them.
+          (funcall send session "Go" nil)
+          (should (equal (drover-agent-shell-test--calls-of 'agent-shell-insert)
+                         (list (list :shell-buffer shell :text "Go" :submit t :no-focus t))))
+          ;; The hook takes the file as the prompt goes: they reached the agent.
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "Go")
+          (delete-file (drover-claude-code-notice-file id))
+          (drover-agent-shell-test-emit shell 'turn-complete :stop-reason "end_turn")
+          (should-not drover-agent-shell-test--warnings)
+          (drover-notice session "Fact three.")
+          (should (equal (drover-agent-shell-test-held session) '(("Fact three." . t))))
+          (should (equal (drover-agent-shell-test-notice-file id) '("Fact three.")))
+          ;; Without the hooks, the file goes, and the next prompt carries them.
+          (let ((drover-claude-code-notice-hooks nil))
+            (setq drover-agent-shell-test--calls nil)
+            (funcall send session "Again" nil)
+            (should (equal (drover-agent-shell-test--calls-of 'agent-shell-insert)
+                           (list (list :shell-buffer shell :text "Again\n\nFact three." :submit t :no-focus t))))
+            (should-not (drover-agent-shell-test-notice-file id))
+            (should-not (drover-notices-pending (drover--conversation-key session)))))))))
+
+(ert-deftest drover-agent-shell-test-notice-hook-missed ()
+  "A file the hook left through a turn sends the shell's notices with the prompts.
+The ACP adapter, clearing the context as a plan is accepted, runs
+Claude Code under an identifier of its own it does not tell
+(claudeSessionId of claude-agent-acp 0.113.0): the hook then never
+finds the shell's file, and the notices held would never go."
+  (drover-agent-shell-test-with
+    (drover-test-with-state
+      (drover-agent-shell-test-with-submit
+        (let* ((drover-claude-code-notice-hooks t)
+               (id "6c1f0a7e-0000-4000-8000-00000000000b")
+               (shell (drover-agent-shell-test-shell 'claude-code "claude shell"))
+               (session (progn (drover-agent-shell-test-initialize shell id)
+                               (with-current-buffer shell
+                                 (drover-agent-shell--setup t)
+                                 (drover-session-at-point))))
+               (file (drover-claude-code-notice-file id))
+               (send (drover-backend-property 'agent-shell :send)))
+          (drover-notice session "Fact one.")
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one." . t))))
+          ;; A file written during the turn, or a command's turn, tells nothing.
+          (set-file-times file (time-add nil 5))
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "Go")
+          (drover-agent-shell-test-emit shell 'turn-complete :stop-reason "end_turn")
+          (set-file-times file (time-subtract nil 5))
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "/compact")
+          (drover-agent-shell-test-emit shell 'turn-complete :stop-reason "end_turn")
+          ;; Nor a turn cancelled, the hook perhaps not run yet.
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "Go")
+          (drover-agent-shell-test-emit shell 'turn-complete :stop-reason "cancelled")
+          (should-not drover-agent-shell-test--warnings)
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one." . t))))
+          ;; One written before the prompt, left through its turn: the hook missed it.
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "Go")
+          (drover-agent-shell-test-emit shell 'turn-complete :stop-reason "end_turn")
+          (should (length= drover-agent-shell-test--warnings 1))
+          (should (string-match-p "\\`Claude Code.s hook took no notice of claude shell: its notices go with the next prompt drover sends it\\'"
+                                  (car drover-agent-shell-test--warnings)))
+          (should-not (file-exists-p file))
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one."))))
+          ;; From then on, the prompts carry them, as for any other front end.
+          (drover-notice session "Fact two.")
+          (should-not (file-exists-p file))
+          (funcall send session "Again" nil)
+          (should (equal (drover-agent-shell-test--calls-of 'agent-shell-insert)
+                         (list (list :shell-buffer shell :text "Again\n\nFact one.\n\nFact two." :submit t :no-focus t))))
+          ;; Told once.
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "Again")
+          (drover-agent-shell-test-emit shell 'turn-complete :stop-reason "end_turn")
+          (should (length= drover-agent-shell-test--warnings 1))
+          ;; Another conversation loaded in the shell gets the hooks again.
+          (drover-agent-shell-test-emit shell 'session-selected)
+          (drover-notice session "Fact three.")
+          (should (equal (drover-agent-shell-test-notice-file id) '("Fact three."))))))))
+
+(ert-deftest drover-agent-shell-test-notice-other-engines ()
+  "A shell of another engine gets its notices with the next prompt, the hooks on."
+  (drover-agent-shell-test-with
+    (drover-test-with-state
+      (drover-agent-shell-test-with-submit
+        (let* ((drover-claude-code-notice-hooks t)
+               (id "6c1f0a7e-0000-4000-8000-00000000000c")
+               (shell (drover-agent-shell-test-shell 'codex "codex shell"))
+               (session (progn (drover-agent-shell-test-initialize shell id)
+                               (with-current-buffer shell
+                                 (drover-agent-shell--setup t)
+                                 (drover-session-at-point)))))
+          (drover-notice session "Fact one.")
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one."))))
+          (should-not (file-exists-p (drover-claude-code-notices-directory)))
+          (funcall (drover-backend-property 'agent-shell :send) session "Go" nil)
+          (should (equal (drover-agent-shell-test--calls-of 'agent-shell-insert)
+                         (list (list :shell-buffer shell :text "Go\n\nFact one." :submit t :no-focus t)))))))))
+
 ;;;; Options of running shells
 
 (defmacro drover-agent-shell-test-with-setters (&rest body)
