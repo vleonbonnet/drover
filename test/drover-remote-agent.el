@@ -895,6 +895,23 @@ noted, and their cancellations."
                                                       (symbol-name (car (plist-get item :sent)))
                                                     :false)))
                                         (plist-get list :items)))))))
+      ("granted"
+       ;; The access the peer PEER grants this host, as it told it: its
+       ;; name, or false.
+       (let ((peer (drover-remote--peer (plist-get args :peer))))
+         (funcall reply (list :access (if-let* ((granted (and peer (drover-remote--peer-granted peer))))
+                                          (symbol-name granted)
+                                        :false)))))
+      ("listed"
+       ;; The sessions of other hosts this host lists, HOST/BACKEND/ID each.
+       (drover-changed-now)
+       (funcall reply
+                (list :keys (vconcat (seq-keep (lambda (session)
+                                                 (when-let* ((host (drover-session-host session))
+                                                             (id (drover-session-id session))
+                                                             ((consp id)))
+                                                   (format "%s/%s/%s" host (car id) (cdr id))))
+                                               (drover-index-sessions))))))
       ("recur"
        ;; A copy of the recurring prompt JOB of this host's queue sent
        ;; now, as its run falling due sends one: answered its prompt.

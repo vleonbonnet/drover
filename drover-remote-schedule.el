@@ -33,7 +33,11 @@
 ;; `schedule', `unschedule' and `retry'.  Telling `jobs-fire', it takes
 ;; `fire' too: an event shared between hosts happened on the peer (see
 ;; :shared of `drover-schedule-define-trigger'), and the prompts waiting
-;; for it there are released.
+;; for it there are released.  Telling `handoff-lines', it replaces the
+;; lines /handoff of a prompt scheduled asking it, as the prompt goes;
+;; telling `jobs-handoff', it tells the sessions such a prompt quotes,
+;; which the request names with their pieces, once the prompt went, as
+;; it tells those its own user's prompt quotes (see `drover-handoff').
 ;;
 ;; The viewer follows the queue of each peer telling `jobs' as the peer
 ;; grants it access, and gives `drover-schedule-list' the prompts told,
@@ -55,11 +59,18 @@
 (declare-function spyglass-connection-clock-offset "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-live-p "ext:spyglass-conn" (connection))
 
+(defvar drover-remote-handoff-piece-limit)
+
 (defconst drover-remote-schedule-limit 200
   "Scheduled prompts at most a host tells its peers, the newest.")
 
 (defconst drover-remote-schedule-events-limit 32
   "Events at most a host tells its peers a prompt may wait for.")
+
+(defconst drover-remote-schedule-tell-limit 20
+  "Sessions at most a prompt a peer schedules has told once it went.
+Those it quotes, each with its piece: a request naming more is refused,
+none left out.")
 
 (defconst drover-remote-schedule-wait 5
   "Seconds a command waits for a peer to tell the events of its queue.")
@@ -185,6 +196,64 @@ Scheduling, cancelling, retrying and telling events take `act' access."
                                                              (drover-remote--access peer))))
     t))
 
+(defun drover-remote-schedule--told (record value)
+  "Return the sessions VALUE names, told once a prompt for RECORD went.
+VALUE is the :tell of a request `schedule', what a peer sent: a vector
+of the sessions its prompt quotes, each {key, the session's key on its
+host; host, the name of the host that runs it, false or none for one
+of this host; piece, the text quoted from it}, as the request `handoff'
+names a session and its piece.  Returned as a prompt scheduled keeps
+them (see `drover-handoff-scheduled-sources'): plists of :conversation
+and :piece, a session named twice once, its pieces joined, and RECORD
+itself, where the prompt goes, left out, as quoting it hands nothing
+over.  A string tells why VALUE does not fit: not a vector, more than
+`drover-remote-schedule-tell-limit' sessions, an entry of no known
+shape, or a session this host does not list, whose conversation it
+could not name; nothing is then scheduled.  A piece is cut to
+`drover-remote-handoff-piece-limit' characters, as one that travels."
+  (cond
+   ((memq value '(nil :false)) nil)
+   ((not (vectorp value)) "sessions to tell of no known shape")
+   ((length> value drover-remote-schedule-tell-limit)
+    (format "more than %d sessions to tell" drover-remote-schedule-tell-limit))
+   (t
+    (require 'drover-remote-handoff)
+    (let ((target (drover-links-conversation record))
+          (sources nil))
+      (catch 'refused
+        (seq-doseq (entry value)
+          (let* ((entry (and (consp entry) (keywordp (car entry)) entry))
+                 (key (drover-remote--key (plist-get entry :key)))
+                 (host (plist-get entry :host))
+                 (named (and (stringp host) (string-match-p drover-remote--name-regexp host)))
+                 (here (or (memq host '(nil :false)) (and named (drover-host-local-p host))))
+                 (owner (and named (not here) (drover-remote--find-peer host)))
+                 (piece (plist-get entry :piece))
+                 (session (cond ((not key) nil)
+                                (here (car (drover-remote--served key)))
+                                (owner (drover-index-session
+                                        (drover-remote-session-key (drover-remote--peer-name owner) key)))))
+                 (conversation (and session (drover-links-conversation session))))
+            (cond
+             ((not (and key (or here named) (stringp piece) (not (string-blank-p piece))))
+              (throw 'refused "a session to tell of no known shape"))
+             ((not (or here owner))
+              (throw 'refused (format "a session to tell runs on %s, which is no peer of this host" host)))
+             ((not session)
+              (throw 'refused (format "no session %s/%s%s to tell" (car key) (drover-remote--wire-id (cdr key))
+                                      (if here "" (format " of %s" (drover-remote--label owner))))))
+             ((not conversation)
+              (throw 'refused (format "%s, a session to tell, tells no conversation yet"
+                                      (drover-bound-line (format "%s" (drover-session-display-title session)) 60))))
+             ((equal conversation target))
+             (t
+              (let ((piece (string-limit (substring-no-properties piece) drover-remote-handoff-piece-limit)))
+                (if-let* ((known (seq-find (lambda (source) (equal (plist-get source :conversation) conversation))
+                                           sources)))
+                    (plist-put known :piece (concat (plist-get known :piece) "\n\n" piece))
+                  (push (list :conversation conversation :piece piece) sources)))))))
+        (nreverse sources))))))
+
 (defun drover-remote-schedule--on-schedule (state peer key message reply)
   "Schedule for PEER the prompt MESSAGE describes for session KEY, in STATE.
 MESSAGE's :text, then :at, an absolute time of this host's clock in
@@ -194,7 +263,13 @@ here, with :ar, what an event concerns; :o, the options to apply
 first, and :by, who asked on PEER.  With :handoff true, the lines
 /handoff of the prompt are replaced with this host's instruction as the
 prompt goes, each copy of one that recurs alike (:handoff-lines of the
-prompt kept, see `drover-schedule--going').  Its :id has it scheduled once,
+prompt kept, see `drover-schedule--going').  With :tell, the sessions
+the prompt quotes, each with its piece, they are told once the prompt
+went that their pieces were handed over, as this host tells those its
+own user's scheduled prompt quotes (see `drover-remote-schedule--told'
+and `drover-handoff-scheduled-sources'): a prompt that recurs and a
+watch with their first copy, a prompt cancelled never.  Its :id has it
+scheduled once,
 asked again after a stream ended.  It is delivered by this host's queue
 as its own prompts are, out of every window; REPLY gets the prompt
 scheduled, or why it was not."
@@ -222,6 +297,7 @@ scheduled, or why it was not."
                             (user-error (drover-error-message err)))))
              (by (drover-remote--line (plist-get message :by) 200))
              (lines (eq (plist-get message :handoff) t))
+             (told (and record (drover-remote-schedule--told record (plist-get message :tell))))
              (options (let ((o (plist-get message :o)))
                         (if (and (consp o) (keywordp (car o)))
                             (drover-remote--check-options (list :agent (plist-get o :a) :model (plist-get o :m)
@@ -237,6 +313,7 @@ scheduled, or why it was not."
                     "no prompt, or one too long")
                    ((stringp options) options)
                    ((not conversation) "its conversation is not known yet")
+                   ((stringp told) told)
                    ((stringp chosen) chosen)
                    ((not (or at turn trigger chosen)) "no time, turn nor event")
                    ((and at (<= at (float-time))) "a time already past")
@@ -245,8 +322,12 @@ scheduled, or why it was not."
         (if why
             (funcall reply nil (drover-remote--refuse-action peer "schedule a prompt" why))
           (drover-remote--begin-outcome state id reply)
+          ;; A prompt keeping the sessions it quotes tells them as it goes.
+          (when told
+            (require 'drover-handoff))
           (let* ((target (append (drover-remote--schedule-target record conversation options peer by)
-                                 (and lines (list :handoff-lines t))))
+                                 (and lines (list :handoff-lines t))
+                                 (and told (list :handoff told))))
                  (instruction (format "scheduled from %s" (drover-remote--label peer)))
                  (answer (condition-case err
                              (let* ((job (drover-quietly

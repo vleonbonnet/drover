@@ -360,7 +360,7 @@ that a peer running an older drover keeps working without it.")
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines")
+    "handoff-lines" "jobs-handoff")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -500,7 +500,14 @@ when the peer asks it (:handoff true), as it does those of an action
 `send', with its own instruction: those of a session it starts before
 the session takes its prompt, those of a prompt it keeps as the prompt
 goes, not as it is scheduled (see `drover-remote-handoff-expand' and
-:handoff-lines of a prompt of `drover-schedule').  Told with them,
+:handoff-lines of a prompt of `drover-schedule'); \"jobs-handoff\": a
+request `schedule' may name the sessions its prompt quotes (:tell,
+each its :key, its :host when another host runs it, and the :piece
+quoted from it), which it tells once the prompt went that their pieces
+were handed over, as it tells those its own user's prompt quotes: one
+of its own in its list and with a notice, one of another host through
+that host's request `handoff' (see `drover-remote-schedule--told').
+Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
