@@ -94,6 +94,7 @@
   (load "drover-core" nil t))
 
 (defvar vertico-preselect)
+(autoload 'drover-handoff-expand "drover-handoff")
 (autoload 'drover-handoff-expand-sent "drover-handoff")
 (autoload 'drover-handoff-scheduled-sources "drover-handoff")
 (autoload 'drover-handoff-scheduled-there "drover-handoff")
@@ -327,6 +328,7 @@ of other hosts key theirs."
                 (plist-get job :due) (null (plist-get job :repeat))))
        (or (null (plist-get job :skipped)) (natnump (plist-get job :skipped)))
        (or (null (plist-get job :recurrence)) (stringp (plist-get job :recurrence)))
+       (memq (plist-get job :handoff-lines) '(nil t))
        (memq (plist-get job :status) drover-schedule--statuses)))
 
 (defun drover-schedule--model-in (model)
@@ -751,6 +753,18 @@ another host told of is not told again."
       (cancel-timer timer))
     (remhash (plist-get job :id) timers)))
 
+(defun drover-schedule--going (job)
+  "Return the prompt of JOB as it goes to its session.
+Its lines /handoff replaced with their instruction, when JOB asks so
+\(:handoff-lines): a prompt a peer holding no instruction scheduled, as
+a phone, which keeps its lines as written until it goes, and takes the
+instruction this host has then (see `drover-handoff-expand').  A prompt
+this host's user schedules has them replaced as it is scheduled."
+  (let ((prompt (plist-get job :prompt)))
+    (if (plist-get job :handoff-lines)
+        (car (drover-handoff-expand prompt))
+      prompt)))
+
 (defun drover-schedule--with-text (prompt text)
   "Return PROMPT followed by TEXT, telling what happened, when TEXT is a string."
   (if (and (stringp text) (not (string-blank-p text)))
@@ -792,8 +806,12 @@ were released, those of other hosts waiting for it here counted."
               (setf (plist-get job :fired) (1+ (or (plist-get job :fired) 0))
                     (plist-get job :sent-at) now
                     (plist-get job :expires) (drover-schedule--expiry job now))
-            (setf (plist-get job :prompt) (drover-schedule--with-text (plist-get job :prompt) text)
-                  (plist-get job :due) now))))
+            ;; Its lines /handoff are replaced now: what the event tells is no prompt's to replace.
+            (let ((going (drover-schedule--going job)))
+              (when (plist-get job :handoff-lines)
+                (setf (plist-get job :handoff-lines) nil))
+              (setf (plist-get job :prompt) (drover-schedule--with-text going text)
+                    (plist-get job :due) now)))))
       (drover-schedule--save)
       (if cancelled
           (mapc #'drover-schedule--forget-timer watches)
@@ -870,7 +888,7 @@ While the copy sent last has not gone, TEXT joins it instead."
     (cond
      ((null pending)
       (drover-schedule-deliver (drover-schedule--job-target watch)
-                               (drover-schedule--with-text (plist-get watch :prompt) text)
+                               (drover-schedule--with-text (drover-schedule--going watch) text)
                                :hidden t :origin "watch" :watch (plist-get watch :id)))
      ((and (stringp text) (not (string-blank-p text)))
       (setf (plist-get pending :prompt) (concat (plist-get pending :prompt) "\n" (string-trim text)))
@@ -1584,7 +1602,7 @@ FROM, a run, and NOW are included; COUNT is bounded by
   "Deliver a copy of the prompt of JOB, a recurring prompt, now; return it.
 The copy goes through the queue as any prompt, to the same session,
 with JOB's options, and out of every window when JOB was scheduled so."
-  (apply #'drover-schedule-deliver (drover-schedule--job-target job) (plist-get job :prompt)
+  (apply #'drover-schedule-deliver (drover-schedule--job-target job) (drover-schedule--going job)
          :origin "recurring" :recurrence (plist-get job :id)
          (append (and (plist-get job :hidden) (list :hidden t))
                  (and (plist-get job :by) (list :by (plist-get job :by))))))
@@ -2460,7 +2478,7 @@ To SESSION instead, when given, a session of another host."
          (submit (drover-backend-property session :submit)))
     (unless (functionp submit)
       (error "%s takes no scheduled prompt" (drover-backend-label session)))
-    (funcall submit session (plist-get job :prompt)
+    (funcall submit session (drover-schedule--going job)
              (lambda (&optional _queued)
                (drover-schedule--guard job run 'interrupted
                  (drover-schedule--finish job run 'sent)))

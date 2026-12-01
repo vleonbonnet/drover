@@ -400,6 +400,90 @@ read here it named one of this host."
       (should (drover-remote-test-wait (lambda () (length= (drover-remote-test-calls "send") 2))))
       (should (equal (nth 2 (car (last (drover-remote-test-calls "send")))) "> The parser drops commas.\n\n/handoff")))))
 
+(defun drover-remote-handoff-test-instruction (&optional fork)
+  "Return the instruction the agent replaces a line /handoff with: drover's own.
+To a fork with FORK.  Whatever this host's `drover-handoff-instruction'."
+  (let ((drover-handoff-instruction (eval (car (get 'drover-handoff-instruction 'standard-value)) t)))
+    (drover-handoff-instruction-text fork)))
+
+(ert-deftest drover-remote-handoff-test-phone-lines ()
+  "What a phone sends to have its lines /handoff replaced in a session started and in a prompt scheduled.
+The host replaces them with its own instruction when asked (handoff
+true): before a session it starts takes its prompt, and as a prompt it
+keeps goes, not as it is scheduled.  A request without the member has
+its lines go as written, as before."
+  (skip-unless (drover-remote-test--ptys-p))
+  (drover-remote-handoff-test-with '("DROVER_AGENT_VIEWERS=viewer" "DROVER_AGENT_ACCESS=act")
+    (drover-remote-test-command "terminal" :id "s0")
+    (let* ((peer (drover-remote--peer "agent"))
+           (work (drover-remote-test-mkdir "work"))
+           (text "> The parser drops commas.\n\n/handoff\n\n> The lexer too.\n\n/handoff to fork")
+           (expanded (concat "> The parser drops commas.\n\n" (drover-remote-handoff-test-instruction)
+                             "\n\n> The lexer too.\n\n" (drover-remote-handoff-test-instruction t)))
+           ;; Not this host's instruction: a phone holds none, and its host's is the one that goes.
+           (drover-handoff-instruction "This host's own, which must not go: %m.")
+           (prompts (lambda () (mapcar #'cdr (drover-remote-test-calls "prompt"))))
+           (sent (lambda () (mapcar (lambda (call) (nth 2 call)) (drover-remote-test-calls "send"))))
+           (jobs (lambda ()
+                   (mapcar (lambda (job) (list (plist-get job :p) (plist-get job :st)))
+                           (plist-get (car (drover-remote--wait peer (list :op "jobs") 10)) :jobs)))))
+      ;; The host tells that it does so.
+      (should (drover-remote--capable-p peer "handoff-lines"))
+      (should (string-prefix-p "Hand the piece quoted above off to a fresh session:\n" (drover-remote-handoff-test-instruction)))
+      ;; A session started with a prompt: its lines replaced before it takes the prompt.
+      (pcase-let ((`(,reply ,error) (drover-remote--wait peer (list :op "new" :id "phone-n1" :b "fake" :e "fake"
+                                                                    :directory work :text text :handoff t)
+                                                         30)))
+        (should-not error)
+        (should (equal (plist-get reply :key) ["fake" "new1"]))
+        (should (eq (plist-get reply :unsent) :false)))
+      (should (equal (funcall prompts) (list (list "new1" expanded))))
+      ;; Without the member, as an older app asks: the prompt as written.
+      (pcase-let ((`(,reply ,error) (drover-remote--wait peer (list :op "new" :id "phone-n2" :b "fake" :e "fake"
+                                                                    :directory work :text text)
+                                                         30)))
+        (should-not error)
+        (should (equal (plist-get reply :key) ["fake" "new2"])))
+      (should (equal (car (last (funcall prompts))) (list "new2" text)))
+      ;; Anything but true is not asked.
+      (pcase-let ((`(,_reply ,error) (drover-remote--wait peer (list :op "new" :id "phone-n3" :b "fake" :e "fake"
+                                                                     :directory work :text text :handoff "yes")
+                                                          30)))
+        (should-not error))
+      (should (equal (car (last (funcall prompts))) (list "new3" text)))
+      ;; A prompt scheduled: kept as written, its lines replaced as it goes.
+      (pcase-let ((`(,reply ,error) (drover-remote--wait
+                                     peer (list :op "schedule" :id "phone-s1" :key ["fake" "s0"] :text text
+                                                :at (+ (float-time) 3) :handoff t)
+                                     10)))
+        (should-not error)
+        (should (equal (plist-get (plist-get reply :job) :p) text))
+        (should (equal (plist-get (plist-get reply :job) :st) "pending"))
+        (should-not (funcall sent)))
+      (should (drover-remote-test-wait (lambda () (funcall sent)) 30))
+      (should (equal (funcall sent) (list expanded)))
+      ;; The queue tells it as written still, once it went.
+      (should (drover-remote-test-wait (lambda () (equal (funcall jobs) (list (list text "sent")))) 30))
+      ;; One without the member goes as written.
+      (pcase-let ((`(,_reply ,error) (drover-remote--wait
+                                      peer (list :op "schedule" :id "phone-s2" :key ["fake" "s0"] :text text
+                                                 :at (+ (float-time) 2))
+                                      10)))
+        (should-not error))
+      (should (drover-remote-test-wait (lambda () (length= (funcall sent) 2)) 30))
+      (should (equal (funcall sent) (list expanded text)))
+      ;; A prompt that recurs: each copy has its lines replaced as it goes, the prompt kept as written.
+      (pcase-let ((`(,reply ,error) (drover-remote--wait
+                                     peer (list :op "schedule" :id "phone-s3" :key ["fake" "s0"]
+                                                :text "> Every morning.\n\n/handoff" :w "every day 9:00" :handoff t)
+                                     10)))
+        (should-not error)
+        (should (equal (plist-get (plist-get reply :job) :p) "> Every morning.\n\n/handoff"))
+        (should (plist-get (plist-get (plist-get reply :job) :w) :ev))
+        (should (equal (plist-get (drover-remote-test-command "recur" :job (plist-get (plist-get reply :job) :id))
+                                  :prompt)
+                       (concat "> Every morning.\n\n" (drover-remote-handoff-test-instruction))))))))
+
 (ert-deftest drover-remote-handoff-test-read-access ()
   "A host granted read access notes nothing there."
   (drover-remote-handoff-test-with '("DROVER_AGENT_ACCESS=read")

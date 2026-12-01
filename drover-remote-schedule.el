@@ -191,7 +191,10 @@ MESSAGE's :text, then :at, an absolute time of this host's clock in
 the future, :turn, the end of the session's turn, :trigger, an event's
 name, or :w, when as text, read as `drover-schedule-when' reads it
 here, with :ar, what an event concerns; :o, the options to apply
-first, and :by, who asked on PEER.  Its :id has it scheduled once,
+first, and :by, who asked on PEER.  With :handoff true, the lines
+/handoff of the prompt are replaced with this host's instruction as the
+prompt goes, each copy of one that recurs alike (:handoff-lines of the
+prompt kept, see `drover-schedule--going').  Its :id has it scheduled once,
 asked again after a stream ended.  It is delivered by this host's queue
 as its own prompts are, out of every window; REPLY gets the prompt
 scheduled, or why it was not."
@@ -218,6 +221,7 @@ scheduled, or why it was not."
                                       (list (drover-remote--line (plist-get message :ar) 2000)))
                             (user-error (drover-error-message err)))))
              (by (drover-remote--line (plist-get message :by) 200))
+             (lines (eq (plist-get message :handoff) t))
              (options (let ((o (plist-get message :o)))
                         (if (and (consp o) (keywordp (car o)))
                             (drover-remote--check-options (list :agent (plist-get o :a) :model (plist-get o :m)
@@ -241,7 +245,8 @@ scheduled, or why it was not."
         (if why
             (funcall reply nil (drover-remote--refuse-action peer "schedule a prompt" why))
           (drover-remote--begin-outcome state id reply)
-          (let* ((target (drover-remote--schedule-target record conversation options peer by))
+          (let* ((target (append (drover-remote--schedule-target record conversation options peer by)
+                                 (and lines (list :handoff-lines t))))
                  (instruction (format "scheduled from %s" (drover-remote--label peer)))
                  (answer (condition-case err
                              (let* ((job (drover-quietly

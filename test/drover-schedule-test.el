@@ -840,6 +840,58 @@ threads of `followed'."
           (should (equal released '("reply:T1")))
           (should-not (gethash (plist-get watch :id) (drover-schedule--timers))))))))
 
+(ert-deftest drover-schedule-test-handoff-lines ()
+  "A prompt asking it has its lines /handoff replaced as it goes, kept as written until then.
+As a peer holding no instruction schedules one (:handoff-lines): what
+an event tells, added to it, is no prompt's, and its lines stay."
+  (require 'drover-handoff)
+  (drover-schedule-test-state
+    (drover-schedule-test-events
+      (drover-schedule-test-replies
+        (let* ((drover-handoff-instruction "Hand it off to %m.")
+               (text "> The parser drops commas.\n\n/handoff")
+               (expanded "> The parser drops commas.\n\nHand it off to a fresh session.")
+               (told "> A reply quoting a line\n/handoff")
+               (asking (append (drover-schedule-test-target) (list :handoff-lines t)))
+               (timed (drover-schedule-add asking (time-add nil 3600) text))
+               (plain (drover-schedule-add (drover-schedule-test-target) (time-add nil 3600) text))
+               (once (drover-schedule-add-after-trigger asking 'later text))
+               (watch (drover-schedule-add-after-trigger asking 'reply text nil "T1"))
+               (recurring (drover-schedule-add-recurring asking '(:interval 3600) text)))
+          (dolist (job (list timed once watch recurring))
+            (should (drover-schedule-job-valid-p job))
+            (should (eq (plist-get job :handoff-lines) t))
+            ;; Kept, and shown, as written.
+            (should (equal (plist-get job :prompt) text))
+            (should (equal (plist-get (drover-schedule-view job) :prompt) text)))
+          (should-not (drover-schedule-job-valid-p (plist-put (copy-sequence timed) :handoff-lines "yes")))
+          ;; As it goes: replaced with the instruction this host has then; one not asking, as written.
+          (should (equal (drover-schedule--going timed) expanded))
+          (should (equal (drover-schedule--going plain) text))
+          (let ((drover-handoff-instruction "Another, by then: %m."))
+            (should (equal (drover-schedule--going timed)
+                           "> The parser drops commas.\n\nAnother, by then: a fresh session.")))
+          ;; Read again from its file, it still asks.
+          (drover-schedule-test-reload)
+          (should (equal (drover-schedule--going (drover-schedule--job (plist-get timed :id))) expanded))
+          ;; An event's text follows the prompt replaced: its own lines are not the prompt's.
+          (drover-schedule-fire "later:key" nil told)
+          (let ((once (drover-schedule--job (plist-get once :id))))
+            (should (equal (plist-get once :prompt) (concat expanded "\n\n" told)))
+            (should-not (plist-get once :handoff-lines))
+            (should (equal (drover-schedule--going once) (concat expanded "\n\n" told)))
+            (should (drover-schedule-job-valid-p once)))
+          ;; A watch's copy, and a recurring prompt's: replaced as each is made, the prompt kept as written.
+          (let ((watch (drover-schedule--job (plist-get watch :id)))
+                (recurring (drover-schedule--job (plist-get recurring :id))))
+            (drover-schedule-fire "reply:T1" nil told)
+            (let ((copy (car (drover-schedule-test-notices watch))))
+              (should (equal (plist-get copy :prompt) (concat expanded "\n\n" told)))
+              (should-not (plist-get copy :handoff-lines)))
+            (should (equal (plist-get (drover-schedule--send-copy recurring) :prompt) expanded))
+            (should (equal (plist-get watch :prompt) text))
+            (should (equal (plist-get recurring :prompt) text))))))))
+
 (ert-deftest drover-schedule-test-watch-ends ()
   "A watch quiet past its lifetime ends; retried, it waits again."
   (drover-schedule-test-state

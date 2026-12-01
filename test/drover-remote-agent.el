@@ -895,6 +895,12 @@ noted, and their cancellations."
                                                       (symbol-name (car (plist-get item :sent)))
                                                     :false)))
                                         (plist-get list :items)))))))
+      ("recur"
+       ;; A copy of the recurring prompt JOB of this host's queue sent
+       ;; now, as its run falling due sends one: answered its prompt.
+       (require 'drover-schedule)
+       (let ((job (drover-schedule--job (plist-get args :job))))
+         (funcall reply (list :prompt (plist-get (drover-quietly (drover-schedule--send-copy job)) :prompt)))))
       ("reply"
        ;; The last reply of session ID from now on: TEXT, else LINES
        ;; lines \"Line N of the reply.\", else none.  Answered its length.

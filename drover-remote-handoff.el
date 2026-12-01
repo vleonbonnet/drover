@@ -40,7 +40,10 @@
 ;; replaced there (:handoff), as a phone asks, which holds no
 ;; instruction; the session an item is given with (`items-set'); and
 ;; the status of a session's turn, when its status shows another
-;; (:turn of a record).
+;; (:turn of a record).  A host telling `handoff-lines' replaces
+;; those lines for two requests more, when asked alike: `new', before
+;; the session it starts takes its prompt, and `schedule', as the prompt
+;; it keeps goes (see :handoff-lines of a prompt of `drover-schedule').
 
 ;;; Code:
 
