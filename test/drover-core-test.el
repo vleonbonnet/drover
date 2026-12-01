@@ -4940,6 +4940,125 @@ OPTION-KEYS), and one submitted calls its :then."
       (drover-backend-call a :submit "Go" #'ignore #'ignore)
       (should (equal (car drover-test-calls) '(:submit "a" "Go\n\nFact three."))))))
 
+(ert-deftest drover-test-notice-before-the-conversation ()
+  "A notice given a session before its conversation is known goes to the conversation once it is, once.
+Before, it stayed by the session's own key, which drover looked at no
+more once the conversation was known: it was never sent."
+  (drover-test-with-notices
+    (let* ((kill-emacs-hook nil)
+           (u (drover-test-session "u" :engine 'fake))
+           (offered nil))
+      (setq drover-test-sessions (list a u))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (apply #'drover-register-backend 'fake
+             :notice (lambda (session notices)
+                       (push (cons (drover-session-id session) (mapcar (lambda (notice) (plist-get notice :text)) notices))
+                             offered)
+                       nil)
+             (alist-get 'fake drover--backends))
+      ;; Kept by its own key meanwhile, for this Emacs, and offered to its front end.
+      (drover-notice u "Fact one.")
+      (should (equal (drover-test-notice-texts u) '("Fact one.")))
+      (should (equal (plist-get (car (drover-notices-pending '(fake . "u"))) :instance) drover--notices-instance))
+      (should (equal (drover--notices-waiting) '((fake . "u"))))
+      (should (memq #'drover--notices-rekey-waiting kill-emacs-hook))
+      (should (equal offered '(("u" "Fact one."))))
+      ;; Its conversation known, as its backend reports the change, they move there and are offered again.
+      (setf (drover-session-engine-id u) "conv-u")
+      (drover-backend-changed 'fake "u")
+      (drover-changed-now)
+      (should-not (drover-notices-pending '(fake . "u")))
+      (should-not (drover--notices-waiting))
+      (should (equal (mapcar (lambda (notice) (plist-get notice :text)) (drover-notices-pending '(fake . "conv-u")))
+                     '("Fact one.")))
+      (should-not (plist-member (car (drover-notices-pending '(fake . "conv-u"))) :instance))
+      (should (equal (car offered) '("u" "Fact one.")))
+      ;; Kept across a restart, as any conversation's, and sent once.
+      (let ((drover--notices-instance "a later Emacs"))
+        (setq drover--notices nil)
+        (should (equal (drover-test-notice-texts u) '("Fact one.")))
+        (funcall (drover-backend-property 'fake :send) u "Go" nil)
+        (should (equal (car drover-test-calls) '(:send "u" "Go\n\nFact one." nil)))
+        (funcall (drover-backend-property 'fake :send) u "Again" nil)
+        (should (equal (car drover-test-calls) '(:send "u" "Again" nil)))))))
+
+(ert-deftest drover-test-notice-before-the-conversation-merged ()
+  "Notices waiting for a conversation join its own, oldest first, within its bound, those dropped told."
+  (drover-test-with-notices
+    (let* ((kill-emacs-hook nil)
+           (u (drover-test-session "u" :engine 'fake))
+           (warnings nil)
+           (clock 1000.0))
+      (setq drover-test-sessions (list a u))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (cl-letf (((symbol-function 'float-time) (lambda (&optional _) (cl-incf clock)))
+                ((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments) (push (apply #'format-message format-string arguments) warnings))))
+        ;; The conversation has notices of its own, given through another front end showing it.
+        (drover-test-register-simple
+         'other (list (drover-session-create :backend 'other :id "x" :engine 'fake :engine-id "conv-u")))
+        (let ((x (drover-find 'other "x")))
+          (dotimes (i 4) (drover-notice x (format "Old %d." i)))
+          (dotimes (i 6) (drover-notice u (format "Waiting %d." i)))
+          (dotimes (i 4) (drover-notice x (format "New %d." i))))
+        (should (length= (drover-notices-pending '(fake . "u")) 6))
+        (should (length= (drover-notices-pending '(fake . "conv-u")) 8))
+        ;; Sent before the conversation is known, the prompt carries those of the session.
+        (setf (drover-session-engine-id u) "conv-u")
+        (funcall (drover-backend-property 'fake :send) u "Go" nil))
+      (should (equal (car drover-test-calls)
+                   (list :send "u" (concat "Go\n\n"
+                                           "(2 older notices went unsent: drover keeps 12 pending at most.)\n"
+                                           (string-join
+                                            '("Old 2." "Old 3." "Waiting 0." "Waiting 1." "Waiting 2."
+                                              "Waiting 3." "Waiting 4." "Waiting 5." "New 0." "New 1."
+                                              "New 2." "New 3.")
+                                            "\n\n"))
+                         nil)))
+      (should (length= warnings 1))
+      (should (string-match-p "\\`Drover dropped the 2 oldest notices pending for \"Session u\", past 12: "
+                              (car warnings)))
+      (should-not (drover-notices-pending '(fake . "u")))
+      (should-not (drover-notices-pending '(fake . "conv-u"))))))
+
+(ert-deftest drover-test-notice-before-the-conversation-restart ()
+  "Notices waiting as Emacs exits move to a conversation known then; an Emacs after drops the others, told."
+  (drover-test-with-notices
+    (let* ((kill-emacs-hook nil)
+           (u (drover-test-session "u" :engine 'fake))
+           (v (drover-test-session "v" :engine 'fake))
+           (warnings nil))
+      (setq drover-test-sessions (list a u v))
+      (drover-backend-changed 'fake)
+      (drover-changed-now)
+      (drover-notice u "For u.")
+      (drover-notice v "For v.")
+      ;; u learns its conversation, which no change reported yet, as Emacs exits.
+      (setf (drover-session-engine-id u) "conv-u")
+      (run-hooks 'kill-emacs-hook)
+      (should (equal (mapcar (lambda (notice) (plist-get notice :text)) (drover-notices-pending '(fake . "conv-u")))
+                     '("For u.")))
+      (should (equal (drover--notices-waiting) '((fake . "v"))))
+      ;; An Emacs after: v's key names no session of it, and a new v must not get them.
+      (cl-letf (((symbol-function 'drover-warn)
+                 (lambda (format-string &rest arguments) (push (apply #'format-message format-string arguments) warnings))))
+        (let ((drover--notices-instance "a later Emacs"))
+          (setq drover--notices nil)
+          (should-not (drover-notices-pending '(fake . "v")))
+          (should (equal (mapcar (lambda (notice) (plist-get notice :text)) (drover-notices-pending '(fake . "conv-u")))
+                         '("For u.")))
+          (should (equal warnings
+                         '("Drover dropped the notice given \"Session v\" before Emacs restarted: it ended before drover knew its conversation: \"For v.\"")))
+          ;; Written so: read again, nothing is told twice.
+          (setq drover--notices nil warnings nil)
+          (should-not (drover-notices-pending '(fake . "v")))
+          (should-not warnings)
+          (funcall (drover-backend-property 'fake :send) v "Go" nil)
+          (should (equal (car drover-test-calls) '(:send "v" "Go" nil))))))))
+
+;;;; The default prompt buffer
 ;;;; The default prompt buffer
 
 (ert-deftest drover-test-default-prompt-buffer-function ()

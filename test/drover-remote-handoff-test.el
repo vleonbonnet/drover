@@ -152,6 +152,43 @@ three items, 1, open, 2, done, and 3, whose heading waits."
                                  text)))
       (should-not (drover-remote-handoff-test-notices)))))
 
+(ert-deftest drover-remote-handoff-test-notice-before-the-conversation ()
+  "The notice a host gives its session before it knows its conversation reaches it once known, once.
+Its host kept it by the session's own key, and looked at it no more once
+the session told its conversation."
+  (drover-remote-handoff-test-with nil
+    (let ((target (drover-find 'fake "t"))
+          (told nil)
+          (file nil))
+      (drover-remote-test-command "unlinked" :id "s1")
+      (should (drover-remote-test-wait
+               (lambda () (null (drover-session-engine-id (drover-remote-test-session "s1"))))))
+      (drover-remote-handoff-test-model nil)
+      (drover-remote-handoff-over (drover-remote-test-session "s1") "The export drops the footer."
+                                  (drover-items-session-of target) (lambda (kept) (setq told kept)))
+      (should (drover-remote-test-wait (lambda () told)))
+      (should (plist-get told :number))
+      ;; There, by the session's key meanwhile.
+      (should (equal (mapcar #'car (drover-remote-handoff-test-notices "s1"))
+                     (list (format drover-remote-handoff-test-notice (plist-get told :number)
+                                   "The export drops the footer."
+                                   "[[agent-session://viewer/fake/conv-t][Session t]]"))))
+      ;; The session tells its conversation, of Claude Code, whose hooks take notices there.
+      (setq file (plist-get (drover-remote-test-command "claude-notices" :id "s1" :hooks t
+                                                        :conversation "0f1e2d3c-aaaa-bbbb-cccc-0000000000ff")
+                            :file))
+      ;; The notice went to its conversation, held for the hooks, written to their file, once.
+      (should (equal (drover-remote-handoff-test-notices "s1")
+                     (list (list (format drover-remote-handoff-test-notice (plist-get told :number)
+                                         "The export drops the footer."
+                                         "[[agent-session://viewer/fake/conv-t][Session t]]")
+                                 t))))
+      (should (file-exists-p file))
+      (should (length= (alist-get 'notices (with-temp-buffer
+                                             (insert-file-contents file)
+                                             (json-parse-buffer :object-type 'alist :array-type 'list)))
+                       1)))))
+
 (ert-deftest drover-remote-handoff-test-items-there ()
   "Its host finds the item: one with a heading is tracked by it, a piece of none becomes an item."
   (drover-remote-handoff-test-with nil

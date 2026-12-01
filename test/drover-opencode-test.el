@@ -3628,6 +3628,9 @@ Return a function telling how many times the backend called back."
         (cl-letf (((symbol-function 'opencode-session-send)
                    (lambda (text &rest _) (push text sent))))
           (drover-notice session "The user handed item 3 of this session's list off.")
+          ;; A session of OpenCode knows its conversation from the start, its own: none waits for one.
+          (should (equal (drover--conversation-key session) (drover-session-key session)))
+          (should-not (drover--notices-waiting))
           ;; Through the service's endpoint: it starts no turn, and carries no metadata of a job.
           (should (equal posts
                          '(("/api/session/ses_1/synthetic"

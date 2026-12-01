@@ -3669,6 +3669,8 @@ dropped, and views draw everything anew from an index made again."
             t)
     (setq drover--index nil
           drover--changed-all t))
+  ;; A session may have learnt its conversation.
+  (drover--notices-rekey-waiting)
   (let ((drover--archive-checking t)
         (drover-changed-sessions (if drover--changed-all
                                      t
@@ -8223,6 +8225,16 @@ session at point."
 ;; `drover--sending-prompts'), or through the session's front end, when
 ;; it delivers notices itself (:notice of `drover-register-backend'), as
 ;; OpenCode's joins a running turn.  A notice is never sent alone.
+;;
+;; A session whose conversation is not known yet, as a terminal of
+;; Claude Code before the CLI records it or a shell before its agent
+;; started, keeps its notices under its own key: they move to its
+;; conversation's once it is known (`drover--notices-rekey'), as drover
+;; looks at the session's notices, as its backend reports a change, and
+;; as Emacs exits.  Such a key is no session after a restart: the
+;; terminals and shells it names went with Emacs, and backends number
+;; their sessions anew, so its notices are dropped as the file is read,
+;; told of, rather than given to another session.
 
 (defconst drover-notices--version 1
   "Version of the format of the file of the notices pending.")
@@ -8249,7 +8261,9 @@ the agent told how many went (see `drover-notice-text').")
          :documentation "The layout it was made of, see `drover-layout'.")
   (pending (make-hash-table :test #'equal)
            :documentation "The notices of each conversation, oldest first, by its key.
-Each a plist of :id, :text, :at, :held and :dropped (see `drover-notice').")
+Each a plist of :id, :text, :at, :held and :dropped (see `drover-notice'),
+and, for a session whose conversation is not known yet, keyed by its
+own key, :instance and :title (see `drover--notices-instance').")
   (loaded nil :documentation "Non-nil once the file was read.")
   (unreadable nil :documentation "Non-nil when the file did not read, and is never written over."))
 
@@ -8257,6 +8271,11 @@ Each a plist of :id, :text, :at, :held and :dropped (see `drover-notice').")
 
 (defvar drover--notices nil
   "The notices pending, a `drover--notices', or nil before they are read.")
+
+(defvar drover--notices-instance (format "%x-%x" (emacs-pid) (floor (* 1000 (float-time))))
+  "What tells this Emacs from those before it, in the notices kept.
+The notices of a session whose conversation is not known yet carry it:
+its key names that session in this Emacs alone.")
 
 (defvar drover--notice-carriers (make-hash-table :test #'eq :weakness 'key)
   "The operations `drover--sending-prompts' made, to the operation each wraps.
@@ -8296,19 +8315,58 @@ A file that does not read is told of, and never written over."
                (when-let* ((kept (drover--notices-trim key (seq-filter #'drover--notice-p kept) nil)))
                  (puthash key
                           (mapcar (lambda (notice)
-                                    (list :id (drover-bound-line (plist-get notice :id) 80)
-                                          :text (drover-bound-text (plist-get notice :text) drover-notice-lines
-                                                                   drover-notice-limit)
-                                          :at (plist-get notice :at)
-                                          :held (and (plist-get notice :held) t)
-                                          :dropped (let ((dropped (plist-get notice :dropped)))
-                                                     (and (natnump dropped) (> dropped 0) dropped))))
+                                    (append
+                                     (list :id (drover-bound-line (plist-get notice :id) 80)
+                                           :text (drover-bound-text (plist-get notice :text) drover-notice-lines
+                                                                    drover-notice-limit)
+                                           :at (plist-get notice :at)
+                                           :held (and (plist-get notice :held) t)
+                                           :dropped (let ((dropped (plist-get notice :dropped)))
+                                                      (and (natnump dropped) (> dropped 0) dropped)))
+                                     ;; Waiting for its session's conversation.
+                                     (when-let* ((instance (plist-get notice :instance))
+                                                 ((stringp instance)))
+                                       (list :instance (drover-bound-line instance 80)
+                                             :title (let ((title (plist-get notice :title)))
+                                                      (and (stringp title) (drover-bound-line title 80)))))))
                                   kept)
                           (drover--notices-pending notices))))))
         (error (setf (drover--notices-unreadable notices) t)
                (drover-warn "The notices pending were not read, and are not written over: %s"
-                            (drover-error-message err)))))
+                            (drover-error-message err))))
+      (unless (drover--notices-unreadable notices)
+        (drover--notices-drop-strays)))
     (drover--notices-pending notices)))
+
+(defun drover--notices-stray-p (notice)
+  "Return non-nil when an Emacs before this one gave NOTICE to a session.
+To one not knowing its conversation, which kept it by its own key."
+  (let ((instance (plist-get notice :instance)))
+    (and instance (not (equal instance drover--notices-instance)))))
+
+(defun drover--notices-drop-strays ()
+  "Drop the notices waiting for a conversation in an Emacs before this one.
+Those it gave sessions not knowing their conversation yet.  Their keys
+name sessions of that Emacs, gone with it, which backends may give
+sessions of this one: those notices could only reach another session.
+Each session's are told of, by its title."
+  (let ((table (drover--notices-pending drover--notices))
+        (strays nil))
+    (maphash (lambda (key notices)
+               (when-let* ((gone (seq-filter #'drover--notices-stray-p notices)))
+                 (push (cons key gone) strays)))
+             table)
+    (when strays
+      (pcase-dolist (`(,key . ,gone) strays)
+        (let ((kept (seq-remove #'drover--notices-stray-p (gethash key table))))
+          (if kept (puthash key kept table) (remhash key table)))
+        (drover-warn "Drover dropped the %s given %s before Emacs restarted: it ended before drover knew its conversation: %s"
+                     (if (length= gone 1) "notice" (format "%d notices" (length gone)))
+                     (if-let* ((title (seq-some (lambda (notice) (plist-get notice :title)) gone)))
+                         (format "\"%s\"" title)
+                       (format "%s" key))
+                     (drover-dropped-names (mapcar (lambda (notice) (plist-get notice :text)) gone))))
+      (drover--notices-save))))
 
 (defun drover--notices-save ()
   "Write the notices pending, the newest, warning when they cannot be."
@@ -8416,7 +8474,7 @@ front ends delivering notices themselves, when they cannot."
 When it delivers notices itself (:notice of `drover-register-backend'):
 those it says it holds are held, the others not.  A front end that does
 not leaves them as they are, for the prompts drover sends."
-  (let* ((key (drover--conversation-key session))
+  (let* ((key (drover--notices-key session))
          (notices (drover-notices-pending key))
          (function (and notices (drover-backend-property session :notice))))
     (when (functionp function)
@@ -8432,23 +8490,97 @@ the newest `drover-notices-conversation-limit', and reaches its agent
 through its front end, when that delivers notices itself (see :notice
 in `drover-register-backend'), else with the next prompt drover sends
 SESSION, whoever sends it: it never goes alone, and nothing waits for
-it.  Return its identifier.  The notices of a session of another host
-are its host's to keep: signal an error."
+it.  A SESSION not knowing its conversation yet keeps it until it does
+\(see `drover--notices-rekey').  Return its identifier.  The notices of
+a session of another host are its host's to keep: signal an error."
   (when (or (drover-session-host session) (drover-backend-property session :remote))
     (error "The notices of %s are kept on its host" (drover-session-display-title session)))
-  (let* ((key (drover--conversation-key session))
+  (let* ((key (drover--notices-key session))
          (text (or (drover-bound-text (string-trim (substring-no-properties text))
                                       drover-notice-lines drover-notice-limit)
                    ""))
          (id (format "%x-%x" (floor (* 1000 (float-time))) (random #x10000000)))
-         (notices (gethash key (drover--notices-table))))
+         (notices (gethash key (drover--notices-table)))
+         (title (drover-session-display-title session))
+         ;; Kept by the session's own key until its conversation is known.
+         (waiting (and (not (drover-session-engine-key session))
+                       (list :instance drover--notices-instance
+                             :title (drover-bound-line (format "%s" title) 80)))))
     (when (string-empty-p text)
       (error "An empty notice tells nothing"))
     (drover--notices-put key (drover--notices-trim
-                              key (append notices (list (list :id id :text text :at (float-time) :held nil)))
-                              (drover-session-display-title session)))
+                              key (append notices (list (append (list :id id :text text :at (float-time) :held nil)
+                                                                waiting)))
+                              title))
+    (when waiting
+      (add-hook 'kill-emacs-hook #'drover--notices-rekey-waiting))
     (drover--notices-offer session)
     id))
+
+(defun drover--notices-key (session)
+  "Return the key of the notices of SESSION, the notices waiting moved there.
+Its conversation's key, as `drover--conversation-key' tells it; the
+notices given SESSION before its conversation was known move to it
+once it is (see `drover--notices-rekey')."
+  (drover--notices-rekey session)
+  (drover--conversation-key session))
+
+(defun drover--notices-rekey (session)
+  "Move the notices given SESSION before its conversation was known to it.
+Once SESSION's conversation is known (`drover-session-engine-key'), the
+notices this Emacs kept by SESSION's own key join those of the
+conversation, oldest first, the newest
+`drover-notices-conversation-limit' kept, those dropped warned of.
+Each moves once: none stays by the own key.  Return non-nil when some
+moved."
+  (when-let* ((engine-key (drover-session-engine-key session))
+              (own (drover-session-key session))
+              ((not (equal own engine-key)))
+              (table (drover--notices-table))
+              (waiting (seq-filter (lambda (notice) (equal (plist-get notice :instance) drover--notices-instance))
+                                   (gethash own table))))
+    (let ((kept (seq-remove (lambda (notice) (memq notice waiting)) (gethash own table)))
+          (moved (mapcar (lambda (notice)
+                           (let ((notice (copy-sequence notice)))
+                             (cl-remf notice :instance)
+                             (cl-remf notice :title)
+                             notice))
+                         waiting)))
+      (if kept (puthash own kept table) (remhash own table))
+      (puthash engine-key
+               (drover--notices-trim engine-key
+                                     (sort (append (gethash engine-key table) moved)
+                                           :key (lambda (notice) (plist-get notice :at)))
+                                     (drover-session-display-title session))
+               table)
+      (drover--notices-save)
+      t)))
+
+(defun drover--notices-waiting ()
+  "Return the keys of this Emacs's sessions whose notices wait for a conversation.
+Nil before the notices were read: none was given since."
+  (when (and (drover-layout-current-p drover--notices 'drover--notices)
+             (drover--notices-loaded drover--notices))
+    (let ((keys nil))
+      (maphash (lambda (key notices)
+                 (when (seq-some (lambda (notice) (equal (plist-get notice :instance) drover--notices-instance))
+                                 notices)
+                   (push key keys)))
+               (drover--notices-pending drover--notices))
+      keys)))
+
+(defun drover--notices-rekey-waiting ()
+  "Move the notices of the sessions that learnt their conversation to it.
+As backends report changes, and as Emacs exits, while the terminals and
+shells live: a session whose conversation is known gets the notices
+given it before, through its front end when that delivers notices
+itself (see `drover--notices-offer').  A session gone, or not knowing
+its conversation yet, keeps them waiting."
+  (dolist (key (drover--notices-waiting))
+    (drover-with-reporting "notices"
+      (when-let* ((session (drover-find (car key) (cdr key)))
+                  ((drover--notices-rekey session)))
+        (drover--notices-offer session)))))
 
 (defun drover--notices-claim (session text)
   "Return TEXT, a prompt going to SESSION, with the notices riding with it.
@@ -8463,7 +8595,7 @@ end would read them as its argument.  They wait for the next prompt."
           (string-prefix-p "/" (string-trim-left text))
           (not (drover-session-p session)))
       (cons text nil)
-    (let ((key (drover--conversation-key session)))
+    (let ((key (drover--notices-key session)))
       (if (null (gethash key (drover--notices-table)))
           (cons text nil)
         (drover--notices-offer session)

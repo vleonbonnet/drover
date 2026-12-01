@@ -1150,6 +1150,8 @@ A notice is no prompt.  It never starts a turn, and nothing that waits for the s
 
 Several pending notices go together, after the prompt, a blank line before each.  A prompt that begins with a slash carries none, a command or not: a command would read a notice as its argument.  They wait for the next prompt, unless the front end delivers them itself, as OpenCode's and Claude Code's do.  A prompt that fails keeps them pending.  At most 12 notices wait for one conversation, the newest, each 600 characters at most: past them the oldest is dropped, which a warning tells, and the agent learns how many went from a line before the oldest notice it gets.  The cost on OpenCode: a notice moves the session's activity time.
 
+A session that does not know its conversation yet keeps its notices until it does, then they go to the conversation, and from there as the table says: a Claude Code terminal before the CLI records its session, or an agent-shell shell before its agent started.  Drover looks again whenever a backend reports a change, whenever it looks at the session's notices, and when Emacs exits.  The terminals and shells end with Emacs, and drover numbers them anew after a restart, so a notice still waiting then is dropped, with a warning naming the session and the notice, rather than sent to another session.  The conversation's bound applies to the notices that join it.
+
 A front end that delivers notices itself tells drover so with =:notice= of =drover-register-backend=, as OpenCode's and Claude Code's backends do, and agent-shell's for a shell running Claude Code.
 
 *** The hooks of Claude Code

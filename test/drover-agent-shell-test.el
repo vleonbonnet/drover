@@ -760,7 +760,8 @@ UserPromptSubmit and PostToolBatch."
   (drover-agent-shell-test-with
     (drover-test-with-state
       (drover-agent-shell-test-with-submit
-        (let* ((drover-claude-code-notice-hooks t)
+        (let* ((kill-emacs-hook nil)
+               (drover-claude-code-notice-hooks t)
                (id "6c1f0a7e-0000-4000-8000-00000000000a")
                (shell (drover-agent-shell-test-shell 'claude-code "claude shell"))
                (session (with-current-buffer shell
@@ -774,10 +775,15 @@ UserPromptSubmit and PostToolBatch."
           (drover-agent-shell-test-initialize shell id)
           (setq session (drover-agent-shell-test-session shell))
           (should (equal (drover-session-engine-id session) id))
-          ;; Known, the notices of its conversation go to its file, held.
+          ;; Known, the shell's notices move to its conversation, and to its file, held.
+          (drover-agent-shell-test-emit shell 'init-finished)
+          (drover-changed-now)
+          (should-not (drover-notices-pending (cons 'agent-shell (drover-session-id session))))
+          (should (equal (drover-agent-shell-test-notice-file id) '("Fact one.")))
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one." . t))))
           (drover-notice session "Fact two.")
-          (should (equal (drover-agent-shell-test-notice-file id) '("Fact two.")))
-          (should (equal (drover-agent-shell-test-held session) '(("Fact two." . t))))
+          (should (equal (drover-agent-shell-test-notice-file id) '("Fact one." "Fact two.")))
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one." . t) ("Fact two." . t))))
           ;; A prompt drover sends carries none of them.
           (funcall send session "Go" nil)
           (should (equal (drover-agent-shell-test--calls-of 'agent-shell-insert)
@@ -853,6 +859,31 @@ finds the shell's file, and the notices held would never go."
           (drover-agent-shell-test-emit shell 'session-selected)
           (drover-notice session "Fact three.")
           (should (equal (drover-agent-shell-test-notice-file id) '("Fact three."))))))))
+
+(ert-deftest drover-agent-shell-test-notice-before-initialized ()
+  "A notice given a shell of Codex before it started goes with its first prompt, once.
+Before, it stayed by the shell's own key: once the shell told its
+session, drover looked only by its conversation, and never sent it."
+  (drover-agent-shell-test-with
+    (drover-test-with-state
+      (drover-agent-shell-test-with-submit
+        (let* ((kill-emacs-hook nil)
+               (id "019a0000-0000-7000-8000-00000000000d")
+               (shell (drover-agent-shell-test-shell 'codex "codex shell"))
+               (session (with-current-buffer shell
+                          (drover-agent-shell--setup t)
+                          (drover-session-at-point))))
+          (drover-notice session "Fact one.")
+          (should (equal (drover-agent-shell-test-held session) '(("Fact one."))))
+          (drover-agent-shell-test-initialize shell id)
+          (setq session (drover-agent-shell-test-session shell))
+          (should (equal (drover--conversation-key session) (cons 'codex id)))
+          (funcall (drover-backend-property 'agent-shell :send) session "Go" nil)
+          (funcall (drover-backend-property 'agent-shell :send) session "Again" nil)
+          (should (equal (drover-agent-shell-test--calls-of 'agent-shell-insert)
+                         (list (list :shell-buffer shell :text "Go\n\nFact one." :submit t :no-focus t)
+                               (list :shell-buffer shell :text "Again" :submit t :no-focus t))))
+          (should-not (drover--notices-waiting)))))))
 
 (ert-deftest drover-agent-shell-test-notice-other-engines ()
   "A shell of another engine gets its notices with the next prompt, the hooks on."

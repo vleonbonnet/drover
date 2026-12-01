@@ -940,6 +940,14 @@ noted, and their cancellations."
                               (if answer (list :text answer) (list :failure "no model answers")))
                  #'ignore))
          (funcall reply (list :asked (vconcat (reverse asked))))))
+      ("unlinked"
+       ;; Session ID tells no conversation yet, as a terminal before its
+       ;; CLI records one.
+       (let ((id (plist-get args :id)))
+         (drover-remote-agent--set id (drover-remote-agent--with (gethash id drover-remote-agent--sessions)
+                                                                 :engine-id nil)))
+       (drover-changed-now)
+       (funcall reply (list :ok t)))
       ("claude-notices"
        ;; Session ID shows the conversation CONVERSATION of Claude Code,
        ;; whose notices its hooks take when HOOKS: where their file is.

@@ -2773,6 +2773,38 @@ A refusal tells what the box or the cursor's line holds, bounded."
             (should (equal kill-ring '("Half a question")))
             (should (equal messages '("Archived empty")))))))))
 
+(ert-deftest drover-claude-code-ide-test-notice-before-the-session ()
+  "A notice given a terminal before the CLI records its session reaches that session's hooks once it is known.
+Before, it stayed by the terminal's own key: once its session was known,
+drover looked only by the conversation, and never sent it."
+  (drover-claude-code-ide-test-with
+    (drover-test-with-state
+      (let* ((kill-emacs-hook nil)
+             (drover-claude-code-notice-hooks t)
+             (terminal (drover-claude-code-ide-test-terminal "*claude* fresh"))
+             (session nil))
+        (with-current-buffer terminal
+          (setq-local ghostel--pid 4343))
+        (setq session (drover-claude-code-ide-test-session terminal))
+        (should-not (drover-session-engine-id session))
+        (drover-notice session "Fact one.")
+        ;; No conversation, no file: it waits, by the terminal's key.
+        (should-not (file-exists-p (drover-claude-code-notices-directory)))
+        (should (equal (drover--notices-waiting) (list (drover-session-key session))))
+        ;; The CLI records the session for the terminal's process; drover looks again as changes come.
+        (push '(4343 . "0f1e2d3c-aaaa-bbbb-cccc-0000000000ee") drover-claude-code-ide-test-pids)
+        (drover--notices-rekey-waiting)
+        (should-not (drover--notices-waiting))
+        (should-not (drover-notices-pending (drover-session-key session)))
+        (let ((file (drover-claude-code-notice-file "0f1e2d3c-aaaa-bbbb-cccc-0000000000ee")))
+          (should (equal (mapcar (lambda (notice) (alist-get 'text notice))
+                                 (alist-get 'notices (with-temp-buffer
+                                                       (insert-file-contents file)
+                                                       (json-parse-buffer :object-type 'alist :array-type 'list))))
+                         '("Fact one.")))
+          (should (plist-get (car (drover-notices-pending '(claude-code . "0f1e2d3c-aaaa-bbbb-cccc-0000000000ee")))
+                             :held)))))))
+
 (ert-deftest drover-claude-code-ide-test-scheduled-prompt ()
   "A scheduled prompt waits for an empty input box, then is pasted and submitted."
   (drover-claude-code-ide-test-with
