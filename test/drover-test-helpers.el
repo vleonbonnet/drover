@@ -270,6 +270,7 @@ PROPERTIES are more properties of `drover-register-backend', such as
          (drover-history-days nil)
          (drover-sort-activity-tolerance 60)
          (drover-changed-hook nil)
+         (drover-start-hook nil)
          (drover--closing nil)
          (drover--closing-saved nil)
          (drover--closing-deferred nil)
