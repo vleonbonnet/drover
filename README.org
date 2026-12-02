@@ -1199,7 +1199,7 @@ What stays impossible with Claude Code:
 
 A subagent of OpenCode that asks a question waits for you, and its parent does not know.  =drover-subagent-notice-mode= tells the parent: a notice, which starts no turn, says the subagent asks, quotes the question, and says the parent may answer it with =drover-session-answer= only if its own task settles the answer.  Otherwise the parent leaves it, and you answer it in drover, as before.  Permission requests are left to you.
 
-A parent that is idle reads the notice at its next prompt.  Once a question has waited =drover-subagent-notice-wake-delay= seconds (300 by default) unanswered while its parent is idle, drover wakes the parent with a prompt, which starts a turn carrying the notice.  Each question wakes its parent once.  Nil for that option tells the parent without ever waking it.  Questions told are kept in =subagent-questions.eld= of =drover-state-directory=, so a restart tells nothing again.  Only OpenCode's subagents of this host are followed.
+A parent that is idle reads the notice at its next prompt.  Once a question has waited =drover-subagent-notice-wake-delay= seconds (300 by default) unanswered while its parent is idle, drover wakes the parent with a prompt, which starts a turn carrying the notice.  Each question wakes its parent once.  Nil for that option tells the parent without ever waking it.  Questions told are kept in =subagent-questions.eld= of =drover-state-directory=, so a restart tells nothing again; a wake not yet due is armed anew after a restart, for a whole delay.  Only OpenCode's subagents of this host are followed.
 
 Drover turns the mode on as it starts.  To stop it, run =(drover-subagent-notice-mode -1)=.
 
