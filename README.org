@@ -1195,6 +1195,14 @@ What stays impossible with Claude Code:
 - A turn that calls no tool gets nothing until the next prompt.
 - An idle session gets nothing until you type in it, or drover sends it a prompt.
 
+** Subagent questions
+
+A subagent of OpenCode that asks a question waits for you, and its parent does not know.  =drover-subagent-notice-mode= tells the parent: a notice, which starts no turn, says the subagent asks, quotes the question, and says the parent may answer it with =drover-session-answer= only if its own task settles the answer.  Otherwise the parent leaves it, and you answer it in drover, as before.  Permission requests are left to you.
+
+A parent that is idle reads the notice at its next prompt.  Once a question has waited =drover-subagent-notice-wake-delay= seconds (300 by default) unanswered while its parent is idle, drover wakes the parent with a prompt, which starts a turn carrying the notice.  Each question wakes its parent once.  Nil for that option tells the parent without ever waking it.  Questions told are kept in =subagent-questions.eld= of =drover-state-directory=, so a restart tells nothing again.  Only OpenCode's subagents of this host are followed.
+
+Turn the mode on with =(add-hook 'drover-start-hook #'drover-subagent-notice-mode)=.
+
 ** Other hosts and phones
 
 Both ways work when you write on one host about a session another host runs.
