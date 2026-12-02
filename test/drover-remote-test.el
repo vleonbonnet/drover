@@ -3096,7 +3096,18 @@ open.  Batch Emacs reads processes anyway, so the test counts the runs."
       (drover-remote-test-synced 3)
       (should-not (seq-some (lambda (event) (string-prefix-p "greeted again" (nth 2 event)))
                             (drover-remote--peer-history (drover-remote--peer "agent"))))
-      (should (= (plist-get (drover-remote-test-stats) :subscriptions) 1)))))
+      ;; Subscribed once on the connection kept, the agent's, and never
+      ;; again there.  The election may first keep this host's own
+      ;; connection, whose greeting can come first, and subscribe there
+      ;; too before the agent's wins.
+      (let ((subscribed (seq-filter (lambda (event) (eq (nth 1 event) 'sub))
+                                    (drover-remote--peer-history (drover-remote--peer "agent")))))
+        (should-not (seq-some (lambda (event) (string-prefix-p "subscribed again" (nth 2 event))) subscribed))
+        (should (= (apply #'+ (mapcar (lambda (event) (nth 3 event))
+                                      (seq-filter (lambda (event)
+                                                    (string-prefix-p "kept the connection it dialed" (nth 2 event)))
+                                                  subscribed)))
+                   1))))))
 
 ;;;; Showing a session of a peer
 
