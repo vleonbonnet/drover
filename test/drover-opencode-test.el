@@ -434,8 +434,8 @@ PROJECTS defaults to `drover-opencode-test-projects'."
       (should (equal (drover-session-parent session) "ses_0"))
       (should (eq (drover-session-status session) 'waiting))
       (should (equal (drover-session-requests session)
-                     '((:kind permission :summary "bash: make test")
-                       (:kind question :summary "Which branch?"))))
+                     '((:kind permission :summary "bash: make test" :id "per_1")
+                       (:kind question :summary "Which branch?" :id "frm_1"))))
       (should (eql (drover-session-since session) 100.5))
       ;; Its turns' activity, not the service's time of its last change.
       (should (eql (drover-session-updated session) 120.25))
