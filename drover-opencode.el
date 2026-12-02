@@ -1373,13 +1373,24 @@ The backend's :delete, which confirms (:delete-confirms)."
   (opencode-session-delete (drover-session-id session) then (drover-opencode--else else)))
 
 (defun drover-opencode--describe-field (field)
-  "Return FIELD, of a form, as the backend's :requests tells it."
+  "Return FIELD, of a form, as the backend's :requests tells it.
+Its :title is its header, else its question; its :description, the
+question, when the header is the title, and its :body, the Markdown
+that comes before the question, bounded where it is taken in."
   (let-alist field
-    (list :key (and (stringp .key) .key)
-          :type (if (member .type '("string" "multiselect" "boolean" "number" "integer")) .type "string")
-          :title (drover-bound-line (format "%s" (or .title .description .key "")))
-          :options (seq-take (seq-filter #'stringp (opencode--field-options field)) 50)
-          :custom (and (or .custom (null .options)) t))))
+    (let* ((title (drover-bound-line (format "%s" (or .title .description .key ""))))
+           (description (and (stringp .description)
+                             (not (string-blank-p .description))
+                             (string-trim (drover-bound-text .description))))
+           (body (drover-bound-question-body .body)))
+      (list :key (and (stringp .key) .key)
+            :type (if (member .type '("string" "multiselect" "boolean" "number" "integer")) .type "string")
+            :title title
+            :description (and description (not (equal description title)) description)
+            :body (car body)
+            :body-cut (cdr body)
+            :options (seq-take (seq-filter #'stringp (opencode--field-options field)) 50)
+            :custom (and (or .custom (null .options)) t)))))
 
 (defun drover-opencode--describe-requests ()
   "Return the requests the session of the current buffer waits on, as data.

@@ -291,6 +291,30 @@ came after: the accessors of today read past its end."
     (should (eq (drover-bound-lines tooltip) tooltip)))
   (should (equal (drover-bound-lines "a\rb\nc") "a\rb\nc")))
 
+(ert-deftest drover-robustness-test-bound-question-body ()
+  "A question's body keeps several paragraphs whole, and tells its whole length once cut."
+  (should-not (drover-bound-question-body nil))
+  (should-not (drover-bound-question-body 42))
+  (should-not (drover-bound-question-body " \n\t\n "))
+  (let ((body (concat "## Context\n\n" (mapconcat (lambda (n) (format "Paragraph %d. %s" n (make-string 400 ?w)))
+                                                   (number-sequence 1 8) "\n\n")
+                      "\n\n| Way | Cost |\n|---|---|\n| Left | low |")))
+    ;; Eight paragraphs and a table: whole, trimmed, nothing said cut.
+    (should (equal (drover-bound-question-body (concat "\n  " body "\n\n")) (cons body nil))))
+  (let* ((huge (concat "Start " (make-string 500000 ?x)))
+         (start (float-time))
+         (bounded (drover-bound-question-body huge)))
+    (should (< (- (float-time) start) 0.05))
+    (should (length= (car bounded) (1+ drover-question-body-limit)))
+    (should (string-suffix-p "x…" (car bounded)))
+    (should (length= huge (cdr bounded)))
+    ;; A body cut already, as a peer receives it, is not cut again.
+    (should (equal (drover-bound-question-body (car bounded)) (cons (car bounded) nil))))
+  (let* ((lines (mapconcat #'number-to-string (number-sequence 1 500) "\n"))
+         (bounded (drover-bound-question-body lines)))
+    (should (string-suffix-p (format "\n%d…" drover-question-body-lines) (car bounded)))
+    (should (length= lines (cdr bounded)))))
+
 (ert-deftest drover-robustness-test-records-bounded ()
   "Records are bounded as drover takes them in, the backend's own left alone."
   (let* ((title (concat "Fix the build\n" (make-string 500000 ?x)))

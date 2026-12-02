@@ -3572,6 +3572,48 @@ Return a function telling how many times the backend called back."
           (outcome "form_1" '(:answer (("q0" . "Up"))))
           (should (equal (car outcomes) "no such request pending")))))))
 
+(ert-deftest drover-opencode-test-requests-tell-question-bodies ()
+  "A question's fields tell their header, their question and their Markdown body, bounded."
+  (drover-opencode-test-with-session
+    (let* ((requests nil)
+           (huge (concat "## Why\n\n" (make-string 30000 ?x)))
+           (form `((id . "form_1")
+                   (metadata (kind . "question"))
+                   (fields ((key . "q0") (type . "string") (title . "Way")
+                            (description . "Which way should the fix go?")
+                            (body . "\n## Context\n\nThe fix can go **left** or right.\n\n| Way | Cost |\n|---|---|\n| Left | low |\n")
+                            (options ((label . "Left") (value . "left"))) (custom . t))
+                           ((key . "q1") (type . "string") (title . "Notes") (description . "Anything else?")
+                            (body . ,huge) (custom . t))
+                           ((key . "q2") (type . "string") (description . "Which name?"))
+                           ((key . "q3") (type . "string") (title . "Plain") (body . "  \n "))))))
+      (with-current-buffer buffer
+        (setq-local opencode-pending-permissions nil)
+        (setq-local opencode-pending-forms
+                    (list (list :id "form_1" :form form :index 0 :answers (make-vector 4 nil)))))
+      (cl-letf (((symbol-function 'opencode--sync-requests)
+                 (lambda (callback) (funcall callback))))
+        (drover-backend-call session :requests (lambda (value) (setq requests value))))
+      (pcase-let ((`(,way ,notes ,name ,plain) (plist-get (car requests) :fields)))
+        (should (equal (plist-get way :title) "Way"))
+        (should (equal (plist-get way :description) "Which way should the fix go?"))
+        (should (equal (plist-get way :body)
+                       "## Context\n\nThe fix can go **left** or right.\n\n| Way | Cost |\n|---|---|\n| Left | low |"))
+        (should-not (plist-get way :body-cut))
+        (should (equal (plist-get way :options) '("Left")))
+        ;; A body past the bound is cut where drover takes it in, its whole length told.
+        (should (length= (plist-get notes :body) (1+ drover-question-body-limit)))
+        (should (string-suffix-p "x…" (plist-get notes :body)))
+        (should (length= huge (plist-get notes :body-cut)))
+        ;; Without a header, the question is the title, told once.
+        (should (equal (plist-get name :title) "Which name?"))
+        (should-not (plist-get name :description))
+        (should-not (plist-get name :body))
+        ;; A blank body is none.
+        (should (equal (plist-get plain :title) "Plain"))
+        (should-not (plist-get plain :body))
+        (should-not (plist-get plain :body-cut))))))
+
 (ert-deftest drover-opencode-test-session-opened-unseen ()
   "A session without a buffer is opened, undisplayed, to take options and prompts."
   (drover-opencode-test-with-session

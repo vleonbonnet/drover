@@ -3453,6 +3453,41 @@ early when PEER falls silent or a key is typed (see
     (let ((outcome (drover-remote--await peer (lambda () answer) timeout)))
       (or answer (list nil outcome)))))
 
+(defun drover-remote--decode-body (body told)
+  "Return BODY, a question's body received, and its length TOLD, as (BODY . WHOLE).
+BODY is bounded as this host bounds bodies (see
+`drover-bound-question-body'); WHOLE is the length of the whole body,
+the larger of TOLD, the length its owner tells when it cut it, and of
+BODY as received when this host cut it again, or nil when nothing was
+cut.  Nil when BODY is not a string or is blank."
+  (when-let* ((bounded (drover-bound-question-body body)))
+    (let ((told (and (natnump told) (length< (car bounded) told) told)))
+      (cons (car bounded)
+            (if (and told (cdr bounded)) (max told (cdr bounded)) (or told (cdr bounded)))))))
+
+(defun drover-remote--decode-field (field)
+  "Return FIELD, of a question received, checked and bounded, or nil.
+A field of an older owner tells neither :description nor :body: its
+:title is then its header, else its question."
+  (when-let* (((and (consp field) (keywordp (car field))))
+              (key (drover-remote--line (plist-get field :key) 64)))
+    (let* ((title (or (drover-remote--line (plist-get field :title)) key))
+           (description (let ((text (drover-remote--text (plist-get field :description))))
+                          (and text (not (string-blank-p text)) (string-trim text))))
+           (body (drover-remote--decode-body (plist-get field :body) (plist-get field :body-cut)))
+           (options (plist-get field :options)))
+      (list :key key
+            :type (let ((type (plist-get field :type)))
+                    (if (member type '("string" "multiselect" "boolean" "number" "integer"))
+                        type "string"))
+            :title title
+            :description (and description (not (equal description title)) description)
+            :body (car body)
+            :body-cut (cdr body)
+            :options (and (vectorp options)
+                          (seq-keep (lambda (item) (drover-remote--line item 200)) (seq-take options 50)))
+            :custom (eq (plist-get field :custom) t)))))
+
 (defun drover-remote--decode-requests (data)
   "Return the requests DATA, received, tells, checked and bounded, oldest first."
   (cl-flet ((strings (value limit)
@@ -3470,17 +3505,7 @@ early when PEER falls silent or a key is typed (see
                                  :choices (seq-filter (lambda (choice) (member choice '("once" "always" "reject")))
                                                       (strings (plist-get request :choices) 3))
                                  :fields (delq nil
-                                               (mapcar (lambda (field)
-                                                         (when-let* (((and (consp field) (keywordp (car field))))
-                                                                     (key (drover-remote--line (plist-get field :key) 64)))
-                                                           (list :key key
-                                                                 :type (let ((type (plist-get field :type)))
-                                                                         (if (member type '("string" "multiselect" "boolean"
-                                                                                            "number" "integer"))
-                                                                             type "string"))
-                                                                 :title (or (drover-remote--line (plist-get field :title)) key)
-                                                                 :options (strings (plist-get field :options) 50)
-                                                                 :custom (eq (plist-get field :custom) t))))
+                                               (mapcar #'drover-remote--decode-field
                                                        (seq-take (or (and (vectorp (plist-get request :fields))
                                                                           (plist-get request :fields))
                                                                      [])
@@ -3488,7 +3513,9 @@ early when PEER falls silent or a key is typed (see
                        (seq-take data 20))))))
 
 (defun drover-remote--encode-requests (requests)
-  "Return REQUESTS, as a backend's :requests tells them, as they travel."
+  "Return REQUESTS, as a backend's :requests tells them, as they travel.
+A field's :description, :body and :body-cut travel only when it has
+them: an older peer reads none of them."
   (vconcat
    (mapcar (lambda (request)
              (list :id (format "%s" (plist-get request :id))
@@ -3497,19 +3524,93 @@ early when PEER falls silent or a key is typed (see
                    :detail (or (drover-remote--plain (plist-get request :detail)) :false)
                    :choices (vconcat (plist-get request :choices))
                    :fields (vconcat (mapcar (lambda (field)
-                                              (list :key (or (plist-get field :key) "")
-                                                    :type (or (plist-get field :type) "string")
-                                                    :title (or (drover-remote--plain (plist-get field :title)) "")
-                                                    :options (vconcat (plist-get field :options))
-                                                    :custom (if (plist-get field :custom) t :false)))
+                                              (append
+                                               (list :key (or (plist-get field :key) "")
+                                                     :type (or (plist-get field :type) "string")
+                                                     :title (or (drover-remote--plain (plist-get field :title)) ""))
+                                               (when-let* ((description (drover-remote--plain (plist-get field :description))))
+                                                 (list :description description))
+                                               (when-let* ((body (drover-remote--plain (plist-get field :body))))
+                                                 (list :body body))
+                                               (when (natnump (plist-get field :body-cut))
+                                                 (list :body-cut (plist-get field :body-cut)))
+                                               (list :options (vconcat (plist-get field :options))
+                                                     :custom (if (plist-get field :custom) t :false))))
                                             (plist-get request :fields)))))
            (seq-take (seq-filter #'consp requests) 20))))
+
+(defconst drover-remote-request-buffer "*drover request*"
+  "Name of the buffer showing what a question of another host's session asks.")
+
+(define-derived-mode drover-remote-request-mode special-mode "Drover request"
+  "What a question of a session of another host asks, as its host tells it.
+It shows while the minibuffer reads the answer, from which
+\\[scroll-other-window] scrolls it."
+  (visual-line-mode 1)
+  (drover-remote--remap-headings))
+
+(defun drover-remote--request-text (request host)
+  "Return what the question REQUEST, of a session of HOST, asks, as text.
+Each field comes under its header, as opencode.el shows a question: its
+body rendered as OpenCode's buffers render Markdown, a line saying so
+when its host cut it, its question, then its options."
+  (concat
+   (drover-face (format "%s (%s)" (plist-get request :title) host) 'drover-heading) "\n"
+   (mapconcat
+    (lambda (field)
+      (let ((body (plist-get field :body))
+            (whole (plist-get field :body-cut))
+            (question (plist-get field :description))
+            (options (plist-get field :options)))
+        (concat
+         "\n" (drover-face (plist-get field :title) 'drover-heading) "\n"
+         (and body (concat "\n" (drover-remote--markdown body) "\n"))
+         (and whole (concat (drover-face (format "[The rest of the body is cut: it has %d characters in all]" whole)
+                                         'drover-dim)
+                            "\n"))
+         (and question (concat "\n❓ " question "\n"))
+         (and options (concat "\n" (mapconcat (lambda (option) (concat "  • " option "\n")) options "")))
+         (and options (plist-get field :custom) (drover-face "  Another answer may be typed\n" 'drover-dim)))))
+    (plist-get request :fields) "")))
+
+(defun drover-remote--fit-request-window (window)
+  "Fit WINDOW to the request it shows, half of its frame at most."
+  (fit-window-to-buffer window (max window-min-height (/ (frame-height (window-frame window)) 2))))
+
+(defun drover-remote--show-request (request host)
+  "Show what the question REQUEST, of a session of HOST, asks; return the window.
+Only when one of its fields tells more than its header, a body or a
+question, which its prompt in the minibuffer tells no more than a line
+of: nil otherwise, or when no window shows it."
+  (when (seq-some (lambda (field) (or (plist-get field :body) (plist-get field :description)))
+                  (plist-get request :fields))
+    (let ((buffer (get-buffer-create drover-remote-request-buffer)))
+      (with-current-buffer buffer
+        (drover-remote-request-mode)
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert (drover-remote--request-text request host)))
+        (goto-char (point-min)))
+      (display-buffer buffer '((display-buffer-reuse-window display-buffer-below-selected)
+                               (window-height . drover-remote--fit-request-window)
+                               (inhibit-same-window . t))))))
+
+(defun drover-remote--close-request (window)
+  "Close WINDOW, which showed a question as it was answered, and kill its buffer."
+  (let ((buffer (get-buffer drover-remote-request-buffer)))
+    (when (and (window-live-p window) (eq (window-buffer window) buffer))
+      (quit-restore-window window))
+    (when (buffer-live-p buffer)
+      (kill-buffer buffer))))
 
 (defun drover-remote--read-answer (request host)
   "Read the answer to REQUEST, of a session of HOST.
 As the action \"answer\" sends it: return a plist of :request and
 :decision, for a permission, or :answer, for a question, a vector of
-[KEY VALUE]."
+[KEY VALUE].  A question whose fields tell a body or a question shows
+them in a window meanwhile (see `drover-remote--show-request'), and
+each prompt tells its field's header and the first line of its
+question."
   (let ((title (format "%s (%s)" (plist-get request :title) host)))
     (if (eq (plist-get request :kind) 'permission)
         (list :request (plist-get request :id)
@@ -3518,23 +3619,30 @@ As the action \"answer\" sends it: return a plist of :request and
                                                         "once")
                                          (or (plist-get request :choices) '("once" "always" "reject"))
                                          nil t nil nil "once"))
-      (list :request (plist-get request :id)
-            :answer
-            (vconcat
-             (delq nil
-                   (mapcar (lambda (field)
-                             (let* ((prompt (format "%s · %s: " title (plist-get field :title)))
-                                    (options (plist-get field :options))
-                                    (value (pcase (plist-get field :type)
-                                             ("multiselect" (vconcat (completing-read-multiple prompt options)))
-                                             ("boolean" (if (y-or-n-p (concat (string-remove-suffix ": " prompt) "? "))
-                                                            t :false))
-                                             ((or "number" "integer") (read-number prompt))
-                                             (_ (if options
-                                                    (completing-read prompt options nil (not (plist-get field :custom)))
-                                                  (read-string prompt))))))
-                               (and value (not (equal value "")) (vector (plist-get field :key) value))))
-                           (plist-get request :fields))))))))
+      (let* ((window (drover-remote--show-request request host))
+             (minibuffer-scroll-window (if (window-live-p window) window minibuffer-scroll-window)))
+        (unwind-protect
+            (list :request (plist-get request :id)
+                  :answer
+                  (vconcat
+                   (seq-keep (lambda (field)
+                               (let* ((question (drover-bound-line (plist-get field :description)))
+                                      (prompt (format "%s · %s%s: " title (plist-get field :title)
+                                                      (if question (concat " — " question) "")))
+                                      (options (plist-get field :options))
+                                      (value (pcase (plist-get field :type)
+                                               ("multiselect" (vconcat (completing-read-multiple prompt options)))
+                                               ("boolean" (if (y-or-n-p (concat (string-remove-suffix
+                                                                                 "?" (string-remove-suffix ": " prompt))
+                                                                                "? "))
+                                                              t :false))
+                                               ((or "number" "integer") (read-number prompt))
+                                               (_ (if options
+                                                      (completing-read prompt options nil (not (plist-get field :custom)))
+                                                    (read-string prompt))))))
+                                 (and value (not (equal value "")) (vector (plist-get field :key) value))))
+                             (plist-get request :fields))))
+          (drover-remote--close-request window))))))
 
 (defun drover-remote--respond (name session)
   "Answer the oldest request of SESSION, a session of the peer NAME, here.
@@ -8247,6 +8355,10 @@ Its reason (\"killed\") then makes way for a line saying so.")
 drover's sessions act on it through its host."
   (setq-local drover-session-at-point-function #'drover-remote--shown-session)
   (setq-local revert-buffer-function #'drover-remote--revert)
+  (drover-remote--remap-headings))
+
+(defun drover-remote--remap-headings ()
+  "Show the Markdown headings of the current buffer as opencode.el's buffers do."
   (when (bound-and-true-p opencode-remap-headings)
     (dolist (face '(markdown-ts-heading-1 markdown-ts-heading-2 markdown-ts-heading-3
                                           markdown-ts-heading-4 markdown-ts-heading-5 markdown-ts-heading-6

@@ -369,6 +369,15 @@ host travels within the same bound (see
   "Lines at most of the work a record tells its ended turn left running.
 See `drover-session-background'.")
 
+(defconst drover-question-body-limit 10000
+  "Characters at most of the body of a question that drover takes in.
+A body is the Markdown an agent gives a question with what the user
+needs to answer it: several paragraphs, lists or a table.")
+
+(defconst drover-question-body-lines 200
+  "Lines at most of the body of a question that drover takes in.
+See `drover-question-body-limit'.")
+
 (defun drover--unbounded-line-p (string &optional limit)
   "Return non-nil when STRING is longer than LIMIT characters, or is not one line.
 LIMIT defaults to `drover-line-limit'."
@@ -433,6 +442,19 @@ begins with one.  STRING is returned itself when within both."
       (cond ((not cut) text)
             (tail (concat "…" (string-trim-left text)))
             (t (concat (string-trim-right text) "…"))))))
+
+(defun drover-bound-question-body (string)
+  "Return STRING, the Markdown body of a question, bounded, as (BODY . WHOLE).
+BODY is STRING trimmed, cut to `drover-question-body-lines' lines and
+`drover-question-body-limit' characters, ending in an ellipsis when
+cut; WHOLE is then the length of STRING, so that what shows it can say
+how much was cut, and nil when BODY is STRING whole.  Nil when STRING
+is not a string or is blank."
+  (when (and (stringp string) (not (string-blank-p string)))
+    (let ((body (drover-bound-text string drover-question-body-lines drover-question-body-limit)))
+      (cons (string-trim body)
+            ;; A body cut by its host already is cut to itself again.
+            (and (not (string= body string)) (length string))))))
 
 (defun drover-bound-lines (text &optional lines)
   "Return TEXT cut to LINES lines of at most `drover-line-limit' characters each.
@@ -2116,9 +2138,15 @@ PROPERTIES is a plist of:
              permission its :choices, among \"once\", \"always\" and
              \"reject\"; a question its :fields, plists of :key,
              :type (\"string\", \"multiselect\", \"boolean\",
-             \"number\" or \"integer\"), :title, :options, the
-             labels offered, and :custom, non-nil when another answer
-             may be typed.  For the hosts acting on this one's sessions.
+             \"number\" or \"integer\"), :title, a line, the field's
+             header, else its question; :description, the question it
+             asks when :title is not it, a text, or nil; :body, the
+             Markdown that comes before the question, as
+             `drover-bound-question-body' bounds it, or nil, and
+             :body-cut, the length of the whole body when :body is cut;
+             :options, the labels offered, and :custom, non-nil when
+             another answer may be typed.  For the hosts acting on this
+             one's sessions.
  :answer     Function of a session, the :id of one of its requests, an
              ANSWER, THEN and ELSE, answering it without asking the
              user: ANSWER is a plist (:decision CHOICE) for a

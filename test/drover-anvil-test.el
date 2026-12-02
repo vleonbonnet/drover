@@ -651,14 +651,26 @@ prompt is told scheduled by an agent alone."
                                                      :requests '((:kind question :summary "Pick")))) nil
     (setq drover-anvil-test-requests
           '(("a" (:id "q1" :kind question :title "Pick one"
-                  :fields ((:key "choice" :type "string" :title "Which" :options ("x" "y") :custom nil))))))
+                  :fields ((:key "choice" :type "string" :title "Which" :options ("x" "y") :custom nil)
+                           (:key "why" :type "string" :title "Why" :description "Why this one?"
+                            :body "## Context\n\nThe **x** way is cheap." :custom t)
+                           (:key "notes" :type "string" :title "Notes" :body "Cut here…" :body-cut 25000
+                            :custom t))))))
     (let ((answer (drover-anvil-test-json (drover-anvil--tool-session "fake/a"))))
       (should (equal (alist-get 'reply answer) "Reply of a"))
       (should (equal (alist-get 'prompt answer) "Prompt of a"))
       (should (equal (alist-get 'model answer) "Opus"))
-      (let ((request (car (alist-get 'pending_requests answer))))
+      (let* ((request (car (alist-get 'pending_requests answer)))
+             (fields (alist-get 'fields request)))
         (should (equal (alist-get 'id request) "q1"))
-        (should (equal (alist-get 'options (car (alist-get 'fields request))) '("x" "y")))))))
+        (should (equal (alist-get 'options (car fields)) '("x" "y")))
+        (should-not (assq 'body (car fields)))
+        ;; A question's question and its body, the whole body's length when cut.
+        (should (equal (alist-get 'description (nth 1 fields)) "Why this one?"))
+        (should (equal (alist-get 'body (nth 1 fields)) "## Context\n\nThe **x** way is cheap."))
+        (should-not (assq 'body_cut (nth 1 fields)))
+        (should (equal (alist-get 'body (nth 2 fields)) "Cut here…"))
+        (should (eql (alist-get 'body_cut (nth 2 fields)) 25000))))))
 
 (ert-deftest drover-anvil-test-read-later-without-waiting-client ()
   "A recap arriving later is the answer of a job, which drover-job returns once there."

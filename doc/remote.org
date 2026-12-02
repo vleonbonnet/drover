@@ -1586,3 +1586,40 @@ The holder found takes the task's writes one at a time as requests =task-write=,
 ** Tests
 
 =drover-task-remote-test-headings-here-or-asker=, two Emacs: written here when this host holds the heading, nothing asked; on the peer that asked when it holds it, =heading= then =task-write=; held nowhere, kept.  =drover-task-remote-test-headings-third-peer=, three Emacs: the peer that asked a viewer like the phone's app, telling =viewer=, =task= and =fanout= alone, never asked; the write kept until the holder connects, an agent with no backend telling =viewer= (=DROVER_AGENT_BARE=), its file found through its ID locations, which takes it, and the next at once, granting =act=; it is not subscribed to, and loaded neither the list, notifications nor fan-outs.  =drover-task-remote-test-headings-older-peer=: a peer that asked, without =headings=, gets the write unasked.  =drover-task-remote-test-write-for-another=: what a holder takes for another host; =drover-remote-test-writes-wait-for-the-peer=: the queue, its retries, its limit, and version 1 read by task.  The tests start agents beside the first with =drover-remote-test-start-another=.  =drover-remote-test-writes-in-order=: one delivery at a time, in the order the writes were made, however it starts.  =drover-task-remote-test-fanout-fresh-compare-keep= failed on Core in about one run of two: the writes were sent and written in order, but the owner, keeping attempt 2, could not remove the worktrees of the others (=Device or resource busy=), the comparison reading their trees as the removal ran, so the note kept their properties.  A fan-out kept reads no attempt that goes, and a worktree is removed once no command of drover runs in it (=drover-command-running-in-p=, =drover-task-remove-wait=, 30 s at most; =drover-task-test-removal-waits-for-commands=).
+
+* A question's body, as built
+
+OpenCode's =question= tool gives each question an optional Markdown =body=: the context the user needs to answer it, several paragraphs, lists or a table.  Claude 5 models may write that context in a progress update, a note for the user before a tool call, of which the user sees only a summary of a sentence or two; the body carries it to the user whole.  The service carries it on the field that asks the question, beside =title=, the question's short header, and =description=, the question itself; generic forms may carry it too.  Until then a host told a peer only a field's =title=, its header, else its question: a viewer answering from its minibuffer or from the phone read the header and the options, and neither the question nor its context.
+
+** The protocol, compatible
+
+The answer to the request =requests= gains three members in a question's field, each present only when the field has it:
+
+| Member        | Value                                                                                                                        | Bound, where the host takes it in and again where a peer receives it          |
+|---------------+------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------|
+| =description= | the question the field asks, when =title= is its header rather than the question; a field without a header has its question as =title=, and no =description= | =drover-text-lines= (40) lines, =drover-text-limit= (4000) characters          |
+| =body=        | the Markdown that comes before the question, trimmed                                                                         | =drover-question-body-lines= (200) lines, =drover-question-body-limit= (10000) characters, ending in =…= when cut |
+| =body-cut=    | the length of the whole body, in characters, when =body= is cut                                                              | a natural number larger than =body='s length                                   |
+
+#+begin_example
+  {"key": "q0", "type": "string", "title": "Way",
+   "description": "Which way should the fix go?",
+   "body": "## Context\n\nThe fix can go **left**, which is cheap, or right.",
+   "options": ["Left", "Right"], "custom": true}
+#+end_example
+
+The version stays 1, and no capability tells the members: an older peer reads the members it knows and leaves the others, and a newer one reads a field without them as before, its =title= its header, else its question.  So a host of an older drover shows a newer viewer what it showed before, and a newer host shows an older viewer, a desktop or a phone, its headers and options as before.  =title= keeps its meaning for the older peers: the header, else the question.
+
+The host takes a field in through =drover-opencode--describe-field=, which bounds the body with =drover-bound-question-body= and keeps the whole length when it cuts it.  A peer checks and bounds each member again (=drover-remote--decode-field=, =drover-remote--decode-body=): a body or a question that is not a string, or blank, is none; a =body-cut= that is not a natural number larger than the body is dropped; a body that this host's bound cuts again, as one from a host of a larger bound, takes as its whole length the larger of the one told and the one received.  The Anvil tool =drover-session= tells agents the same, as =description=, =body= and =body_cut=.
+
+** The viewer
+
+=A= on a question of another host's session reads the answer in the minibuffer as before, and first shows the question in =*drover request*=, below the selected window, at most half the frame: for each field, its header, its body rendered as OpenCode's buffers render Markdown (=drover-remote--markdown=, plain text where markdown-ts cannot fontify it), a line =[The rest of the body is cut: it has N characters in all]= when its host cut it, the question after =❓=, then the options.  The order is opencode.el's for a question's block (=opencode-format-questions=).  Each prompt tells the field's header and the first line of its question, =Questions (core) · Way — Which way should the fix go?: =, and =C-M-v= scrolls the window from the minibuffer (=minibuffer-scroll-window=).  The window closes and its buffer goes once the answer is read, or the reading quits.  A question whose fields tell neither a body nor a question shows no window.
+
+** The phone
+
+The phone answers an OpenCode question on the form its service tells through the relay, and reads the field's =body= there itself; it answers other requests from =requests=, as above.  Both cards show a field's header, its body rendered as Markdown, a line when the body is cut, its question, then its options (=drover-android=).
+
+** Tests
+
+=drover-robustness-test-bound-question-body= keeps eight paragraphs and a table whole, and cuts 500 kB, or 500 lines, telling the whole length.  =drover-opencode-test-requests-tell-question-bodies= describes a question's fields: header, question and body, a body past the bound cut and its length told, a field without a header telling its question once, a blank body none.  =drover-remote-test-question-body-travels= checks the JSON a phone receives, members present only when the field has them, and what a host keeps; then hostile members, a body cut again, and an older owner's field.  =drover-remote-test-question-shows-its-body= checks what the window shows, in order, the prompts, and that the window and its buffer go; a question of headers alone shows none.  =drover-remote-test-answer-question-with-body= asks the agent's fake session a question of two fields, the second's body cut by its owner, shows it here through =drover-respond= and answers it there.  =drover-anvil-test-read-with-recap-and-requests= reads the members through the tool.

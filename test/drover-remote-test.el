@@ -2427,6 +2427,142 @@ leading back to what holds it would print it again from each."
                            (drover-remote-test-wait (lambda () (null (drover-session-requests (drover-remote-test-session "s1")))))
                            (should (eq (drover-session-status (drover-remote-test-session "s1")) 'working))))
 
+(ert-deftest drover-remote-test-question-body-travels ()
+  "A question's header, question and body travel to a peer, bounded there; an older owner's fields read as before."
+  (skip-unless (drover-remote-test--available-p))
+  (let* ((requests (list (list :id "form_1" :kind 'question :title "Questions"
+                               :fields (list (list :key "q0" :type "string" :title "Way"
+                                                   :description "Which way should the fix go?"
+                                                   :body "## Context\n\nThe fix can go **left**."
+                                                   :body-cut nil :options '("Left" "Right") :custom t)
+                                             (list :key "q1" :type "string" :title "Notes" :description nil
+                                                   :body "Cut here…" :body-cut 25000 :options nil :custom t)
+                                             (list :key "q2" :type "string" :title "Name" :options nil :custom t)))))
+         (bytes (spyglass-channel-encode (list :requests (drover-remote--encode-requests requests))))
+         (json (json-parse-string (decode-coding-string bytes 'utf-8) :object-type 'alist :false-object :false))
+         (fields (append (alist-get 'fields (aref (alist-get 'requests json) 0)) nil)))
+    ;; As a phone receives them: the members a field has, and no others.
+    (should (equal (mapcar (lambda (field) (mapcar #'car field)) fields)
+                   '((key type title description body options custom)
+                     (key type title body body-cut options custom)
+                     (key type title options custom))))
+    ;; As a host keeps them.
+    (let ((decoded (plist-get (car (drover-remote--decode-requests
+                                    (plist-get (spyglass-channel-decode bytes) :requests)))
+                              :fields)))
+      (should (equal (nth 0 decoded)
+                     '(:key "q0" :type "string" :title "Way" :description "Which way should the fix go?"
+                       :body "## Context\n\nThe fix can go **left**." :body-cut nil :options ("Left" "Right") :custom t)))
+      (should (equal (plist-get (nth 1 decoded) :body) "Cut here…"))
+      (should (eql (plist-get (nth 1 decoded) :body-cut) 25000))
+      (should-not (plist-get (nth 2 decoded) :description))
+      (should-not (plist-get (nth 2 decoded) :body))))
+  ;; What a peer sends is checked and bounded again; an older owner's field tells its title alone.
+  (let ((fields (plist-get (car (drover-remote--decode-requests
+                                 (vector (list :id "f" :kind "question" :title "Q"
+                                               :fields (vector (list :key "a" :type "string" :title "A" :body 42
+                                                                     :body-cut -3 :description [1])
+                                                               (list :key "b" :type "string" :title "B"
+                                                                     :body (make-string 50000 ?x) :body-cut 30000)
+                                                               (list :key "c" :type "string" :title "C"
+                                                                     :body "short" :body-cut "many")
+                                                               (list :key "d" :type "string" :title "Same"
+                                                                     :description " Same\n")
+                                                               (list :key "e" :type "string" :title "Which way?"
+                                                                     :options ["Left"] :custom t)
+                                                               (list :key "f" :type "string" :title "F"
+                                                                     :body (concat (make-string drover-question-body-limit ?y) "…")
+                                                                     :body-cut 30000))))))
+                           :fields)))
+    (should-not (plist-get (nth 0 fields) :body))
+    (should-not (plist-get (nth 0 fields) :body-cut))
+    (should-not (plist-get (nth 0 fields) :description))
+    (should (length= (plist-get (nth 1 fields) :body) (1+ drover-question-body-limit)))
+    (should (eql (plist-get (nth 1 fields) :body-cut) 50000))
+    (should (equal (plist-get (nth 2 fields) :body) "short"))
+    (should-not (plist-get (nth 2 fields) :body-cut))
+    (should-not (plist-get (nth 3 fields) :description))
+    (should (equal (nth 4 fields) '(:key "e" :type "string" :title "Which way?" :description nil
+                                    :body nil :body-cut nil :options ("Left") :custom t)))
+    ;; A body its owner cut is the same here, its whole length the owner's.
+    (should (equal (plist-get (nth 5 fields) :body) (concat (make-string drover-question-body-limit ?y) "…")))
+    (should (eql (plist-get (nth 5 fields) :body-cut) 30000))))
+
+(ert-deftest drover-remote-test-question-shows-its-body ()
+  "Answering another host's question shows each field's body and question before its options, then closes them."
+  (skip-unless (drover-remote-test--available-p))
+  (let ((request (list :id "form_1" :kind 'question :title "Questions"
+                       :fields (list (list :key "q0" :type "string" :title "Way"
+                                           :description "Which way should the fix go?"
+                                           :body "## Context\n\nThe fix can go **left**, which is cheap."
+                                           :options '("Left" "Right") :custom t)
+                                     (list :key "q1" :type "string" :title "Notes"
+                                           :body "Cut here…" :body-cut 25000 :custom t))))
+        (asked nil))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (prompt _collection &rest _)
+                 (push (list prompt
+                             (with-current-buffer drover-remote-request-buffer
+                               (buffer-substring-no-properties (point-min) (point-max)))
+                             (and (window-live-p minibuffer-scroll-window)
+                                  (buffer-name (window-buffer minibuffer-scroll-window))))
+                       asked)
+                 "Left"))
+              ((symbol-function 'read-string)
+               (lambda (prompt &rest _) (push (list prompt) asked) "None")))
+      (should (equal (drover-remote--read-answer request "Core")
+                     '(:request "form_1" :answer [["q0" "Left"] ["q1" "None"]]))))
+    (pcase-let ((`((,notes) (,prompt ,text ,scrolled)) asked))
+      (should (equal prompt "Questions (Core) · Way — Which way should the fix go?: "))
+      (should (equal notes "Questions (Core) · Notes: "))
+      ;; The header, the body, then the question, then the options.
+      (let ((positions (mapcar (lambda (piece) (or (string-search piece text) (error "Not shown: %s" piece)))
+                               '("Questions (Core)" "Way" "The fix can go" "which is cheap"
+                                 "❓ Which way should the fix go?" "  • Left" "  • Right" "Another answer may be typed"
+                                 "Notes" "Cut here…" "[The rest of the body is cut: it has 25000 characters in all]"))))
+        (should (equal positions (sort positions :lessp #'<))))
+      ;; The minibuffer scrolls it, when a window shows it.
+      (should (member scrolled (list nil drover-remote-request-buffer))))
+    (should-not (get-buffer drover-remote-request-buffer))
+    ;; A question telling its header alone shows nothing more than its prompt.
+    (setq asked nil)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (prompt &rest _) (push (list prompt (get-buffer drover-remote-request-buffer)) asked) "Left")))
+      (drover-remote--read-answer (list :id "form_2" :kind 'question :title "Questions"
+                                        :fields (list (list :key "q0" :type "string" :title "Which way?"
+                                                            :options '("Left") :custom nil)))
+                                  "Core"))
+    (should (equal asked '(("Questions (Core) · Which way?: " nil))))))
+
+(ert-deftest drover-remote-test-answer-question-with-body ()
+  "A question of another host's session shows here the body and question its owner tells, and is answered there."
+  (drover-remote-test-with nil
+                           (drover-remote-test-start-full dir)
+                           (drover-remote-test-command "sessions" :n 2)
+                           (drover-remote-test-command "ask" :ids ["s1"] :question t)
+                           (drover-remote-test-synced 2 (lambda (_) (drover-session-requests (drover-remote-test-session "s1"))))
+                           (let ((prompts nil)
+                                 (shown nil))
+                             (cl-letf (((symbol-function 'completing-read)
+                                        (lambda (prompt _collection &rest _)
+                                          (push prompt prompts)
+                                          (setq shown (with-current-buffer drover-remote-request-buffer
+                                                        (buffer-substring-no-properties (point-min) (point-max))))
+                                          "Left"))
+                                       ((symbol-function 'read-string)
+                                        (lambda (prompt &rest _) (push prompt prompts) "Nothing")))
+                               (drover-respond (drover-remote-test-session "s1")))
+                             (should (equal (reverse prompts)
+                                            '("Questions (agent) · Way — Which way should the fix go?: "
+                                              "Questions (agent) · Notes — Anything else?: ")))
+                             (dolist (piece '("The fix can go" "which is cheap" "Right" "❓ Which way should the fix go?"
+                                              "A long note…" "[The rest of the body is cut: it has 25000 characters in all]"
+                                              "❓ Anything else?"))
+                               (should (string-search piece shown))))
+                           (should-not (get-buffer drover-remote-request-buffer))
+                           (drover-remote-test-wait (lambda () (drover-remote-test-calls "answer")))
+                           (should (equal (car (drover-remote-test-calls "answer")) '("answer" "s1" "q0=Left q1=Nothing")))))
+
 (ert-deftest drover-remote-test-agent-operations ()
   "The proxy submits, tells what requests ask and answers them without asking, as agents act."
   (drover-remote-test-with nil

@@ -241,6 +241,31 @@ It notes the call, changes the session as ACTION would, and confirms."
     (setf (drover-session-updated copy) (float-time))
     copy))
 
+(defconst drover-remote-agent-question-body
+  "## Context\n\nThe fix can go **left**, which is cheap, or right.\n\n| Way | Cost |\n|---|---|\n| Left | low |\n| Right | high |"
+  "The Markdown body of the question a fake session asks.")
+
+(defun drover-remote-agent--requests (session)
+  "Return what the requests SESSION waits on ask, as a backend's :requests tells them.
+A session asked a question (\"ask\" with :question) asks it in two
+fields, each with a body, the second's cut by its owner; any other
+asks a permission."
+  (let ((id (drover-session-id session)))
+    (pcase (plist-get (car (drover-session-requests session)) :kind)
+      ('nil nil)
+      ('question
+       (list (list :id (concat "form-" id) :kind 'question :title "Questions"
+                   :fields (list (list :key "q0" :type "string" :title "Way"
+                                       :description "Which way should the fix go?"
+                                       :body drover-remote-agent-question-body
+                                       :options '("Left" "Right") :custom t)
+                                 (list :key "q1" :type "string" :title "Notes"
+                                       :description "Anything else?"
+                                       :body "A long note…" :body-cut 25000 :custom t)))))
+      (_ (list (list :id (concat "perm-" id) :kind 'permission
+                     :title "Shell command: ls" :detail "ls -la"
+                     :choices '("once" "always" "reject")))))))
+
 (defun drover-remote-agent--say (format-string &rest args)
   "Tell the driver FORMAT-STRING with ARGS, on standard error."
   (message "DROVER-AGENT %s" (apply #'format format-string args)))
@@ -508,20 +533,20 @@ directory named \"fail\"; in one named \"slow\", a second later."
    :send (lambda (session text _token &optional attachments)
            (push (drover-remote-agent--call "prompt" session text attachments) drover-remote-agent--calls))
    :requests (lambda (session callback)
-               (funcall callback
-                        (and (drover-session-requests session)
-                             (list (list :id (concat "perm-" (drover-session-id session)) :kind 'permission
-                                         :title "Shell command: ls" :detail "ls -la"
-                                         :choices '("once" "always" "reject"))))))
+               (funcall callback (drover-remote-agent--requests session)))
    :answer (lambda (session id answer then else)
-             (if (not (equal id (concat "perm-" (drover-session-id session))))
-                 (funcall else "no such request pending")
-               (push (vector "answer" (drover-session-id session) (plist-get answer :decision))
-                     drover-remote-agent--calls)
-               (drover-remote-agent--set (drover-session-id session)
-                                         (drover-remote-agent--with session :requests nil :status 'working))
-               (drover-changed-now)
-               (funcall then)))
+             (let ((sid (drover-session-id session)))
+               (if (not (member id (list (concat "perm-" sid) (concat "form-" sid))))
+                   (funcall else "no such request pending")
+                 (push (vector "answer" sid
+                               (if (plist-member answer :answer)
+                                   (mapconcat (lambda (pair) (format "%s=%s" (car pair) (cdr pair)))
+                                              (plist-get answer :answer) " ")
+                                 (plist-get answer :decision)))
+                       drover-remote-agent--calls)
+                 (drover-remote-agent--set sid (drover-remote-agent--with session :requests nil :status 'working))
+                 (drover-changed-now)
+                 (funcall then))))
    :history (lambda (callback)
               ;; Later, as a service answers.
               (run-at-time 0.05 nil
@@ -739,12 +764,15 @@ noted, and their cancellations."
                (drover-changed-now))))
          (funcall reply (list :rev (plist-get (drover-remote-owner-stats) :rev)))))
       ("ask"
-       ;; Sessions waiting for the user: a permission each.
+       ;; Sessions waiting for the user: a permission each, or with
+       ;; QUESTION a question (see `drover-remote-agent--requests').
        (seq-doseq (id (plist-get args :ids))
          (when-let* ((session (gethash id drover-remote-agent--sessions)))
            (drover-remote-agent--set id (drover-remote-agent--with
                                          session :status 'waiting
-                                         :requests (list (list :kind 'permission :summary "ls"))))))
+                                         :requests (list (if (eq (plist-get args :question) t)
+                                                             (list :kind 'question :summary "Which way should the fix go?")
+                                                           (list :kind 'permission :summary "ls")))))))
        (drover-changed-now)
        (funcall reply (list :ok t)))
       ("notify"

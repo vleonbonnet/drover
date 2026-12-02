@@ -627,14 +627,21 @@ deferral answering once the job did; otherwise the job, for
      (choices . ,(and (plist-get request :choices) (vconcat (seq-take (plist-get request :choices) 3))))
      (fields . ,(and (plist-get request :fields)
                      (vconcat (mapcar (lambda (field)
-                                        (drover-anvil--compact
-                                         `((key . ,(drover-anvil--line (plist-get field :key) 64))
-                                           (type . ,(plist-get field :type))
-                                           (title . ,(drover-anvil--line (plist-get field :title) 300))
-                                           (options . ,(and (plist-get field :options)
-                                                            (vconcat (mapcar (lambda (option) (drover-anvil--line option 200))
-                                                                             (seq-take (plist-get field :options) 50)))))
-                                           (custom . ,(if (plist-get field :custom) t :json-false)))))
+                                        (let ((body (drover-anvil--text (plist-get field :body)
+                                                                        drover-question-body-lines
+                                                                        drover-question-body-limit)))
+                                          (drover-anvil--compact
+                                           `((key . ,(drover-anvil--line (plist-get field :key) 64))
+                                             (type . ,(plist-get field :type))
+                                             (title . ,(drover-anvil--line (plist-get field :title) 300))
+                                             (description . ,(drover-anvil--text (plist-get field :description)))
+                                             (body . ,body)
+                                             (body_cut . ,(and body (natnump (plist-get field :body-cut))
+                                                                  (plist-get field :body-cut)))
+                                             (options . ,(and (plist-get field :options)
+                                                              (vconcat (mapcar (lambda (option) (drover-anvil--line option 200))
+                                                                               (seq-take (plist-get field :options) 50)))))
+                                             (custom . ,(if (plist-get field :custom) t :json-false))))))
                                       (seq-take (plist-get request :fields) 20))))))))
 
 ;;;; Details fetched for a job
@@ -2635,7 +2642,7 @@ MCP Parameters:
      :description "List the agent sessions drover knows, across harnesses (OpenCode, Claude Code, agent-shell, Codex) and hosts, most urgent first: key, link (the target of its Org link), title, status, what it waits for, the work its ended turn left running in the background, harness, host, project, directory, model.  Filter by status, harness, project, host, attention.  The caller's own session is marked caller.")
     (drover-anvil--tool-session
      :id "drover-session" :read-only t
-     :description "Read one session by key: its link, status, model, what it waits for, the work its ended turn left running in the background, and the recap of its last turn (the user's last prompt, the agent's reply, the files it changed) and the pending requests' identifiers, choices and fields.")
+     :description "Read one session by key: its link, status, model, what it waits for, the work its ended turn left running in the background, and the recap of its last turn (the user's last prompt, the agent's reply, the files it changed) and the pending requests' identifiers, choices and fields.  A question's field tells its header (title), its question (description) and the Markdown that comes before the question (body), with the whole body's length in body_cut when body is cut.")
     (drover-anvil--tool-create
      :id "drover-session-create"
      :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Returns its key and its link; follow its turn with drover-session-wait.")
