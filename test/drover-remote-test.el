@@ -2488,8 +2488,13 @@ leading back to what holds it would print it again from each."
     (should (equal (plist-get (nth 5 fields) :body) (concat (make-string drover-question-body-limit ?y) "…")))
     (should (eql (plist-get (nth 5 fields) :body-cut) 30000))))
 
-(ert-deftest drover-remote-test-question-shows-its-body ()
-  "Answering another host's question shows each field's body and question before its options, then closes them."
+(defun drover-remote-test-panel-text ()
+  "Return the text of opencode.el's question panel, or nil when it shows nothing."
+  (when-let* ((panel (get-buffer "*OpenCode question*")))
+    (with-current-buffer panel (buffer-substring-no-properties (point-min) (point-max)))))
+
+(ert-deftest drover-remote-test-question-in-panel ()
+  "Another host's question shows in opencode.el's question panel: each field's body, then its question and options."
   (skip-unless (drover-remote-test--available-p))
   (let ((request (list :id "form_1" :kind 'question :title "Questions"
                        :fields (list (list :key "q0" :type "string" :title "Way"
@@ -2498,41 +2503,40 @@ leading back to what holds it would print it again from each."
                                            :options '("Left" "Right") :custom t)
                                      (list :key "q1" :type "string" :title "Notes"
                                            :body "Cut here…" :body-cut 25000 :custom t))))
-        (asked nil))
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (prompt _collection &rest _)
-                 (push (list prompt
-                             (with-current-buffer drover-remote-request-buffer
-                               (buffer-substring-no-properties (point-min) (point-max)))
-                             (and (window-live-p minibuffer-scroll-window)
-                                  (buffer-name (window-buffer minibuffer-scroll-window))))
-                       asked)
-                 "Left"))
-              ((symbol-function 'read-string)
-               (lambda (prompt &rest _) (push (list prompt) asked) "None")))
-      (should (equal (drover-remote--read-answer request "Core")
-                     '(:request "form_1" :answer [["q0" "Left"] ["q1" "None"]]))))
-    (pcase-let ((`((,notes) (,prompt ,text ,scrolled)) asked))
-      (should (equal prompt "Questions (Core) · Way — Which way should the fix go?: "))
-      (should (equal notes "Questions (Core) · Notes: "))
-      ;; The header, the body, then the question, then the options.
-      (let ((positions (mapcar (lambda (piece) (or (string-search piece text) (error "Not shown: %s" piece)))
-                               '("Questions (Core)" "Way" "The fix can go" "which is cheap"
-                                 "❓ Which way should the fix go?" "  • Left" "  • Right" "Another answer may be typed"
-                                 "Notes" "Cut here…" "[The rest of the body is cut: it has 25000 characters in all]"))))
-        (should (equal positions (sort positions :lessp #'<))))
-      ;; The minibuffer scrolls it, when a window shows it.
-      (should (member scrolled (list nil drover-remote-request-buffer))))
-    (should-not (get-buffer drover-remote-request-buffer))
-    ;; A question telling its header alone shows nothing more than its prompt.
-    (setq asked nil)
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (prompt &rest _) (push (list prompt (get-buffer drover-remote-request-buffer)) asked) "Left")))
-      (drover-remote--read-answer (list :id "form_2" :kind 'question :title "Questions"
-                                        :fields (list (list :key "q0" :type "string" :title "Which way?"
-                                                            :options '("Left") :custom nil)))
-                                  "Core"))
-    (should (equal asked '(("Questions (Core) · Which way?: " nil))))))
+        (session (drover-test-session "s1" :title "Fix work"))
+        (sent nil))
+    (cl-letf (((symbol-function 'drover-remote--act)
+               (lambda (_name action _session args &rest _) (push (list action args) sent)))
+              ((symbol-function 'drover-remote--peer) #'ignore))
+      (save-window-excursion
+        (delete-other-windows)
+        (unwind-protect
+            (progn
+              (drover-remote--ask-question "core" session request "Core")
+              (should (eq (window-buffer (selected-window)) (get-buffer "*OpenCode question*")))
+              (let ((text (drover-remote-test-panel-text)))
+                ;; The session and its host, the body as Markdown, the question, its options.
+                (should (string-prefix-p "Fix work  Core\n\n" text))
+                (let ((positions (mapcar (lambda (piece) (or (string-search piece text) (error "Not shown: %s" piece)))
+                                         '("Context" "The fix can go left, which is cheap."
+                                           "❓ Which way should the fix go?" "1. Left" "2. Right" "3. "))))
+                  (should (equal positions (sort positions :lessp #'<))))
+                (should-not (string-search "**" text)))
+              (execute-kbd-macro (kbd "1"))
+              ;; The second field's body says its owner cut it.
+              (let ((text (drover-remote-test-panel-text)))
+                (should (string-search "Cut here…" text))
+                (should (string-search "The rest of the body is cut: it has 25000 characters in all." text))
+                (should (string-search "❓ Notes" text)))
+              ;; Put away from its field, where q types, and asked again, it shows where it was.
+              (execute-kbd-macro (kbd "C-g"))
+              (should-not (get-buffer "*OpenCode question*"))
+              (drover-remote--ask-question "core" session request "Core")
+              (should (string-search "❓ Notes" (drover-remote-test-panel-text)))
+              (execute-kbd-macro (kbd "N o n e RET RET")))
+          (opencode-question-close))))
+    (should (equal sent '(("answer" (:request "form_1" :answer [["q0" "Left"] ["q1" "None"]])))))
+    (should (zerop (hash-table-count drover-remote--questions)))))
 
 (ert-deftest drover-remote-test-answer-question-with-body ()
   "A question of another host's session shows here the body and question its owner tells, and is answered there."
@@ -2541,25 +2545,23 @@ leading back to what holds it would print it again from each."
                            (drover-remote-test-command "sessions" :n 2)
                            (drover-remote-test-command "ask" :ids ["s1"] :question t)
                            (drover-remote-test-synced 2 (lambda (_) (drover-session-requests (drover-remote-test-session "s1"))))
-                           (let ((prompts nil)
-                                 (shown nil))
-                             (cl-letf (((symbol-function 'completing-read)
-                                        (lambda (prompt _collection &rest _)
-                                          (push prompt prompts)
-                                          (setq shown (with-current-buffer drover-remote-request-buffer
-                                                        (buffer-substring-no-properties (point-min) (point-max))))
-                                          "Left"))
-                                       ((symbol-function 'read-string)
-                                        (lambda (prompt &rest _) (push prompt prompts) "Nothing")))
-                               (drover-respond (drover-remote-test-session "s1")))
-                             (should (equal (reverse prompts)
-                                            '("Questions (agent) · Way — Which way should the fix go?: "
-                                              "Questions (agent) · Notes — Anything else?: ")))
-                             (dolist (piece '("The fix can go" "which is cheap" "Right" "❓ Which way should the fix go?"
-                                              "A long note…" "[The rest of the body is cut: it has 25000 characters in all]"
-                                              "❓ Anything else?"))
-                               (should (string-search piece shown))))
-                           (should-not (get-buffer drover-remote-request-buffer))
+                           (save-window-excursion
+                             (delete-other-windows)
+                             (unwind-protect
+                                 (progn
+                                   (drover-respond (drover-remote-test-session "s1"))
+                                   (let ((text (drover-remote-test-panel-text)))
+                                     (dolist (piece '("The fix can go" "which is cheap" "❓ Which way should the fix go?"
+                                                      "1. Left" "2. Right"))
+                                       (should (string-search piece text))))
+                                   (execute-kbd-macro (kbd "1"))
+                                   (let ((text (drover-remote-test-panel-text)))
+                                     (dolist (piece '("A long note…" "The rest of the body is cut: it has 25000 characters in all."
+                                                      "❓ Anything else?"))
+                                       (should (string-search piece text))))
+                                   (execute-kbd-macro (kbd "N o t h i n g RET RET"))
+                                   (should-not (get-buffer "*OpenCode question*")))
+                               (opencode-question-close)))
                            (drover-remote-test-wait (lambda () (drover-remote-test-calls "answer")))
                            (should (equal (car (drover-remote-test-calls "answer")) '("answer" "s1" "q0=Left q1=Nothing")))))
 
@@ -4424,6 +4426,45 @@ user's service: only the services BODY registers are reached."
           (should-not (drover-remote--oc-buffer "agent" '(opencode . "ses_a")))
           (drover-remote-test-wait (lambda () (= (plist-get (drover-remote-test-command "oc-streams") :streams) 0)) 10)
           (should (= (plist-get (drover-remote-test-command "oc-streams") :streams) 0)))))))
+
+(ert-deftest drover-remote-test-oc-question-in-panel ()
+  "A question of another host's OpenCode session is answered here as one of this host's, through its host's relay."
+  (drover-remote-test-with nil
+    (drover-remote-test-with-oc
+      (drover-remote-test-start-oc dir "act")
+      (drover-remote-test-command "oc-ask" :id "ses_a" :form "frm_1")
+      (save-window-excursion
+        (delete-other-windows)
+        (let ((list (selected-window)))
+          (unwind-protect
+              (progn
+                (drover-respond (drover-remote-test-oc-session "ses_a"))
+                (drover-remote-test-wait (lambda () (get-buffer "*OpenCode question*")))
+                (should (eq (window-buffer (selected-window)) (get-buffer "*OpenCode question*")))
+                ;; As opencode.el asks a question of this host's: in place, the session named first,
+                ;; the options with their descriptions.
+                (let ((text (drover-remote-test-panel-text)))
+                  (should (string-prefix-p "Agent work  " text))
+                  (should (string-search "The fix can go left, which is cheap." text))
+                  (should (string-search "❓ Which way should the fix go?" text))
+                  (should (string-search "1. Left\n     Cheap and quick\n  2. Right\n     Safer\n" text)))
+                ;; Its buffer here is the session's, opened in no window.
+                (let ((buffer (drover-remote--oc-buffer "agent" '(opencode . "ses_a"))))
+                  (should buffer)
+                  (should-not (get-buffer-window buffer t)))
+                (execute-kbd-macro (kbd "1 2 C-c C-c"))
+                (should-not (get-buffer "*OpenCode question*"))
+                (should (eq (selected-window) list)))
+            (opencode-question-close))))
+      ;; The answer reached the service there, through its host.
+      (drover-remote-test-wait (lambda () (seq-find (lambda (request)
+                                                      (equal (nth 1 request) "/api/session/ses_a/form/frm_1/reply"))
+                                                    (drover-remote-test-oc-requests "POST"))))
+      (let ((reply (seq-find (lambda (request) (equal (nth 1 request) "/api/session/ses_a/form/frm_1/reply"))
+                             (drover-remote-test-oc-requests "POST"))))
+        (should reply)
+        (should (equal (json-parse-string (nth 2 reply) :object-type 'alist)
+                       '((answer (q0 . "Left") (q1 . ["Lint"])))))))))
 
 (ert-deftest drover-remote-test-oc-move ()
   "The directory action moves another host's OpenCode session to a directory of that host.

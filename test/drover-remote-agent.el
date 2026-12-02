@@ -1156,6 +1156,10 @@ noted, and their cancellations."
          (funcall reply (list :ok t))
          (run-at-time (or (plist-get args :delay) 0) nil
                       (lambda () (drover-fake-opencode-turn id text)))))
+      ("oc-ask"
+       ;; Session ID of the fake OpenCode service asks the form FORM.
+       (drover-fake-opencode-ask (plist-get args :id) (plist-get args :form))
+       (funcall reply (list :ok t)))
       ("oc-archive"
        (puthash (plist-get args :id) (float-time) drover-remote-agent--oc-archived)
        (drover-fake-opencode-archive (plist-get args :id))

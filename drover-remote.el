@@ -3539,132 +3539,145 @@ them: an older peer reads none of them."
                                             (plist-get request :fields)))))
            (seq-take (seq-filter #'consp requests) 20))))
 
-(defconst drover-remote-request-buffer "*drover request*"
-  "Name of the buffer showing what a question of another host's session asks.")
+(declare-function opencode-question-from-field "opencode-question" (field))
+(declare-function opencode-question-initial-state "opencode-question" (question))
+(declare-function opencode-question-answer "opencode-question" (questions states))
+(declare-function opencode-question-show "opencode-question" (&rest arguments))
+(declare-function opencode-respond-session "opencode-requests" (id &optional other-window in-place))
+(declare-function opencode-command-keys "opencode-common" (command &optional keymap))
 
-(define-derived-mode drover-remote-request-mode special-mode "Drover request"
-  "What a question of a session of another host asks, as its host tells it.
-It shows while the minibuffer reads the answer, from which
-\\[scroll-other-window] scrolls it."
-  (visual-line-mode 1)
-  (drover-remote--remap-headings))
+(defvar drover-remote--questions (make-hash-table :test #'equal)
+  "What is chosen in the questions of peers' sessions answered here, by request.
+Each is the state the question panel keeps, by (PEER-NAME KEY ID): a
+question put away shows again where it was.")
 
-(defun drover-remote--request-text (request host)
-  "Return what the question REQUEST, of a session of HOST, asks, as text.
-Each field comes under its header, as opencode.el shows a question: its
-body rendered as OpenCode's buffers render Markdown, a line saying so
-when its host cut it, its question, then its options."
-  (concat
-   (drover-face (format "%s (%s)" (plist-get request :title) host) 'drover-heading) "\n"
-   (mapconcat
-    (lambda (field)
-      (let ((body (plist-get field :body))
-            (whole (plist-get field :body-cut))
-            (question (plist-get field :description))
-            (options (plist-get field :options)))
-        (concat
-         "\n" (drover-face (plist-get field :title) 'drover-heading) "\n"
-         (and body (concat "\n" (drover-remote--markdown body) "\n"))
-         (and whole (concat (drover-face (format "[The rest of the body is cut: it has %d characters in all]" whole)
-                                         'drover-dim)
-                            "\n"))
-         (and question (concat "\n❓ " question "\n"))
-         (and options (concat "\n" (mapconcat (lambda (option) (concat "  • " option "\n")) options "")))
-         (and options (plist-get field :custom) (drover-face "  Another answer may be typed\n" 'drover-dim)))))
-    (plist-get request :fields) "")))
-
-(defun drover-remote--fit-request-window (window)
-  "Fit WINDOW to the request it shows, half of its frame at most."
-  (fit-window-to-buffer window (max window-min-height (/ (frame-height (window-frame window)) 2))))
-
-(defun drover-remote--show-request (request host)
-  "Show what the question REQUEST, of a session of HOST, asks; return the window.
-Only when one of its fields tells more than its header, a body or a
-question, which its prompt in the minibuffer tells no more than a line
-of: nil otherwise, or when no window shows it."
-  (when (seq-some (lambda (field) (or (plist-get field :body) (plist-get field :description)))
-                  (plist-get request :fields))
-    (let ((buffer (get-buffer-create drover-remote-request-buffer)))
-      (with-current-buffer buffer
-        (drover-remote-request-mode)
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (insert (drover-remote--request-text request host)))
-        (goto-char (point-min)))
-      (display-buffer buffer '((display-buffer-reuse-window display-buffer-below-selected)
-                               (window-height . drover-remote--fit-request-window)
-                               (inhibit-same-window . t))))))
-
-(defun drover-remote--close-request (window)
-  "Close WINDOW, which showed a question as it was answered, and kill its buffer."
-  (let ((buffer (get-buffer drover-remote-request-buffer)))
-    (when (and (window-live-p window) (eq (window-buffer window) buffer))
-      (quit-restore-window window))
-    (when (buffer-live-p buffer)
-      (kill-buffer buffer))))
-
-(defun drover-remote--read-answer (request host)
-  "Read the answer to REQUEST, of a session of HOST.
-As the action \"answer\" sends it: return a plist of :request and
-:decision, for a permission, or :answer, for a question, a vector of
-[KEY VALUE].  A question whose fields tell a body or a question shows
-them in a window meanwhile (see `drover-remote--show-request'), and
-each prompt tells its field's header and the first line of its
-question."
+(defun drover-remote--read-decision (request host)
+  "Read the decision on the permission REQUEST, of a session of HOST.
+Return it as the action \"answer\" sends it: (:request ID :decision
+CHOICE).  The minibuffer reads it, its prompt telling the request's
+detail."
   (let ((title (format "%s (%s)" (plist-get request :title) host)))
-    (if (eq (plist-get request :kind) 'permission)
-        (list :request (plist-get request :id)
-              :decision (completing-read (format-prompt (concat title (and (plist-get request :detail)
-                                                                           (concat "\n" (drover-bound-lines (plist-get request :detail) 6) "\n")))
-                                                        "once")
-                                         (or (plist-get request :choices) '("once" "always" "reject"))
-                                         nil t nil nil "once"))
-      (let* ((window (drover-remote--show-request request host))
-             (minibuffer-scroll-window (if (window-live-p window) window minibuffer-scroll-window)))
-        (unwind-protect
-            (list :request (plist-get request :id)
-                  :answer
-                  (vconcat
-                   (seq-keep (lambda (field)
-                               (let* ((question (drover-bound-line (plist-get field :description)))
-                                      (prompt (format "%s · %s%s: " title (plist-get field :title)
-                                                      (if question (concat " — " question) "")))
-                                      (options (plist-get field :options))
-                                      (value (pcase (plist-get field :type)
-                                               ("multiselect" (vconcat (completing-read-multiple prompt options)))
-                                               ("boolean" (if (y-or-n-p (concat (string-remove-suffix
-                                                                                 "?" (string-remove-suffix ": " prompt))
-                                                                                "? "))
-                                                              t :false))
-                                               ((or "number" "integer") (read-number prompt))
-                                               (_ (if options
-                                                      (completing-read prompt options nil (not (plist-get field :custom)))
-                                                    (read-string prompt))))))
-                                 (and value (not (equal value "")) (vector (plist-get field :key) value))))
-                             (plist-get request :fields))))
-          (drover-remote--close-request window))))))
+    (list :request (plist-get request :id)
+          :decision (completing-read (format-prompt (concat title (and (plist-get request :detail)
+                                                                       (concat "\n" (drover-bound-lines (plist-get request :detail) 6) "\n")))
+                                                    "once")
+                                     (or (plist-get request :choices) '("once" "always" "reject"))
+                                     nil t nil nil "once"))))
+
+(defun drover-remote--field-question (field)
+  "Return FIELD, of a question another host tells, as opencode.el's panel asks it.
+Its options are their labels, which its owner takes as its answer; a
+body its owner cut says so at its end."
+  (opencode-question-from-field
+   (list (cons 'key (plist-get field :key))
+         (cons 'type (plist-get field :type))
+         (cons 'title (plist-get field :title))
+         (cons 'description (plist-get field :description))
+         (cons 'body (when-let* ((body (plist-get field :body)))
+                       (concat body
+                               (when-let* ((whole (plist-get field :body-cut)))
+                                 (format "\n\n*The rest of the body is cut: it has %d characters in all.*"
+                                         whole)))))
+         (cons 'custom (plist-get field :custom))
+         (cons 'options (mapcar (lambda (label) (list (cons 'value label) (cons 'label label)))
+                                (plist-get field :options))))))
+
+(defun drover-remote--send-answer (name session answer &optional dismissal)
+  "Have the peer NAME give ANSWER to the request of SESSION it names.
+ANSWER is (:request ID ...) as the action \"answer\" sends it.  An answer
+hands SESSION its turn back; a DISMISSAL, which ANSWER then is, does not."
+  (let ((title (drover-session-display-title session))
+        (label (if-let* ((peer (drover-remote--peer name))) (drover-remote--label peer) name)))
+    (drover-remote--act name "answer" session answer
+                        (lambda ()
+                          (drover-message "%s %s on %s" (if dismissal "Dismissed the request of" "Answered")
+                                          title label)
+                          (unless dismissal
+                            (drover-note-handed-off session 'answer 'drover)))
+                        (lambda (message) (drover-warn "Could not answer %s: %s" title message)))))
+
+(defun drover-remote--ask-question (name session request host)
+  "Ask the question REQUEST, of SESSION of the peer NAME on HOST, here.
+It shows in opencode.el's question panel, as a question of a session
+of this host shows, named by SESSION and HOST; put away, it shows again
+where it was the next time it is answered.  Its answer, or its
+dismissal, goes to the owner, which gives it through its backend."
+  (require 'opencode-question)
+  (let* ((questions (mapcar #'drover-remote--field-question (plist-get request :fields)))
+         (id (plist-get request :id))
+         (slot (list name (drover-session-id session) id))
+         (state (or (gethash slot drover-remote--questions)
+                    (puthash slot (list :answers (vconcat (mapcar #'opencode-question-initial-state questions))
+                                        :index 0)
+                             drover-remote--questions)))
+         (title (drover-session-display-title session))
+         (kind (plist-get request :title)))
+    (cl-flet ((done (answer &optional dismissal)
+                (remhash slot drover-remote--questions)
+                (drover-with-reporting "remote answer"
+                  (drover-remote--send-answer name session answer dismissal))))
+      (opencode-question-show
+       :questions questions :state state
+       :heading (concat (propertize title 'face 'bold) (propertize (concat "  " host) 'face 'shadow)
+                        (unless (member kind '("Question" "Questions"))
+                          (concat "\n" (propertize kind 'face 'bold))))
+       :submit (lambda ()
+                 (done (list :request id
+                             :answer (vconcat (mapcar (lambda (pair) (vector (symbol-name (car pair)) (cdr pair)))
+                                                      (opencode-question-answer questions (plist-get state :answers)))))))
+       :dismiss (lambda () (done (list :request id :dismiss t) t))
+       :closed (lambda ()
+                 (drover-message "Question of %s put away; %s answers it"
+                                 title (opencode-command-keys 'drover-respond)))))))
 
 (defun drover-remote--respond (name session)
   "Answer the oldest request of SESSION, a session of the peer NAME, here.
-For the proxy's :respond.  What the request asks comes from its owner,
-waited for a few seconds; the answer is read here, then the owner gives
-it through its backend, its records then telling the request answered.
-A request the owner does not answer for its peers, as a terminal's,
-is answered in the session's buffer here, its terminal's mirror, which
-opens (see `drover-open')."
+For the proxy's :respond.  An OpenCode session is answered as one of
+this host's, in opencode.el's question panel or permission menu,
+through its owner's service, which the owner relays (see
+`drover-remote--answer-opencode').  The request of another session, or
+of an owner relaying no OpenCode service, comes from its owner as data,
+waited for a few seconds: a question shows in the same panel, a
+permission is read in the minibuffer, and the owner gives the answer
+through its backend, its records then telling the request answered (see
+`drover-remote--answer-here').  A request the owner does not answer for
+its peers, as a terminal's, is answered in the session's buffer here,
+its terminal's mirror, which opens (see `drover-open')."
   (let* ((peer (or (drover-remote--peer name) (user-error "%s is not a peer" name)))
          (label (drover-remote--label peer)))
     (when-let* ((refusal (drover-remote--refusal peer)))
       (user-error "%s" refusal))
-    (if (drover-remote--refusal peer session "answer")
-        (progn (drover-open session)
-               (drover-message "Answer %s in its terminal; %s answers it for no other host"
-                               (drover-session-display-title session) label))
-      (drover-remote--answer-here name peer session))))
+    (cond
+     ((and (eq (drover-session-origin session) 'opencode)
+           (not (drover-remote--why-no-opencode peer)))
+      ;; The relay posts the answer: what the access granted allows, not the owner's backend.
+      (when-let* ((refusal (drover-remote--refusal peer nil "answer")))
+        (user-error "%s" refusal))
+      (drover-remote--answer-opencode peer session))
+     ((drover-remote--refusal peer session "answer")
+      (drover-open session)
+      (drover-message "Answer %s in its terminal; %s answers it for no other host"
+                      (drover-session-display-title session) label))
+     (t (drover-remote--answer-here name peer session)))))
+
+(defun drover-remote--answer-opencode (peer session)
+  "Answer in place the oldest request of SESSION, an OpenCode session of PEER.
+opencode.el answers it as it answers a session of this host's, through
+PEER's service, which PEER relays: SESSION's buffer, opened hidden first
+if need be (see `drover-remote--oc-ensure'), loads what the session
+waits on, and the answer goes from it.  A subagent's request comes
+first when the session has none of its own."
+  (require 'opencode-requests)
+  (let ((id (cdr (drover-session-id session))))
+    (drover-remote--oc-ensure peer session
+                              (lambda (_buffer) (opencode-respond-session id nil t)))))
 
 (defun drover-remote--answer-here (name peer session)
-  "Read here the answer to the oldest request of SESSION, of the peer NAME.
-PEER is NAME's; the owner gives the answer read (see
+  "Answer here the oldest request of SESSION, of the peer NAME, as told.
+PEER is NAME's, which tells what the request asks, waited for 10
+seconds at most.  A question is then asked in opencode.el's question
+panel (see `drover-remote--ask-question'), a permission in the
+minibuffer, and the owner gives the answer (see
 `drover-remote--respond')."
   (let ((label (drover-remote--label peer)))
     (pcase-let ((`(,reply ,error) (drover-remote--wait
@@ -3674,13 +3687,16 @@ PEER is NAME's; the owner gives the answer read (see
       (let ((requests (drover-remote--decode-requests (plist-get reply :requests))))
         (unless requests
           (user-error "%s has no request pending on %s" (drover-session-display-title session) label))
-        (let ((answer (drover-remote--read-answer (car requests) label))
-              (title (drover-session-display-title session)))
-          (drover-remote--act name "answer" session answer
-                              (lambda ()
-                                (drover-message "Answered %s on %s" title label)
-                                (drover-note-handed-off session 'answer 'drover))
-                              (lambda (message) (drover-warn "Could not answer %s: %s" title message))))))))
+        ;; What is chosen in a question no longer asked goes.
+        (let ((key (drover-session-id session))
+              (ids (mapcar (lambda (request) (plist-get request :id)) requests)))
+          (dolist (slot (hash-table-keys drover-remote--questions))
+            (when (and (equal (car slot) name) (equal (cadr slot) key) (not (member (caddr slot) ids)))
+              (remhash slot drover-remote--questions))))
+        (let ((request (car requests)))
+          (if (eq (plist-get request :kind) 'permission)
+              (drover-remote--send-answer name session (drover-remote--read-decision request label))
+            (drover-remote--ask-question name session request label)))))))
 
 ;;;; Performing a peer's actions
 
@@ -9424,24 +9440,27 @@ Its buffers stay, saying so, until PEER connects again
      ((not (drover-remote--capable-p peer "opencode"))
       (format "%s runs an older drover, which relays no OpenCode service: update it there" label)))))
 
-(defun drover-remote--open-opencode (peer session)
-  "Open SESSION, an OpenCode session of PEER, in a full opencode.el buffer.
-The buffer talks to PEER's service through PEER, which performs what
-it asks as its access allows.  Return the buffer when one is open
-already; otherwise it shows once the session's info arrives."
+(defun drover-remote--oc-ensure (peer session then)
+  "Call THEN with the OpenCode buffer of PEER's SESSION, opened if need be.
+A buffer opened here shows in no window.
+The buffer talks to PEER's service through PEER, which performs what it
+asks as its access allows, and is SESSION's here (see
+`drover-remote--oc-adopt').  THEN runs in the buffer, for that service,
+at once when the buffer is open already, and then returns the buffer;
+otherwise once the session's info arrives, a failure to open it told."
   (let* ((name (drover-remote--peer-name peer))
          (key (drover-session-id session))
-         (existing (drover-remote--oc-buffer name key)))
+         (existing (drover-remote--oc-buffer name key))
+         (service (drover-remote--oc-service peer)))
     (if existing
         (progn
           ;; Its service closed here as the remote layer stopped: follow it again.
           (drover-remote--oc-reopen name)
-          (pop-to-buffer-same-window existing)
+          (opencode-call-with-service service (lambda ()
+                                                (with-current-buffer existing
+                                                  (funcall then existing))))
           existing)
-      (let ((service (drover-remote--oc-service peer))
-            (window (selected-window))
-            (title (drover-bound-line (drover-session-display-title session) 60)))
-        (drover-message "Opening %s's session %s..." (drover-remote--label peer) title)
+      (let ((title (drover-bound-line (drover-session-display-title session) 60)))
         (opencode-call-with-service
          service #'opencode-session-open-by-id (cdr key)
          :no-display t
@@ -9449,16 +9468,34 @@ already; otherwise it shows once the session's info arrives."
                      (drover-with-reporting "remote OpenCode"
                        (let ((buffer (current-buffer)))
                          (drover-remote--oc-adopt name key buffer)
-                         (drover-message "")
-                         (if (window-live-p window)
-                             (with-selected-window window (pop-to-buffer-same-window buffer))
-                           (pop-to-buffer-same-window buffer)))))
+                         (funcall then buffer))))
          :else (lambda (error)
                  (drover-warn "%s's session %s did not open: %s" (drover-remote--label peer) title
                               (drover-bound-line (format "%s" (if (fboundp 'opencode-error-describe)
                                                                   (opencode-error-describe error)
                                                                 error))))))
         nil))))
+
+(defun drover-remote--open-opencode (peer session)
+  "Open SESSION, an OpenCode session of PEER, in a full opencode.el buffer.
+The buffer talks to PEER's service through PEER, which performs what
+it asks as its access allows (see `drover-remote--oc-ensure').  Return
+the buffer when one is open already; otherwise it shows once the
+session's info arrives, in the window selected now."
+  (let ((window (selected-window))
+        (opening (not (drover-remote--oc-buffer (drover-remote--peer-name peer)
+                                                (drover-session-id session)))))
+    (when opening
+      (drover-message "Opening %s's session %s..." (drover-remote--label peer)
+                      (drover-bound-line (drover-session-display-title session) 60)))
+    (drover-remote--oc-ensure
+     peer session
+     (lambda (buffer)
+       (when opening
+         (drover-message ""))
+       (if (window-live-p window)
+           (with-selected-window window (pop-to-buffer-same-window buffer))
+         (pop-to-buffer-same-window buffer))))))
 
 (declare-function opencode-error-describe "opencode-http" (error))
 

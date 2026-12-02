@@ -31,6 +31,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 (require 'subr-x)
 (require 'url-util)
 
@@ -298,8 +299,14 @@ and the event naming it."
             (if (seq-find (lambda (m) (equal (alist-get 'id m) wanted)) (gethash id drover-fake-opencode--messages))
                 (drover-fake-opencode--respond connection 200 '((data . t)))
               (drover-fake-opencode--respond connection 404 '((message . "Message not found"))))))
-         ((member rest '("/inbox" "/permission" "/form"))
+         ((member rest '("/inbox" "/permission"))
           (drover-fake-opencode--respond connection 200 '((data . []))))
+         ((equal rest "/form")
+          (drover-fake-opencode--respond connection 200 `((data . ,(vconcat (gethash id drover-fake-opencode--forms))))))
+         ((string-match "\\`/form/\\([^/]+\\)\\(/reply\\)?\\'" rest)
+          (drover-fake-opencode--settle-form connection id (match-string 1 rest)
+                                             (and (match-string 2 rest) (equal method "POST"))
+                                             (equal method "DELETE")))
          ((equal rest "/view")
           (drover-fake-opencode--respond connection 200 '((data . t))))
          ((and (equal rest "/move") (equal method "POST"))
@@ -339,6 +346,36 @@ and the event naming it."
     (process-put connection 'input input)))
 
 ;;;; Sessions and turns
+
+(defvar drover-fake-opencode--forms (make-hash-table :test #'equal)
+  "The forms each session asks, oldest first, by its identifier.")
+
+(defun drover-fake-opencode-ask (id form)
+  "Have session ID ask the question tool's form FORM: a question and a multiselect.
+The first has a body and options with descriptions; both take an
+answer of one's own."
+  (let ((asked `((id . ,form) (sessionID . ,id) (title . "Questions") (metadata (kind . "question"))
+                 (fields . [((key . "q0") (type . "string") (title . "Way")
+                             (description . "Which way should the fix go?")
+                             (body . "The fix can go **left**, which is cheap.") (custom . t)
+                             (options . [((value . "Left") (label . "Left") (description . "Cheap and quick"))
+                                         ((value . "Right") (label . "Right") (description . "Safer"))]))
+                            ((key . "q1") (type . "multiselect") (title . "Checks")
+                             (description . "Which checks should run?") (custom . t)
+                             (options . [((value . "Unit") (label . "Unit")) ((value . "Lint") (label . "Lint"))]))]))))
+    (puthash id (append (gethash id drover-fake-opencode--forms) (list asked)) drover-fake-opencode--forms)
+    (drover-fake-opencode--event "form.created" `((form . ,asked)))))
+
+(defun drover-fake-opencode--settle-form (connection id form reply dismiss)
+  "Settle FORM of session ID as CONNECTION asks: REPLY answers it, DISMISS cancels it."
+  (let ((asked (seq-find (lambda (other) (equal (alist-get 'id other) form))
+                         (gethash id drover-fake-opencode--forms))))
+    (if (not (and asked (or reply dismiss)))
+        (drover-fake-opencode--respond connection 404 '((message . "Form not found")))
+      (puthash id (delq asked (gethash id drover-fake-opencode--forms)) drover-fake-opencode--forms)
+      (drover-fake-opencode--respond connection 200 '((data . t)))
+      (drover-fake-opencode--event (if reply "form.replied" "form.cancelled")
+                                   `((id . ,form) (sessionID . ,id))))))
 
 (defun drover-fake-opencode-add (id title &optional directory)
   "Make the session ID, of TITLE, idle, with a turn already.
