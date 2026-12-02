@@ -853,7 +853,8 @@ does again whenever it is sent."
            :status status
            :requests (mapcar (lambda (request)
                                (list :kind (plist-get request :kind)
-                                     :summary (plist-get request :summary)))
+                                     :summary (plist-get request :summary)
+                                     :id (plist-get request :id)))
                              (plist-get entry :requests))
            :since (opencode-state-since entry)
            ;; Its turns' activity, as every engine's: not a rename nor a model chosen.

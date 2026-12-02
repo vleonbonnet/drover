@@ -119,6 +119,29 @@
   "Drover turns the mode on as it starts, with no setting of the user's."
   (should (memq #'drover-subagent-notice-mode drover-start-hook)))
 
+(ert-deftest drover-subagent-notice-test-same-title-told-again ()
+  "Two questions of one subagent, titled alike, are told one after the other by their identifiers."
+  (drover-subagent-notice-test-with
+    (drover-subagent-notice-test-change
+     (list (drover-subagent-notice-test-parent)
+           (drover-subagent-notice-test-child :requests '((:kind question :id "frm_1" :summary "Questions")))))
+    (should (length= (drover-subagent-notice-test-notices) 1))
+    (drover-subagent-notice-test-change
+     (list (drover-subagent-notice-test-parent)
+           (drover-subagent-notice-test-child :requests '((:kind question :id "frm_2" :summary "Questions")))))
+    (should (length= (drover-subagent-notice-test-notices) 2))
+    (should (equal (nth 1 (drover-subagent-notice-test-told)) "frm_2"))))
+
+(ert-deftest drover-subagent-notice-test-notice-quotes-the-title ()
+  "The notice names the subagent and the title of its question, and tells the question is read apart."
+  (drover-subagent-notice-test-with
+    (drover-subagent-notice-test-change
+     (list (drover-subagent-notice-test-parent) (drover-subagent-notice-test-child)))
+    (let ((notice (car (drover-subagent-notice-test-notices))))
+      (should (string-match-p "The subagent \"Rework the cache\" (opencode/ses_child) waits on a question titled \"Delete branch fix-login\\?\"" notice))
+      (should (string-match-p "Read it with the drover-session tool" notice))
+      (should-not (string-match-p "asks:" notice)))))
+
 (ert-deftest drover-subagent-notice-test-permission-left-alone ()
   "A permission request is the user's: no notice, no wake."
   (drover-subagent-notice-test-with
@@ -176,7 +199,7 @@
       (should (string-match-p "has waited 5 minutes" text))
       (should (string-match-p "opencode/ses_child" text))
       ;; The notice pending for the parent rode with the prompt.
-      (should (string-match-p "asks: " text)))
+      (should (string-match-p "waits on a question titled" text)))
     (should (nth 2 (drover-subagent-notice-test-told)))
     (should-not (drover-subagent-notice-test-notices))
     (drover-subagent-notice--wake drover-subagent-notice-test-child-key "Delete branch fix-login?")

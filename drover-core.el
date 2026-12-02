@@ -714,6 +714,8 @@ ended, the session is done, failed or idle, as any turn, and the work
 is BACKGROUND, whatever front end runs it.")
   (requests nil :documentation "Pending requests, oldest first.
 Each is a plist with :kind, `permission' or `question', and :summary.
+A request whose backend tells an identifier has it as :id, which tells
+it apart from a later request of the same summary.
 A permission whose front end knows the call that asks tells it too, as
 `drover-request-call' makes it: :action, the tool's name, :input, its
 arguments, an alist of names and values, and :resources, what it acts

@@ -105,9 +105,15 @@ A permission is no question: it is left to the user."
        (seq-find (lambda (request) (eq (plist-get request :kind) 'question))
                  (drover-session-requests record))))
 
-(defun drover-subagent-notice--signature (question)
-  "Return what tells the QUESTION apart from the others of its subagent."
+(defun drover-subagent-notice--summary (question)
+  "Return the summary of the QUESTION, bounded: the title its form shows."
   (drover-bound-line (or (plist-get question :summary) "") 160))
+
+(defun drover-subagent-notice--signature (question)
+  "Return what tells the QUESTION apart from the others of its subagent.
+Its identifier when the backend tells one: several questions of a
+subagent may share a summary."
+  (or (plist-get question :id) (drover-subagent-notice--summary question)))
 
 (defun drover-subagent-notice--parent (record)
   "Return the record of the parent of the subagent RECORD, or nil when not listed."
@@ -126,17 +132,17 @@ A permission is no question: it is left to the user."
 
 (defun drover-subagent-notice--ask (subagent question)
   "Return the notice telling the parent of SUBAGENT what its QUESTION asks."
-  (format (concat "Subagent %s (%s) asks: \"%s\". It waits for an answer. "
-                  "Read its question with the drover-session tool, then answer it with "
+  (format (concat "The subagent \"%s\" (%s) waits on a question titled \"%s\". "
+                  "Read it with the drover-session tool, then answer it with "
                   "drover-session-answer only if your task settles the answer. "
                   "Otherwise do not ask the user in chat: the user answers it in drover.")
           (drover-subagent-notice--title subagent)
           (drover-subagent-notice--label subagent)
-          (drover-subagent-notice--signature question)))
+          (drover-subagent-notice--summary question)))
 
 (defun drover-subagent-notice--wake-text (subagent)
   "Return the prompt waking the parent of SUBAGENT, whose question waits."
-  (format (concat "Subagent %s (%s) has waited %d minutes for an answer to its question. "
+  (format (concat "The subagent \"%s\" (%s) has waited %d minutes for an answer to its question. "
                   "Answer it with drover-session-answer only if your task settles the answer. "
                   "Otherwise do not ask the user in chat: the user answers it in drover.")
           (drover-subagent-notice--title subagent)
