@@ -25,7 +25,8 @@
 ;; models to try after it: the cheap models the providers of this
 ;; host's OpenCode service offer, as the user prefers them, chosen from
 ;; the service's catalogs alone.  `drover-cheap-generate' has them
-;; write what a prompt asks, trying the next when one is unavailable.
+;; write what a prompt asks, trying the next when one is unavailable,
+;; and waiting for a model the service is still loading.
 ;;
 ;; Every model of a tier of `drover-cheap-families' a usable provider
 ;; offers is ranked.  A model is current when its version, read from
@@ -232,6 +233,17 @@ Such as low, the least effort.  A model without it runs its default."
 
 (defcustom drover-cheap-request-timeout 60
   "Seconds `drover-cheap-generate' waits for a model's answer."
+  :type 'number
+  :group 'drover-cheap)
+
+(defcustom drover-cheap-load-wait 5
+  "Seconds `drover-cheap-generate' waits for a model the service is loading.
+OpenCode's stateless generation runs in the location of the service's
+global configuration directory, which the service unloads once idle.
+Asked while it loads again, the service knows no model of the plugins
+not loaded yet, such as the built-in one listing Copilot's: a model it
+does not know is then waited for that long at most, and asked again once
+listed (see `drover-cheap--await-model')."
   :type 'number
   :group 'drover-cheap)
 
@@ -596,6 +608,19 @@ plist of `drover-cheap-resolve', or (:none REASON).")
   "Return the directory whose catalogs are read: the user's home."
   (file-name-as-directory (expand-file-name "~")))
 
+(defun drover-cheap--env (name)
+  "Return the environment variable NAME, nil when unset or empty."
+  (let ((value (getenv name)))
+    (and value (not (string-empty-p value)) value)))
+
+(defun drover-cheap--config-directory ()
+  "Return the global configuration directory of this host's OpenCode service.
+As the service finds it: $OPENCODE_CONFIG_DIR, else opencode under
+$XDG_CONFIG_HOME or ~/.config, an empty variable counting as unset."
+  (file-name-as-directory
+   (expand-file-name (or (drover-cheap--env "OPENCODE_CONFIG_DIR")
+                         (expand-file-name "opencode" (or (drover-cheap--env "XDG_CONFIG_HOME") "~/.config"))))))
+
 (defun drover-cheap--local (function &rest arguments)
   "Call FUNCTION with ARGUMENTS for the local OpenCode service."
   (if (fboundp 'opencode-call-with-service)
@@ -883,15 +908,82 @@ It names VARIANT when MODEL offers it."
     ,@(and variant (or (eq (plist-get model :variants) t) (member variant (plist-get model :variants)))
            `((variant . ,variant)))))
 
+(defconst drover-cheap--load-interval 0.25
+  "Seconds between two reads of the models of a location loading.")
+
+(defun drover-cheap--await-model (model then)
+  "Call THEN once the location generating lists MODEL, or will not.
+MODEL is a plist of `drover-cheap-rank'.  OpenCode's stateless
+generation runs in the location of the service's global configuration
+directory (`drover-cheap--config-directory'), whatever directory a
+request names.  The service unloads that location once idle, and loads
+it again as asked, its plugins after it: until they load, it knows
+none of their models, such as Copilot's, which a built-in plugin lists.
+OpenCode waits for none of them: the client is to make sure what it
+asks is loaded.
+
+So the models of that location are read until they hold MODEL, or hold
+other models of its provider, which then loaded without it, or until
+`drover-cheap-load-wait' seconds passed.  THEN gets non-nil when MODEL
+is listed, nil otherwise, a failure to read them included.  Return a
+function cancelling the wait: THEN is then never called."
+  (let ((deadline (+ (float-time) drover-cheap-load-wait))
+        (provider (plist-get model :provider-id))
+        (id (plist-get model :id))
+        (directory (drover-cheap--config-directory))
+        (settled nil)
+        (timer nil))
+    (cl-labels
+        ((settle (listed)
+           (unless settled
+             (setq settled t)
+             (funcall then listed)))
+         (of-provider-p (entry)
+           (and (consp entry) (equal (alist-get 'providerID entry) provider)))
+         (seen (models)
+           (let ((models (and (listp models) models)))
+             (cond
+              ((seq-some (lambda (entry) (and (of-provider-p entry) (equal (alist-get 'id entry) id))) models)
+               (settle t))
+              ((or (seq-some #'of-provider-p models) (>= (float-time) deadline))
+               (settle nil))
+              (t
+               (setq timer (run-with-timer drover-cheap--load-interval nil
+                                           (lambda ()
+                                             (drover-with-reporting "cheap model"
+                                               (setq timer nil)
+                                               (fetch)))))))))
+         (fetch ()
+           (unless settled
+             (condition-case nil
+                 (opencode-call-with-service
+                  nil #'opencode-request 'get "/api/model"
+                  :directory directory :buffer nil :timeout (max 1 drover-cheap-load-wait)
+                  :then (lambda (response)
+                          (drover-with-reporting "cheap model"
+                            (unless settled (seen (opencode-request-data response)))))
+                  :else (lambda (_error)
+                          (drover-with-reporting "cheap model"
+                            (settle nil))))
+               (error (settle nil))))))
+      (fetch)
+      (lambda ()
+        (setq settled t)
+        (when (timerp timer)
+          (cancel-timer timer)
+          (setq timer nil))))))
+
 (defun drover-cheap-fallback-p (error)
   "Return non-nil when ERROR, of a generation, leaves another model to ask.
 ERROR is an `opencode-error'.  A model or a provider unavailable, out
 of quota or not signed in, a model or provider the service does not
-know or cannot run, the service unable to reach the provider, no
-answer in time: another model may answer.  Content a provider's filter
-refused, a request a provider or the service found invalid, the
-service refusing the request: any model would fail alike.  A service
-before 2.2 tells a model it cannot select as an invalid request (see
+know or cannot run, the service unable to reach the provider, or
+failing on the request, an unknown error with a status of 500 or more,
+as when the plugin serving a provider breaks, no answer in time:
+another model may answer.  Content a provider's filter refused, a
+request a provider or the service found invalid, the service refusing
+the request: any model would fail alike.  A service before 2.2 tells a
+model it cannot select as an invalid request (see
 `drover-cheap--former-path'), and an opencode.el not keeping an
 error's object tells no provider error's reason, taken then for an
 unavailable provider."
@@ -905,8 +997,8 @@ unavailable provider."
       ("InvalidRequestError"
        (let ((field (alist-get 'field data)))
          (if (stringp field) (string-prefix-p "model" field) drover-cheap--former-path)))
-      ((pred stringp) nil)
-      (_ (or (null status) (>= status 500))))))
+      ((or 'nil "UnknownError") (or (null status) (>= status 500)))
+      (_ nil))))
 
 ;;;###autoload
 (cl-defun drover-cheap-generate (prompt system callback
@@ -926,17 +1018,22 @@ chain (see `drover-cheap-chain'), ATTEMPTS at most, by default
 `drover-cheap-fallback-p').  MODEL, \"PROVIDER/ID\", names the one model
 to ask instead.  Each runs at VARIANT, by default
 `drover-cheap-variant', when it offers it, and is waited for TIMEOUT
-seconds, by default `drover-cheap-request-timeout'.
+seconds, by default `drover-cheap-request-timeout'.  A model the
+service does not know, once per request, is first waited for while the
+service loads the location generating, `drover-cheap-load-wait' seconds
+at most, and asked again once listed (see `drover-cheap--await-model').
 
 CALLBACK is called once, later or at once, with (:text TEXT :model
 MODEL :name NAME), what the model MODEL, \"PROVIDER/ID\", named NAME,
 wrote, or with (:failure MESSAGE), adding :none t when no cheap model
 resolves on this host.  Return a function cancelling the request:
 CALLBACK is then never called, and no other model asked.  Nothing here
-waits, nor starts the service."
+blocks, nor starts the service."
   (require 'opencode-http)
   (let ((done nil)
         (failures nil)
+        (waited nil)
+        (wait nil)
         (text (drover-cheap-fold-system prompt system)))
     (cl-labels
         ((finish (result)
@@ -954,17 +1051,29 @@ waits, nor starts the service."
                                :model (plist-get model :model) :name (plist-get model :name)))
                (note model "OpenCode answered no text")
                (give-up))))
+         (fall (chain error)
+           (note (car chain) (opencode-error-describe error))
+           (if (and (cdr chain) (drover-cheap-fallback-p error))
+               (ask (cdr chain))
+             (give-up)))
          (failed (chain error)
-           (if (and (not drover-cheap--former-path)
-                    (eql (opencode-error-status error) 404)
-                    (not (opencode-error-tag error)))
-               ;; No such route, rather than no such model.
-               (progn (setq drover-cheap--former-path t)
-                      (ask chain))
-             (note (car chain) (opencode-error-describe error))
-             (if (and (cdr chain) (drover-cheap-fallback-p error))
-                 (ask (cdr chain))
-               (give-up))))
+           (cond
+            ((and (not drover-cheap--former-path)
+                  (eql (opencode-error-status error) 404)
+                  (not (opencode-error-tag error)))
+             ;; No such route, rather than no such model.
+             (setq drover-cheap--former-path t)
+             (ask chain))
+            ;; The location generating may be loading: once per request.
+            ((and (not waited) (equal (opencode-error-tag error) "ModelNotFoundError"))
+             (setq waited t
+                   wait (drover-cheap--await-model
+                         (car chain)
+                         (lambda (listed)
+                           (setq wait nil)
+                           (unless done
+                             (if listed (ask chain) (fall chain error)))))))
+            (t (fall chain error))))
          (ask (chain)
            (unless done
              (let ((model (car chain)))
@@ -998,7 +1107,11 @@ waits, nor starts the service."
             ((plist-get answer :none)
              (finish (list :failure (concat "no cheap model, " (plist-get answer :none)) :none t)))
             (t (ask (seq-take (cons answer (plist-get answer :fallbacks)) (max 1 attempts)))))))))
-      (lambda () (setq done t)))))
+      (lambda ()
+        (setq done t)
+        (when wait
+          (funcall wait)
+          (setq wait nil))))))
 
 ;;;; OpenCode's titles
 
@@ -1011,20 +1124,12 @@ waits, nor starts the service."
 (defvar drover-cheap--title-foreign nil
   "The file of `drover-cheap-title-mode' found holding more, once told.")
 
-(defun drover-cheap--env (name)
-  "Return the environment variable NAME, nil when unset or empty."
-  (let ((value (getenv name)))
-    (and value (not (string-empty-p value)) value)))
-
 (defun drover-cheap-title-file ()
   "Return the file naming the model of OpenCode's titles.
 See the option `drover-cheap-title-file'."
   (expand-file-name
    (or drover-cheap-title-file
-       (expand-file-name "opencode.json"
-                         (or (drover-cheap--env "OPENCODE_CONFIG_DIR")
-                             (expand-file-name "opencode" (or (drover-cheap--env "XDG_CONFIG_HOME")
-                                                              "~/.config")))))))
+       (expand-file-name "opencode.json" (drover-cheap--config-directory)))))
 
 (defun drover-cheap-title-config (model)
   "Return the configuration having OpenCode title sessions with MODEL.

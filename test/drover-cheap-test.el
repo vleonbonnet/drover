@@ -800,6 +800,24 @@ alone; a catalog of another kind or location changes neither."
 (defvar drover-cheap-test-asked nil
   "The generations the stubbed service was asked, (PATH MODEL PROMPT), newest first.")
 
+(defvar drover-cheap-test-location nil
+  "Function answering reads of the models of the location generating, or nil.
+Called with the count of reads so far, this one included; returns the
+models listed, or an `opencode-error'.  Nil lists Reaver's models.")
+
+(defvar drover-cheap-test-reads nil
+  "The directories whose models the stubbed service was asked, newest first.")
+
+(defvar drover-cheap-test-timers nil
+  "The timers the code under test started, newest first, never run but by the test.")
+
+(defun drover-cheap-test-fire ()
+  "Run the oldest timer the code under test started, as it falls due."
+  (let ((timer (car (last drover-cheap-test-timers))))
+    (should (timerp timer))
+    (setq drover-cheap-test-timers (butlast drover-cheap-test-timers))
+    (apply (timer--function timer) (timer--args timer))))
+
 (defun drover-cheap-test-error (tag status &rest data)
   "Return the `opencode-error' of a generation, TAG and STATUS, DATA its other fields."
   (opencode-error--make :status status :tag tag :method 'post :path "/api/experimental/generate/text"
@@ -812,12 +830,19 @@ alone; a catalog of another kind or location changes neither."
   "Run BODY with a stubbed service answering generations through ANSWER.
 ANSWER is called with the path and the model reference asked, and
 returns the text the model writes, an `opencode-error', or `hang' for
-no answer yet.  The cheap model is Reaver's, its chain behind it."
+no answer yet.  The cheap model is Reaver's, its chain behind it.  The
+models of the location generating, that of the service's configuration
+directory, /oc/, are as `drover-cheap-test-location' tells; timers are
+kept in `drover-cheap-test-timers', for the test to run."
   (declare (indent 1) (debug t))
   `(let ((drover-cheap-test-asked nil)
+         (drover-cheap-test-reads nil)
+         (drover-cheap-test-timers nil)
          (drover-cheap--former-path nil)
          (drover-cheap-attempts 4)
-         (drover-cheap-variant "low"))
+         (drover-cheap-variant "low")
+         (drover-cheap-load-wait 5)
+         (process-environment (cons "OPENCODE_CONFIG_DIR=/oc" process-environment)))
      (cl-letf (((symbol-function 'opencode-service-read-registration)
                 (lambda () (list :url "http://127.0.0.1:1" :password "x" :pid (emacs-pid))))
                ((symbol-function 'drover-model-cheap-fetch)
@@ -827,21 +852,38 @@ no answer yet.  The cheap model is Reaver's, its chain behind it."
                                                           (drover-cheap-integration-auths
                                                            drover-cheap-test-reaver-integrations)
                                                           'mongodb))))
+               ((symbol-function 'run-with-timer)
+                (lambda (_seconds repeat function &rest arguments)
+                  (should-not repeat)
+                  (let ((timer (timer-create)))
+                    (timer-set-function timer function arguments)
+                    (push timer drover-cheap-test-timers)
+                    timer)))
                ((symbol-function 'opencode-request)
                 (lambda (method path &rest arguments)
-                  (should (eq method 'post))
-                  (should (plist-member arguments :directory))
-                  (should-not (plist-get arguments :directory))
-                  (let* ((body (plist-get arguments :body))
-                         (model (alist-get 'model body))
-                         (answer (funcall ,answer path model)))
-                    (push (list path (format "%s/%s" (alist-get 'providerID model) (alist-get 'id model))
-                                (alist-get 'prompt body))
-                          drover-cheap-test-asked)
-                    (cond
-                     ((eq answer 'hang))
-                     ((stringp answer) (funcall (plist-get arguments :then) `((data (text . ,answer)))))
-                     (t (funcall (plist-get arguments :else) answer)))))))
+                  (if (eq method 'get)
+                      (let ((answer (progn
+                                      (should (equal path "/api/model"))
+                                      (push (plist-get arguments :directory) drover-cheap-test-reads)
+                                      (if drover-cheap-test-location
+                                          (funcall drover-cheap-test-location (length drover-cheap-test-reads))
+                                        drover-cheap-test-reaver-models))))
+                        (if (opencode-error-p answer)
+                            (funcall (plist-get arguments :else) answer)
+                          (funcall (plist-get arguments :then) (list (cons 'data answer)))))
+                    (should (eq method 'post))
+                    (should (plist-member arguments :directory))
+                    (should-not (plist-get arguments :directory))
+                    (let* ((body (plist-get arguments :body))
+                           (model (alist-get 'model body))
+                           (answer (funcall ,answer path model)))
+                      (push (list path (format "%s/%s" (alist-get 'providerID model) (alist-get 'id model))
+                                  (alist-get 'prompt body))
+                            drover-cheap-test-asked)
+                      (cond
+                       ((eq answer 'hang))
+                       ((stringp answer) (funcall (plist-get arguments :then) `((data (text . ,answer)))))
+                       (t (funcall (plist-get arguments :else) answer))))))))
        ,@body)))
 
 (defun drover-cheap-test-asked-models ()
@@ -878,7 +920,7 @@ no answer yet.  The cheap model is Reaver's, its chain behind it."
       (should (string-search "PROVIDER/ID" (plist-get (car results) :failure))))))
 
 (ert-deftest drover-cheap-test-generate-fallback ()
-  "A model unavailable, out of quota or not signed in leaves the next of the chain to answer."
+  "A model unavailable, out of quota, not signed in, or failing the service leaves the next to answer."
   (dolist (error (list (drover-cheap-test-error "ProviderRequestError" 502 :reason "rate_limit")
                        (drover-cheap-test-error "ProviderRequestError" 502 :reason "authentication")
                        (drover-cheap-test-error "ProviderRequestError" 502 :reason "overloaded")
@@ -890,14 +932,24 @@ no answer yet.  The cheap model is Reaver's, its chain behind it."
                        (drover-cheap-test-error "InvalidRequestError" 400 :field "model")
                        (drover-cheap-test-error "InvalidRequestError" 400 :field "model.variant")
                        (drover-cheap-test-error nil 500)
-                       (drover-cheap-test-error nil nil)))
-    (let ((results nil))
+                       (drover-cheap-test-error nil nil)
+                       (drover-cheap-test-error "UnknownError" 500 :message "Server failed to handle the request")))
+    (let ((results nil)
+          ;; Copilot loaded without the model: none is waited for.
+          (drover-cheap-test-location
+           (lambda (_reads)
+             (seq-remove (lambda (model) (equal (alist-get 'id model) "claude-haiku-5.5"))
+                         drover-cheap-test-reaver-models))))
       (drover-cheap-test-with-generation
           (lambda (_path model) (if (equal (alist-get 'providerID model) "github-copilot") error "feat: add it"))
         (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
         (should (equal (list (opencode-error-tag error) (drover-cheap-test-asked-models))
                        (list (opencode-error-tag error)
                              '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna"))))
+        (should (equal (list (opencode-error-tag error) drover-cheap-test-reads)
+                       (list (opencode-error-tag error)
+                             (and (equal (opencode-error-tag error) "ModelNotFoundError") '("/oc/")))))
+        (should-not drover-cheap-test-timers)
         (should (equal results '((:text "feat: add it" :model "ai-gateway-openai/gpt-6-luna" :name "gpt-6-luna"))))))))
 
 (ert-deftest drover-cheap-test-generate-no-fallback ()
@@ -908,6 +960,7 @@ no answer yet.  The cheap model is Reaver's, its chain behind it."
                        (drover-cheap-test-error "InvalidRequestError" 400)
                        (drover-cheap-test-error "InvalidRequestError" 400 :field "prompt")
                        (drover-cheap-test-error "LocationNotFoundError" 404)
+                       (drover-cheap-test-error "UnknownError" 400)
                        (drover-cheap-test-error nil 401)
                        (drover-cheap-test-error nil 400)))
     (let ((results nil))
@@ -924,6 +977,93 @@ no answer yet.  The cheap model is Reaver's, its chain behind it."
       (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
       (should (= (length drover-cheap-test-asked) 1))
       (should (string-search "no text" (plist-get (car results) :failure))))))
+
+(defun drover-cheap-test-without-copilot (_reads)
+  "Return the models of a location loading, before Copilot's plugin."
+  (drover-cheap-test-without drover-cheap-test-reaver-models "github-copilot"))
+
+(ert-deftest drover-cheap-test-generate-loading ()
+  "A model the service does not know while its location loads is waited for, then asked again."
+  (let* ((results nil)
+         (asked 0)
+         ;; Copilot's models come with the second read, its plugin loaded.
+         (drover-cheap-test-location
+          (lambda (reads) (if (< reads 2) (drover-cheap-test-without-copilot reads) drover-cheap-test-reaver-models))))
+    (drover-cheap-test-with-generation
+        (lambda (_path _model)
+          (if (= (cl-incf asked) 1) (drover-cheap-test-error "ModelNotFoundError" 404) "feat: add it"))
+      (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
+      ;; The location of the service's configuration, where generations run.
+      (should (equal drover-cheap-test-reads '("/oc/")))
+      (should (length= drover-cheap-test-timers 1))
+      (should-not results)
+      (drover-cheap-test-fire)
+      (should (equal drover-cheap-test-reads '("/oc/" "/oc/")))
+      (should-not drover-cheap-test-timers)
+      (should (equal (drover-cheap-test-asked-models)
+                     '("github-copilot/claude-haiku-5.5" "github-copilot/claude-haiku-5.5")))
+      (should (equal results '((:text "feat: add it" :model "github-copilot/claude-haiku-5.5"
+                                      :name "Claude Haiku 5.5")))))))
+
+(ert-deftest drover-cheap-test-generate-loading-bounded ()
+  "A model is waited for once per request, `drover-cheap-load-wait' seconds at most."
+  ;; Never listed: the wait ends, and the chain goes on as before, waiting no more.
+  (let ((results nil)
+        (drover-cheap-test-location #'drover-cheap-test-without-copilot))
+    (drover-cheap-test-with-generation (lambda (_path _model) (drover-cheap-test-error "ModelNotFoundError" 404))
+      (let ((drover-cheap-load-wait 0.05))
+        (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
+        (should (length= drover-cheap-test-timers 1))
+        (sleep-for 0.1)
+        (drover-cheap-test-fire))
+      (should (equal drover-cheap-test-reads '("/oc/" "/oc/")))
+      (should-not drover-cheap-test-timers)
+      (should (equal (drover-cheap-test-asked-models)
+                     '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna"
+                       "ai-gateway-misc/fw-deepseek-v4.1-flash"
+                       "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash-1017")))
+      (should (string-prefix-p "github-copilot/claude-haiku-5.5: POST" (plist-get (car results) :failure)))))
+  ;; Listed, and still not known: the next is asked.
+  (let ((results nil))
+    (drover-cheap-test-with-generation
+        (lambda (_path model)
+          (if (equal (alist-get 'providerID model) "github-copilot")
+              (drover-cheap-test-error "ModelNotFoundError" 404)
+            "feat: add it"))
+      (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
+      (should (equal drover-cheap-test-reads '("/oc/")))
+      (should (equal (drover-cheap-test-asked-models)
+                     '("github-copilot/claude-haiku-5.5" "github-copilot/claude-haiku-5.5"
+                       "ai-gateway-openai/gpt-6-luna")))
+      (should (equal (plist-get (car results) :model) "ai-gateway-openai/gpt-6-luna"))))
+  ;; The models unread: the next is asked at once.
+  (let ((results nil)
+        (drover-cheap-test-location
+         (lambda (_reads) (opencode-error--make :status 500 :method 'get :path "/api/model" :message "Boom"))))
+    (drover-cheap-test-with-generation
+        (lambda (_path model)
+          (if (equal (alist-get 'providerID model) "github-copilot")
+              (drover-cheap-test-error "ModelNotFoundError" 404)
+            "feat: add it"))
+      (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
+      (should (equal drover-cheap-test-reads '("/oc/")))
+      (should (equal (drover-cheap-test-asked-models)
+                     '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna")))
+      (should (equal (plist-get (car results) :model) "ai-gateway-openai/gpt-6-luna")))))
+
+(ert-deftest drover-cheap-test-generate-loading-cancel ()
+  "A request cancelled while its model is waited for reads and asks nothing more."
+  (let ((results nil)
+        (drover-cheap-test-location
+         (lambda (reads) (if (< reads 2) (drover-cheap-test-without-copilot reads) drover-cheap-test-reaver-models))))
+    (drover-cheap-test-with-generation (lambda (_path _model) (drover-cheap-test-error "ModelNotFoundError" 404))
+      (let ((cancel (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))))
+        (should (length= drover-cheap-test-timers 1))
+        (funcall cancel)
+        (drover-cheap-test-fire)
+        (should (equal drover-cheap-test-reads '("/oc/")))
+        (should (length= drover-cheap-test-asked 1))
+        (should-not results)))))
 
 (ert-deftest drover-cheap-test-generate-bounded ()
   "No more models are asked than `drover-cheap-attempts'; every failure is told."
@@ -1051,13 +1191,16 @@ no answer yet.  The cheap model is Reaver's, its chain behind it."
         (process-environment (copy-sequence process-environment)))
     (setenv "OPENCODE_CONFIG_DIR" nil)
     (setenv "XDG_CONFIG_HOME" nil)
+    (should (equal (drover-cheap--config-directory) (expand-file-name "~/.config/opencode/")))
     (should (equal (drover-cheap-title-file) (expand-file-name "~/.config/opencode/opencode.json")))
     ;; An empty variable counts as unset, as the service has it.
     (setenv "XDG_CONFIG_HOME" "")
     (should (equal (drover-cheap-title-file) (expand-file-name "~/.config/opencode/opencode.json")))
     (setenv "XDG_CONFIG_HOME" "/xdg")
+    (should (equal (drover-cheap--config-directory) (expand-file-name "/xdg/opencode/")))
     (should (equal (drover-cheap-title-file) (expand-file-name "/xdg/opencode/opencode.json")))
     (setenv "OPENCODE_CONFIG_DIR" "/oc")
+    (should (equal (drover-cheap--config-directory) (expand-file-name "/oc/")))
     (should (equal (drover-cheap-title-file) (expand-file-name "/oc/opencode.json")))
     (let ((drover-cheap-title-file "/elsewhere/title.json"))
       (should (equal (drover-cheap-title-file) (expand-file-name "/elsewhere/title.json"))))))

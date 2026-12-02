@@ -677,7 +677,8 @@ SLOTS is a plist of slot names as keywords and values."
       (should (plist-member (cddr request) :directory))
       (should-not (plist-get (cddr request) :directory)))
     ;; A service knowing generation by its former path alone is asked there,
-    ;; from then on; one not knowing the model says so.
+    ;; from then on; one not knowing the model says so, once its models
+    ;; could not be read to wait for the model.
     (setq requests nil results nil)
     (cl-letf (((symbol-function 'opencode-service-read-registration)
                (lambda () (list :url "http://127.0.0.1:1" :password "x" :pid (emacs-pid))))
@@ -706,7 +707,7 @@ SLOTS is a plist of slot names as keywords and values."
                                                 :message "Model not found: github-copilot/nope")))))
       (let ((drover-cheap--former-path nil))
         (drover-summary-opencode-generate "the prompt" (lambda (result) (push result results)))))
-    (should (equal requests '("/api/experimental/generate/text")))
+    (should (equal (reverse requests) '("/api/experimental/generate/text" "/api/model")))
     (should (string-search "Model not found" (plist-get (car results) :failure)))
     ;; Its errors are told; a service not running is not started.
     (setq requests nil results nil)
