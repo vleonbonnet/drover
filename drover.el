@@ -55,6 +55,7 @@
 (require 'drover-core)
 (require 'drover-ui)
 (require 'drover-keys)
+(require 'drover-subagent-notice)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 1))
@@ -68,6 +69,8 @@
 
 (with-eval-after-load 'claude-code-ide
   (require 'drover-claude-code-ide))
+
+(add-hook 'drover-start-hook #'drover-subagent-notice-mode)
 
 (provide 'drover)
 ;;; drover.el ends here

@@ -115,6 +115,10 @@
     (should (assoc drover-subagent-notice-test-child-key drover-subagent-notice--timers))
     (should-not drover-subagent-notice-test--submitted)))
 
+(ert-deftest drover-subagent-notice-test-on-as-drover-starts ()
+  "Drover turns the mode on as it starts, with no setting of the user's."
+  (should (memq #'drover-subagent-notice-mode drover-start-hook)))
+
 (ert-deftest drover-subagent-notice-test-permission-left-alone ()
   "A permission request is the user's: no notice, no wake."
   (drover-subagent-notice-test-with
