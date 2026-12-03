@@ -631,6 +631,18 @@ See `drover-wrap-up-hint'.  What is not found within
                    (?r . ,(paragraph drover-wrap-up-removal-advice))
                    (?a . ,(paragraph hint))))))
 
+(defun drover-wrap-up-prompt-p (text)
+  "Return non-nil when TEXT is the prompt of a wrap-up.
+That is, it begins as `drover-wrap-up-prompt' does, up to its first
+format spec, twenty characters at least.  It tells the session how to
+work, not what its work is (see `drover-summary-tool-prompts')."
+  (let ((head (and (stringp drover-wrap-up-prompt)
+                   (string-trim (car (split-string drover-wrap-up-prompt "%"))))))
+    (and (stringp text)
+         head
+         (>= (length head) 20)
+         (string-prefix-p head (string-trim-left text)))))
+
 (defun drover-wrap-up--send (entry)
   "Deliver the prompt of ENTRY through the queue, with the agent chosen."
   (condition-case err

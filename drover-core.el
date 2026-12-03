@@ -2257,6 +2257,16 @@ optional.
              knows none; the backend's own sessions and those of the
              engines it records (see :recorded).  It must answer at
              once (see `drover-session-first-prompt').
+ :first-reply
+             Function of a session returning the agent's reply to the
+             first prompt of its conversation, the last text of its
+             first turn: a string, once the conversation has a second
+             prompt; `none' when it has one but no such reply, nor
+             will (as when its first turn is longer than what is
+             read); nil while it has a single prompt, or when unknown.
+             The backend's own sessions and those of the engines it
+             records.  It must answer at once, reading little (see
+             `drover-session-first-reply').
  :search-text
              Function of a session returning more texts the search
              matches it by, strings, such as its first and last
@@ -2911,6 +2921,25 @@ session of another host tells none here."
                               (text (drover-with-reporting "first prompt"
                                       (funcall function session))))
                     (and (stringp text) text)))
+                (delete-dups (cons (drover-session-backend session)
+                                   (and engine (drover--recording-backends engine))))))))
+
+(defun drover-session-first-reply (session)
+  "Return the agent's reply to the first prompt of SESSION's conversation, or nil.
+As its own backend tells it, else the backends recording its engine's
+conversations (see :first-reply in `drover-register-backend'): a
+string, once the conversation has a second prompt, `none' when it has
+one but no such reply will be told, nil while it has a single prompt or
+when no backend knows.  A session of another host tells none here."
+  (unless (drover-session-host session)
+    (let ((engine (drover-session-engine session)))
+      (seq-some (lambda (backend)
+                  (when-let* ((function (drover-backend-property backend :first-reply))
+                              ((functionp function))
+                              (reply (drover-with-reporting "first reply"
+                                       (funcall function session))))
+                    (cond ((stringp reply) (drover-bound-text reply))
+                          ((eq reply 'none) 'none))))
                 (delete-dups (cons (drover-session-backend session)
                                    (and engine (drover--recording-backends engine))))))))
 
@@ -8966,8 +8995,9 @@ line (see `drover-bound-line')."
 (defun drover--bound-recap (recap)
   "Return RECAP, as `drover-recap' tells it, its texts bounded.
 Its prompt, reply and error to `drover-text-lines' lines and
-`drover-text-limit' characters, its files to a hundred, each name to a
-line (see `drover-bound-text', `drover-bound-line')."
+`drover-text-limit' characters, its command to a line, its files to a
+hundred, each name to a line (see `drover-bound-text',
+`drover-bound-line')."
   (if (not (listp recap))
       (list :failure "Malformed recap")
     (let ((bounded nil))
@@ -8977,7 +9007,7 @@ line (see `drover-bound-text', `drover-bound-line')."
           (push key bounded)
           (push (pcase key
                   ((or :prompt :reply :error) (drover-bound-text value))
-                  (:failure (drover-bound-line value))
+                  ((or :failure :command) (drover-bound-line value))
                   ((or :changes :files) (drover--bound-changes value))
                   (_ value))
                 bounded)))
@@ -9007,6 +9037,8 @@ with the files their owner knows."
 The recap is a plist; each member is nil when unknown or empty:
 
  :prompt   The user's last prompt, as text.
+ :command  The command line that made the prompt, such as \"/turns\",
+           when a command did: the prompt is then what it expanded to.
  :reply    The agent's newest reply to it, as text: what it said last.
  :changes  The files the turn changed, a list of (FILE ADDITIONS
            DELETIONS): FILE a name, absolute or relative to the

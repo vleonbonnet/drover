@@ -633,6 +633,16 @@ PROPERTIES are those of its record as the turn ends."
                      "Clean up.\n\nUse agent-cleanup.\n\nSay KEEP, 100%.\n\nHint:\n- a"))))
   (should (string-match-p "temporary folder your harness made" (drover-wrap-up-prompt-text nil))))
 
+(ert-deftest drover-wrap-up-test-prompt-p ()
+  "The prompt of a wrap-up is told by its beginning, up to the template's first spec."
+  (should (drover-wrap-up-prompt-p (drover-wrap-up-prompt-text "Hint:\n- a")))
+  (should (drover-wrap-up-prompt-p (concat "  " (drover-wrap-up-prompt-text nil))))
+  (should-not (drover-wrap-up-prompt-p "Clean up the parser, then close the session."))
+  (should-not (drover-wrap-up-prompt-p nil))
+  ;; A template beginning with a spec tells no prompt.
+  (let ((drover-wrap-up-prompt "%a Clean up."))
+    (should-not (drover-wrap-up-prompt-p (drover-wrap-up-prompt-text "Hint")))))
+
 (ert-deftest drover-wrap-up-test-keyword-line ()
   "The keyword counts alone at a line's start, markup around it, what follows telling why."
   (let ((drover-wrap-up-keyword "DROVER-KEEP-OPEN"))

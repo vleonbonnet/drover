@@ -149,6 +149,14 @@ subagent may share a summary."
           (drover-subagent-notice--label subagent)
           (max 1 (round (/ drover-subagent-notice-wake-delay 60.0)))))
 
+(defun drover-subagent-notice-prompt-p (text)
+  "Return non-nil when TEXT is the prompt waking the parent of a subagent.
+See `drover-subagent-notice--wake-text'.  It tells the parent how to
+work, not what its work is (see `drover-summary-tool-prompts')."
+  (and (stringp text)
+       (string-match-p "\\`The subagent \"[^\n]*\" ([^\n]*) has waited [0-9]+ minutes for an answer to its question\\. "
+                       text)))
+
 (defun drover-subagent-notice--remember (key signature)
   "Record that the question SIGNATURE of the subagent KEY was told, not woken for."
   (setq drover-subagent-notice--told

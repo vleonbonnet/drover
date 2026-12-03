@@ -224,6 +224,25 @@ same."
         (drover-codex-rollouts-test-scan)
         (should (drover-find 'codex drover-codex-rollouts-test-a))))))
 
+(ert-deftest drover-codex-rollouts-test-first-reply ()
+  "The reply to the first prompt is the agent's last message before the second prompt."
+  (drover-codex-rollouts-test-with
+    (let* ((project (expand-file-name "work/" home))
+           (file (drover-fixture-codex drover-codex-rollouts-test-a project :reply "Sam asks which stopgap.")))
+      ;; A single prompt yet: its turn tells the reply.
+      (should-not (drover-codex-first-reply file))
+      (drover-fixture-write file (list (drover-fixture-codex-event 1790000100.0 "user_message" :message "post it" :images [])
+                                       (drover-fixture-codex-message 1790000100.0 "user" "post it")
+                                       (drover-fixture-codex-message 1790000110.0 "assistant" "Posted."))
+                            t)
+      (should (equal (drover-codex-first-reply file) "Sam asks which stopgap."))
+      (drover-codex-rollouts-test-scan)
+      (should (equal (drover-codex-rollouts--first-reply (drover-find 'codex drover-codex-rollouts-test-a))
+                     "Sam asks which stopgap."))
+      ;; A second prompt past what is read: none, for good.
+      (let ((drover-codex--first-turn-head 600))
+        (should (eq (drover-codex-first-reply file) 'none))))))
+
 (ert-deftest drover-codex-rollouts-test-non-interactive-and-subagents ()
   "Sessions `codex exec' ran are left out unless asked; subagents name their parent."
   (drover-codex-rollouts-test-with

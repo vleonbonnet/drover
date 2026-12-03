@@ -712,6 +712,15 @@ conversation.  The backend's :first-prompt."
               (data (drover-codex-rollouts--data id)))
     (plist-get data :prompt)))
 
+(defun drover-codex-rollouts--first-reply (session)
+  "Return the agent's reply to the first prompt of the conversation of SESSION.
+As its rollout tells it (see `drover-codex-first-reply'), for any
+backend's session of Codex's conversation.  The backend's :first-reply."
+  (when-let* ((id (drover-session-engine-id session))
+              ((eq (drover-session-engine session) 'codex))
+              (file (drover-codex-rollouts--file id)))
+    (drover-codex-first-reply file)))
+
 (defun drover-codex-rollouts--search-text (session)
   "Return the first prompt of the conversation of SESSION, or nil.
 As its rollout tells it, for any backend's session of Codex's
@@ -970,6 +979,7 @@ The first time, note it: replies before count as seen (see
    :search #'drover-codex-rollouts--search
    :search-text #'drover-codex-rollouts--search-text
    :first-prompt #'drover-codex-rollouts--conversation-first-prompt
+   :first-reply #'drover-codex-rollouts--first-reply
    :open #'drover-codex-rollouts--open
    :preview #'drover-codex-rollouts--preview
    :recap #'drover-codex-rollouts--recap
