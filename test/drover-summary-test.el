@@ -26,6 +26,7 @@
 
 (require 'drover-test-helpers)
 (require 'drover-summary)
+(require 'drover-subagent-notice)
 (require 'drover-list)
 (require 'drover-brief)
 (require 'drover-opencode)
@@ -100,6 +101,7 @@
              (drover-summary--queue (make-hash-table :test #'equal))
              (drover-summary--jobs (make-hash-table :test #'eql))
              (drover-summary--copies (make-hash-table :test #'eq :weakness 'key))
+             (drover-summary--first-replies (make-hash-table :test #'equal))
              (drover-brief-function nil)
              (kill-emacs-hook nil))
          (setq drover-test-recaps
@@ -304,6 +306,79 @@ SLOTS is a plist of slot names as keywords and values."
     (drover-summary-test-settle)
     (should (equal (drover-session-brief-session (drover-summary-test-of "s1"))
                    "Adding search to the app: the index and ranking are done."))))
+
+(ert-deftest drover-summary-test-commands-and-notices ()
+  "The model reads the command a prompt was, or that a tool sent it, not its text."
+  (drover-summary-test-with (list (drover-summary-test-session "s1" :status 'idle :title "Parser"))
+    (let ((template "Take the items from the list drover holds for this session, one per turn."))
+      (setq drover-test-recaps (list (cons "s1" (list :prompt template :command "/turns"
+                                                      :reply drover-summary-test-reply))))
+      (drover-summary-test-turn "s1" :status 'done)
+      (drover-summary-test-settle)
+      (let ((prompt (car drover-summary-test-prompts)))
+        (should (string-search "User's prompt: the command /turns; what it expands to is left out" prompt))
+        (should-not (string-search template prompt))))
+    ;; drover's own notice waking a parent, and a prompt the user tells.
+    (dolist (case '(("The subagent \"Fix the parser\" (opencode/ses_1) has waited 5 minutes for an answer to its question. Answer it."
+                     . nil)
+                    ("Reminder from cron: check the build." . "\\`Reminder from cron: ")))
+      (let ((drover-summary-tool-prompts (append drover-summary-tool-prompts (and (cdr case) (list (cdr case))))))
+        (drover-summary-test-turn "s1" :status 'working)
+        (drover-summary-test-settle)
+        (setq drover-test-recaps (list (cons "s1" (list :prompt (car case)
+                                                        :reply (concat drover-summary-test-reply (car case))))))
+        (drover-summary-test-turn "s1" :status 'done)
+        (drover-summary-test-settle)
+        (let ((prompt (car drover-summary-test-prompts)))
+          (should (string-search "User's prompt: a notice a tool sent, left out" prompt))
+          (should-not (string-search (concat "User's prompt:\n" (car case)) prompt)))))
+    ;; A prompt of the user's reaches the model.
+    (drover-summary-test-turn "s1" :status 'working)
+    (drover-summary-test-settle)
+    (setq drover-test-recaps (list (cons "s1" (list :prompt "The subagent of the parser is slow"
+                                                    :reply (concat drover-summary-test-reply " Slow.")))))
+    (drover-summary-test-turn "s1" :status 'done)
+    (drover-summary-test-settle)
+    (should (string-search "User's prompt:\nThe subagent of the parser is slow" (car drover-summary-test-prompts)))))
+
+(ert-deftest drover-summary-test-first-reply ()
+  "The agent's reply to the first prompt joins what the model reads of the session, read once."
+  (drover-summary-test-with (list (drover-summary-test-session "s1" :status 'idle :title "Slack"))
+    (let ((asked 0)
+          (reply nil)
+          (first "Can you investigate https://slack/x"))
+      (cl-letf (((symbol-function 'drover-session-first-reply)
+                 (lambda (_) (cl-incf asked) reply)))
+        (cl-flet ((turn (prompt)
+                    (drover-summary-test-turn "s1" :status 'working)
+                    (drover-summary-test-settle)
+                    (setq drover-test-recaps (list (cons "s1" (list :prompt prompt :first-prompt first
+                                                                    :reply (concat drover-summary-test-reply prompt)))))
+                    (drover-summary-test-turn "s1" :status 'done)
+                    (drover-summary-test-settle)
+                    (car drover-summary-test-prompts)))
+          ;; A single prompt: the turn holds the reply.
+          (should-not (string-search "The agent's reply to the first prompt" (turn first)))
+          (setq reply "Sam asks which stopgap Product Security prefers.")
+          (should (string-search (concat "First prompt:\n" first "\n\nThe agent's reply to the first prompt:\n"
+                                         "Sam asks which stopgap Product Security prefers.\n</session>")
+                                 (turn "post it")))
+          (should (= asked 2))
+          ;; Read once.
+          (should (string-search "Sam asks which stopgap" (turn "send it")))
+          (should (= asked 2)))))))
+
+(ert-deftest drover-summary-test-user-names ()
+  "The model is told the names the text calls the user by, to write \"you\" for them."
+  (let ((drover-summary-user-names '("Val" "Val Leon")))
+    (should (string-search "The text may call the user Val or Val Leon: write \"you\" for them, never those names."
+                           (drover-summary-prompt "Status: the turn ended"))))
+  (let ((drover-summary-user-names nil)
+        (user-full-name "Ada Lovelace"))
+    (should (string-search "The text may call the user Ada Lovelace or Ada:" (drover-summary-prompt "Turn"))))
+  (let ((drover-summary-user-names nil)
+        (user-full-name ""))
+    (should-not (string-search "The text may call the user" (drover-summary-prompt "Turn")))))
 
 (ert-deftest drover-summary-test-first-prompt ()
   "The first prompt is its backend's recap's, else what its backend or the engine recording it tells."

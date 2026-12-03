@@ -1650,6 +1650,49 @@ See `drover-opencode-read-first-prompts'.  The backend's :first-prompt."
   (and (eq (drover-session-engine session) 'opencode)
        (gethash (drover-session-engine-id session) drover-opencode--first-prompts)))
 
+(defconst drover-opencode--first-reply-limit 4000
+  "Characters at most of the reply to a first prompt read from the database.")
+
+(defun drover-opencode-first-reply (id)
+  "Return the agent's reply to the first prompt of OpenCode's session ID.
+As `drover-session-first-reply' tells it: the text of the last
+assistant message with text before the session's second prompt, read
+only from its database, `drover-opencode-database'; `none' when it has
+none; nil while the session has a single prompt, or when the database
+cannot be read.  Its text is in its parts, or, as an older service
+kept it, in the message itself."
+  (when-let* (((stringp id))
+              ((fboundp 'sqlite-available-p))
+              ((sqlite-available-p))
+              ((stringp drover-opencode-database))
+              ((file-readable-p drover-opencode-database)))
+    (let ((db (sqlite-open drover-opencode-database t)))
+      (unwind-protect
+          (when-let* ((second (caar (sqlite-select
+                                     db "SELECT seq FROM session_message WHERE session_id = ?1 AND type = 'user' ORDER BY seq LIMIT 1 OFFSET 1"
+                                     (list id)))))
+            (let* ((parts (sqlite-select db "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_part'"))
+                   (rows (sqlite-select
+                          db
+                          (concat "WITH texts(seq, ordinal, text) AS ("
+                                  (and parts
+                                       "SELECT m.seq, p.ordinal, json_extract(p.data, '$.text') FROM session_message m JOIN session_part p ON p.message_id = m.id WHERE m.session_id = ?1 AND m.type = 'assistant' AND m.seq < ?2 AND p.type = 'text' UNION ALL ")
+                                  "SELECT m.seq, CAST(c.key AS INTEGER), json_extract(c.value, '$.text') FROM session_message m, json_each(m.data, '$.content') c WHERE m.session_id = ?1 AND m.type = 'assistant' AND m.seq < ?2 AND json_extract(c.value, '$.type') = 'text'), "
+                                  "kept AS (SELECT * FROM texts WHERE text IS NOT NULL AND trim(text) <> '') "
+                                  "SELECT text FROM kept WHERE seq = (SELECT max(seq) FROM kept) ORDER BY ordinal")
+                          (list id second)))
+                   (text (string-trim (mapconcat (lambda (row) (if (stringp (car row)) (car row) "")) rows "\n"))))
+              (if (string-empty-p text)
+                  'none
+                (string-limit text drover-opencode--first-reply-limit))))
+        (sqlite-close db)))))
+
+(defun drover-opencode--first-reply (session)
+  "Return the agent's reply to the first prompt of SESSION's OpenCode session.
+See `drover-opencode-first-reply'.  The backend's :first-reply."
+  (and (eq (drover-session-engine session) 'opencode)
+       (drover-opencode-first-reply (drover-session-engine-id session))))
+
 (defun drover-opencode--fork (session)
   "Fork SESSION whole into a new session, and display it."
   (opencode-session-fork (drover-session-id session)))
@@ -2413,6 +2456,7 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :interrupt #'drover-opencode--interrupt
      :interrupt-confirms t
      :first-prompt #'drover-opencode--first-prompt
+     :first-reply #'drover-opencode--first-reply
      :pending-prompts #'drover-opencode--pending-prompts
      :edit-pending #'drover-opencode--edit-pending
      :withdraw-pending #'drover-opencode--withdraw-pending

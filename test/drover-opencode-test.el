@@ -626,6 +626,48 @@ While a turn runs or waits for the user, its jobs are that turn's."
           (should-not (drover-opencode-read-first-prompts 60)))
       (delete-directory directory t))))
 
+(ert-deftest drover-opencode-test-first-reply ()
+  "The reply to a first prompt is the last text before the second, from its parts or its message."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let* ((directory (make-temp-file "drover-oc-reply" t))
+         (drover-opencode-database (expand-file-name "opencode.db" directory)))
+    (unwind-protect
+        (let ((db (sqlite-open drover-opencode-database)))
+          (sqlite-execute db "CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)")
+          (pcase-dolist (`(,id ,session ,type ,seq ,data)
+                         `(("m1" "ses_a" "user" 1 ((text . "Can you investigate https://slack/x")))
+                           ("m2" "ses_a" "assistant" 2 ((content . [((type . "text") (text . "Let me read it."))])))
+                           ("m3" "ses_a" "assistant" 3 ((content . [])))
+                           ("m4" "ses_a" "user" 4 ((text . "post it")))
+                           ("m5" "ses_a" "assistant" 5 ((content . [((type . "text") (text . "Posted."))])))
+                           ("m6" "ses_b" "user" 1 ((text . "Hello")))
+                           ("m7" "ses_b" "assistant" 2 ((content . [((type . "text") (text . "Hi."))])))
+                           ("m8" "ses_c" "user" 1 ((text . "Run it")))
+                           ("m9" "ses_c" "assistant" 2 ((content . [((type . "tool") (name . "shell"))])))
+                           ("m10" "ses_c" "user" 3 ((text . "Again")))))
+            (sqlite-execute db "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)"
+                            (list id session type seq 0 0 (json-serialize data))))
+          ;; Without the table of parts, the text in the message itself.
+          (should (equal (drover-opencode-first-reply "ses_a") "Let me read it."))
+          (sqlite-execute db "CREATE TABLE session_part (message_id text, session_id text, ordinal integer, type text, call_id text, time_created integer, time_updated integer, data text)")
+          (pcase-dolist (`(,message ,ordinal ,type ,text)
+                         '(("m3" 0 "reasoning" "Thinking it over")
+                           ("m3" 1 "text" "Sam asks which stopgap")
+                           ("m3" 2 "text" "Product Security prefers.")))
+            (sqlite-execute db "INSERT INTO session_part VALUES (?, ?, ?, ?, NULL, 0, 0, ?)"
+                            (list message "ses_a" ordinal type (json-serialize `((type . ,type) (text . ,text))))))
+          (sqlite-close db)
+          (should (equal (drover-opencode-first-reply "ses_a") "Sam asks which stopgap\nProduct Security prefers."))
+          (should (equal (drover-opencode--first-reply
+                          (drover-session-create :backend 'opencode :id "ses_a" :engine 'opencode :engine-id "ses_a"))
+                         "Sam asks which stopgap\nProduct Security prefers."))
+          ;; A single prompt yet: its turn tells the reply.
+          (should-not (drover-opencode-first-reply "ses_b"))
+          ;; A first turn without text.
+          (should (eq (drover-opencode-first-reply "ses_c") 'none))
+          (should-not (drover-opencode-first-reply "ses_none")))
+      (delete-directory directory t))))
+
 (ert-deftest drover-opencode-test-every-entry-in-order ()
   (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1")
                                    (drover-opencode-test-entry "ses_2")

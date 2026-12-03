@@ -825,7 +825,7 @@ directory."
   "The recap of a transcript's last turn: its prompt, reply, error and files changed."
   (drover-test-with-homes
     (let ((file (expand-file-name "transcript.jsonl" home)))
-      (should (equal (drover-claude-code-recap file) '(:prompt nil :reply nil :changes nil :error nil)))
+      (should (equal (drover-claude-code-recap file) '(:prompt nil :command nil :reply nil :changes nil :error nil)))
       (drover-test-write
        file
        (mapconcat
@@ -853,7 +853,7 @@ directory."
            (message (id . "e1") (content . [((type . "text") (text . "API Error: overloaded"))]))))
         ""))
       (should (equal (drover-claude-code-recap file)
-                     '(:prompt "Fix the build" :reply "Fixed:\nit builds."
+                     '(:prompt "Fix the build" :command nil :reply "Fixed:\nit builds."
                        :changes (("/w/a.el" 3 2) ("/w/b.el" 2 0)) :error "API Error: overloaded")))
       (with-temp-buffer
         (insert (json-encode '((type . "last-prompt") (lastPrompt . "Fix the build"))) "\n"
@@ -864,13 +864,72 @@ directory."
       ;; A tail without the prompt: read further back.
       (let ((drover-claude-code--transcript-tail 200))
         (should (equal (drover-claude-code-recap file)
-                       '(:prompt "Fix the build" :reply "Still on it"
+                       '(:prompt "Fix the build" :command nil :reply "Still on it"
                          :changes (("/w/a.el" 3 2) ("/w/b.el" 2 0)) :error "API Error: overloaded"))))
       ;; A turn longer than what is read keeps the prompt recorded apart.
       (let ((drover-claude-code--transcript-tail 200)
             (drover-claude-code--turn-tail 200))
         (should (equal (drover-claude-code-recap file)
-                       '(:prompt "Fix the build" :reply "Still on it" :changes nil :error nil)))))))
+                       '(:prompt "Fix the build" :command nil :reply "Still on it" :changes nil :error nil)))))))
+
+(ert-deftest drover-claude-code-test-recap-command ()
+  "A turn a command of the model's started tells the command line, and what it expanded to.
+A command running in the CLI alone, such as /model, starts no turn."
+  (drover-test-with-homes
+    (let ((file (expand-file-name "transcript.jsonl" home)))
+      (drover-test-write
+       file
+       (mapconcat
+        (lambda (record) (concat (json-serialize record) "\n"))
+        `(((type . "user") (promptId . "p1") (message (role . "user") (content . "Fix the build")))
+          ((type . "assistant") (message (id . "m1") (content . [((type . "text") (text . "Fixed."))])))
+          ((type . "user") (promptId . "p2")
+           (message (role . "user")
+                    (content . "<command-message>turns</command-message>\n<command-name>/turns</command-name>\n<command-args>from the top</command-args>")))
+          ((type . "user") (promptId . "p2") (isMeta . t) (turnCompanion . t)
+           (message (role . "user") (content . [((type . "text") (text . "Take the items from the list."))])))
+          ((type . "assistant") (message (id . "m2") (content . [((type . "text") (text . "1/3: the parser"))])))
+          ((type . "user") (promptId . "p3") (isMeta . t)
+           (message (role . "user") (content . "<local-command-caveat>Caveat: local commands</local-command-caveat>")))
+          ((type . "user") (promptId . "p3") (message (role . "user") (content . "<command-name>/model</command-name>")))
+          ((type . "user") (promptId . "p3")
+           (message (role . "user") (content . "<local-command-stdout>Set model</local-command-stdout>"))))
+        ""))
+      (should (equal (drover-claude-code-recap file)
+                     '(:prompt "Take the items from the list." :command "/turns from the top"
+                               :reply "1/3: the parser" :changes nil :error nil))))))
+
+(ert-deftest drover-claude-code-test-first-reply ()
+  "The reply to the first prompt is the main agent's last text before the second."
+  (drover-test-with-homes
+    (let ((file (expand-file-name "transcript.jsonl" home)))
+      (cl-flet ((write (records)
+                  (drover-test-write file (mapconcat (lambda (record) (concat (json-serialize record) "\n"))
+                                                     records ""))))
+        (write `(((type . "user") (message (role . "user") (content . "Can you investigate https://slack/x")))
+                 ((type . "assistant") (message (id . "m1") (content . [((type . "text") (text . "Reading."))])))
+                 ((type . "assistant") (isSidechain . t)
+                  (message (id . "s1") (content . [((type . "text") (text . "A subagent's text"))])))))
+        ;; A single prompt yet: its turn tells the reply.
+        (should-not (drover-claude-code-first-reply file))
+        (write `(((type . "user") (message (role . "user") (content . "Can you investigate https://slack/x")))
+                 ((type . "assistant") (message (id . "m1") (content . [((type . "text") (text . "Reading."))])))
+                 ((type . "assistant") (message (id . "m2") (content . [((type . "text") (text . "Sam asks"))])))
+                 ((type . "assistant") (message (id . "m2") (content . [((type . "text") (text . "which stopgap."))])))
+                 ((type . "assistant") (isSidechain . t)
+                  (message (id . "s1") (content . [((type . "text") (text . "A subagent's text"))])))
+                 ((type . "user") (message (role . "user") (content . "<command-name>/model</command-name>")))
+                 ((type . "user") (message (role . "user") (content . "post it")))
+                 ((type . "assistant") (message (id . "m3") (content . [((type . "text") (text . "Posted."))])))))
+        (should (equal (drover-claude-code-first-reply file) "Sam asks\nwhich stopgap."))
+        ;; A second prompt past what is read: none, for good.
+        (let ((drover-claude-code--first-turn-head 300))
+          (should (eq (drover-claude-code-first-reply file) 'none)))
+        ;; A first turn without text.
+        (write `(((type . "user") (message (role . "user") (content . "Run it")))
+                 ((type . "assistant") (message (id . "m1") (content . [((type . "tool_use") (name . "Bash"))])))
+                 ((type . "user") (message (role . "user") (content . "Again")))))
+        (should (eq (drover-claude-code-first-reply file) 'none))))))
 
 (ert-deftest drover-claude-code-test-last-turn-reads-the-end ()
   "Only the end of a long transcript is read: its tail, then further back when the tail holds no turn."

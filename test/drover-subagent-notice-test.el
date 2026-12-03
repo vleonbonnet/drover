@@ -199,7 +199,10 @@
       (should (string-match-p "has waited 5 minutes" text))
       (should (string-match-p "opencode/ses_child" text))
       ;; The notice pending for the parent rode with the prompt.
-      (should (string-match-p "waits on a question titled" text)))
+      (should (string-match-p "waits on a question titled" text))
+      ;; Its summary reads that a tool sent it, not its text.
+      (should (drover-subagent-notice-prompt-p text))
+      (should-not (drover-subagent-notice-prompt-p "The subagent of the parser has waited too long.")))
     (should (nth 2 (drover-subagent-notice-test-told)))
     (should-not (drover-subagent-notice-test-notices))
     (drover-subagent-notice--wake drover-subagent-notice-test-child-key "Delete branch fix-login?")

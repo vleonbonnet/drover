@@ -567,6 +567,80 @@ its patch."
                    (assq 'structuredPatch result))
                (list file additions deletions)))))))
 
+(defconst drover-claude-code--command-regexp "<command-name>\\(/[^<\n]+\\)</command-name>"
+  "Regexp matching the name of a command the user ran, as its record tells it.")
+
+(defun drover-claude-code--command (record)
+  "Return the command line RECORD tells the user ran, such as \"/turns\", or nil.
+Claude Code records a command as a prompt of the user naming it, with
+its arguments; a command of the model's, such as a skill or one of the
+user's own, then has its prompt, what it expands to, recorded apart as
+a note (see `drover-claude-code--expansion-p'), which commands running
+in the CLI alone, such as /model, have not."
+  (when (and (equal (alist-get 'type record) "user")
+             (not (alist-get 'isMeta record)))
+    (let ((text (drover-claude-code--texts (alist-get 'content (alist-get 'message record)))))
+      (when (and text (string-match drover-claude-code--command-regexp text))
+        (let ((name (match-string 1 text)))
+          (if (string-match "<command-args>\\([^<]*\\)</command-args>" text)
+              (string-trim (concat name " " (string-trim (match-string 1 text))))
+            name))))))
+
+(defun drover-claude-code--expansion-p (record)
+  "Return non-nil when RECORD is the prompt a command of the model's expanded to.
+Claude Code records it as a note of the user's prompt, beside the
+record naming the command (see `drover-claude-code--command')."
+  (and (equal (alist-get 'type record) "user")
+       (alist-get 'isMeta record)
+       (alist-get 'turnCompanion record)))
+
+(defconst drover-claude-code--first-turn-head (* 2 1024 1024)
+  "Bytes at the start of a transcript read for the reply to its first prompt.
+The second prompt of 30 of 32 transcripts here came within the first
+megabyte, every one within two.")
+
+(defun drover-claude-code--transcript-head (file bytes)
+  "Return the records of the first BYTES of transcript FILE, oldest first.
+A line cut by that, or that is not a JSON object, is left out."
+  (when (file-readable-p file)
+    (with-temp-buffer
+      (insert-file-contents file nil 0 bytes)
+      (let ((records nil))
+        (goto-char (point-min))
+        (while (not (eobp))
+          (when-let* ((record (ignore-errors
+                                (json-parse-string (buffer-substring-no-properties
+                                                    (point) (line-end-position))
+                                                   :object-type 'alist :array-type 'list
+                                                   :null-object nil :false-object nil)))
+                      ((drover-json-object-p record)))
+            (push record records))
+          (forward-line 1))
+        (nreverse records)))))
+
+(defun drover-claude-code-first-reply (file)
+  "Return the agent's reply to the first prompt transcript FILE records.
+As `drover-session-first-reply' tells it: the main agent's last text
+before the second prompt, as `drover-claude-code-recap' tells the reply
+of a turn; `none' when that turn has none, or when the second prompt
+lies past the first `drover-claude-code--first-turn-head' bytes; nil
+while FILE records a single prompt."
+  (let ((records (drover-claude-code--transcript-head file drover-claude-code--first-turn-head))
+        (turn nil)
+        (prompts 0))
+    (catch 'second
+      (dolist (record records)
+        (when (and (not (alist-get 'isSidechain record))
+                   (or (drover-claude-code--prompt-p record)
+                       (drover-claude-code--expansion-p record))
+                   (= (cl-incf prompts) 2))
+          (throw 'second nil))
+        (push record turn)))
+    (cond ((= prompts 2)
+           (or (plist-get (cdr (drover-claude-code--recap-of turn nil)) :reply) 'none))
+          ((> (or (file-attribute-size (file-attributes file)) 0) drover-claude-code--first-turn-head)
+           'none))))
+
 (defun drover-claude-code-recap (file &optional sidechain)
   "Return a recap of the last turn transcript FILE records, as `drover-recap' does.
 The turn begins at the newest prompt of the user; its reply is the
@@ -590,9 +664,11 @@ prompt, unless the CLI recorded the last prompt apart."
 (defun drover-claude-code--recap-of (records sidechain)
   "Return the recap of the last turn RECORDS tell, as (FOUND . RECAP).
 RECORDS come newest first.  RECAP is as `drover-claude-code-recap'
-returns it, FOUND non-nil when RECORDS hold the turn's prompt.
-SIDECHAIN is as for `drover-claude-code-recap'."
-  (let (prompt last-prompt reply reply-id error changes)
+returns it, FOUND non-nil when RECORDS hold the turn's prompt.  A turn
+a command of the model's started tells the command line too, its prompt
+what the command expanded to.  SIDECHAIN is as for
+`drover-claude-code-recap'."
+  (let (prompt command expansion last-prompt reply reply-id error changes)
     (catch 'turn
       (dolist (record records)
         (unless (and (not sidechain) (alist-get 'isSidechain record))
@@ -613,14 +689,26 @@ SIDECHAIN is as for `drover-claude-code-recap'."
                      ((and reply-id (equal reply-id (alist-get 'id message)))
                       (setq reply (concat text "\n" reply))))))
             ("user"
-             (if-let* ((text (drover-claude-code--prompt-p record)))
-                 (progn (setq prompt text)
-                        (throw 'turn nil))
-               (when-let* ((change (drover-claude-code--change record)))
+             (cond
+              ((drover-claude-code--expansion-p record)
+               (setq expansion (cons (drover-claude-code--texts (alist-get 'content (alist-get 'message record)))
+                                     (alist-get 'promptId record))))
+              ((when-let* (((consp expansion))
+                           (line (drover-claude-code--command record))
+                           ((or (null (cdr expansion)) (null (alist-get 'promptId record))
+                                (equal (cdr expansion) (alist-get 'promptId record)))))
+                 (setq prompt (or (car expansion) line)
+                       command line)
+                 (throw 'turn nil)))
+              ((when-let* ((text (drover-claude-code--prompt-p record)))
+                 (setq prompt text)
+                 (throw 'turn nil)))
+              ((when-let* ((change (drover-claude-code--change record)))
                  ;; Walking back in time, pushing puts the oldest first.
-                 (push change changes))))))))
+                 (push change changes)))))))))
     (cons (and prompt t)
           (list :prompt (or prompt (and (stringp last-prompt) (not (string-blank-p last-prompt)) last-prompt))
+                :command command
                 :reply reply
                 :changes (let ((merged nil))
                            (dolist (change changes)

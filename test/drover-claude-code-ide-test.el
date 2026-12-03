@@ -2238,7 +2238,7 @@ are recorded, as `drover-claude-code-ide-test-typing' does."
               (with-current-buffer terminal
                 (setq-local drover-claude-code-ide-session-id "known"))
               (drover-recap session (lambda (value) (setq recap value)))
-              (should (equal recap '(:prompt "Go" :reply nil :changes nil :error nil)))))
+              (should (equal recap '(:prompt "Go" :command nil :reply nil :changes nil :error nil)))))
         (delete-file transcript)))))
 
 (ert-deftest drover-claude-code-ide-test-session-runs ()

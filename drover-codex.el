@@ -351,6 +351,39 @@ the one Codex reported last.  Only the end of FILE is read."
                      (nreverse merged))
           :error (and (stringp error) error))))
 
+(defconst drover-codex--first-turn-head (* 2 1024 1024)
+  "Bytes at the start of a rollout read for the reply to its first prompt.")
+
+(defun drover-codex-first-reply (file)
+  "Return the agent's reply to the first prompt rollout FILE records.
+As `drover-session-first-reply' tells it: the agent's last message
+before the second prompt; `none' when the second prompt lies past the
+first `drover-codex--first-turn-head' bytes; nil while FILE records a
+single prompt.  Codex records each prompt twice, as an event and as a
+message, and a prompt sent before the agent replied joins the turn: the
+second prompt is the first one after a reply."
+  (let (first reply second)
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (let ((coding-system-for-read 'utf-8-unix))
+          (insert-file-contents file nil 0 drover-codex--first-turn-head))
+        (goto-char (point-min))
+        (while (and (not second) (not (eobp)))
+          (when-let* ((record (ignore-errors
+                                (json-parse-string (buffer-substring-no-properties (point) (line-end-position))
+                                                   :object-type 'alist :array-type 'list
+                                                   :null-object nil :false-object nil)))
+                      ((consp record)))
+            (if-let* ((prompt (drover-codex-prompt record)))
+                (if reply
+                    (setq second t)
+                  (setq first prompt))
+              (when-let* ((text (and first (drover-codex-reply record))))
+                (setq reply text))))
+          (forward-line 1))))
+    (cond (second reply)
+          ((> (or (file-attribute-size (file-attributes file)) 0) drover-codex--first-turn-head) 'none))))
+
 ;;;; Changes
 
 (defconst drover-codex--turn-tail (* 8 1024 1024)
