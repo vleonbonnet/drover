@@ -99,7 +99,7 @@ subagent, \"busy\" works, under a subagent whose turn ended unseen."
     (let ((drover-show-subagents 'all))
       (should (equal (drover-test-ids (drover-surfaced-sessions))
                      (drover-test-ids drover-test-sessions))))
-    ;; None: a subagent waiting for the user blocks its parent.
+    ;; None: a subagent waiting for the user still shows, its parent waiting for its result.
     (let ((drover-show-subagents 'none))
       (should (equal (drover-test-ids (drover-surfaced-sessions)) '("root" "asking" "alone"))))
     ;; The filter narrows them as it narrows lists, but unfiltered.

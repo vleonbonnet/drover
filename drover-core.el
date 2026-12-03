@@ -3333,9 +3333,9 @@ They are the sessions lists draw: those `drover-filter' keeps, under
 a turn and the way to them in `active', none in `none', but a subagent
 matching the filter (see `drover-view-trees').  And every subagent
 waiting for the user in a tree the filter keeps, whatever the mode and
-whether it matches or not: it blocks its parent until answered, and is
-answered from the top of its tree, which lists draw (see
-`drover-attention-target').  With UNFILTERED, the filter does not
+whether it matches or not: until it is answered, its parent waits for
+its result.  It is answered from the top of its tree, which lists draw
+\(see `drover-attention-target').  With UNFILTERED, the filter does not
 apply: every tree counts, as lists would draw them without it.  The
 sessions of a host not connected, whose statuses may be past, are left
 out (see `drover-session-stale').  The mode-line count and

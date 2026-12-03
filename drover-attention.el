@@ -385,14 +385,14 @@ shows `drover-attention-glyph' and the count of the sessions whose
 status is one of `drover-attention-statuses', in the state of the most
 urgent of them, and nothing when no session needs you.  It counts the
 sessions lists show under `drover-filter' and `drover-show-subagents',
-and every subagent waiting for you in a tree the filter keeps, which
-blocks its parent (see `drover-surfaced-sessions').  Its tooltip lists
-them in the order `drover-next' visits them among themselves; clicking
-it runs `drover-next', which visits open buffers first, then closed
-sessions.  Each tier visits live caches, then the others in list
-order, needing you or idle alike.  Clicking with the right button
-chooses a session (`drover-select').  Enabling the mode starts the
-backends."
+and every subagent waiting for you in a tree the filter keeps, whose
+parent waits for its result (see `drover-surfaced-sessions').  Its
+tooltip lists them in the order `drover-next' visits them among
+themselves; clicking it runs `drover-next', which visits open buffers
+first, then closed sessions.  Each tier visits live caches, then the
+others in list order, needing you or idle alike.  Clicking with the
+right button chooses a session (`drover-select').  Enabling the mode
+starts the backends."
   :global t
   :group 'drover
   (if drover-attention-mode
