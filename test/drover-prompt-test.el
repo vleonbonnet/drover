@@ -1185,6 +1185,35 @@ text as stored, gave the agent that word in two."
               (should-not drover-prompt-picked-model)
               (should-not drover-prompt-picked-agent))))))))
 
+(ert-deftest drover-prompt-test-task-title-with-links ()
+  "A heading's own links and brackets leave the task's link whole, its title plain."
+  (drover-prompt-test-with
+    (cl-letf (((symbol-function 'org-id-get-create) (lambda (&rest _) "TASK-ID")))
+      (with-temp-buffer
+        (let ((org-mode-hook nil))
+          (org-mode)
+          (insert "* TODO Review [[https://example.com/pr/12][PR 12]] [1/2]\n")
+          (drover-prompt-org-task))))
+    (let ((text (with-current-buffer (drover-prompt-buffer) (buffer-string))))
+      (should (equal (buffer-local-value 'drover-prompt-title (drover-prompt-buffer)) "Review PR 12 [1/2]"))
+      (should-not (string-search "https://" text))
+      ;; Org reads one link, to the task, ending before the rest of the prompt.
+      (with-temp-buffer
+        (let ((org-mode-hook nil))
+          (org-mode))
+        (insert text)
+        (goto-char (point-min))
+        (search-forward "[[")
+        (let ((link (org-element-context)))
+          (should (eq (org-element-type link) 'link))
+          (should (equal (org-element-property :raw-link link) "id:TASK-ID"))
+          (should (equal (string-replace "​" ""
+                                         (buffer-substring-no-properties (org-element-contents-begin link)
+                                                                         (org-element-contents-end link)))
+                         "Review PR 12 [1/2]"))
+          (should (string-prefix-p ". Investigate" (buffer-substring-no-properties
+                                                     (org-element-end link) (point-max)))))))))
+
 (ert-deftest drover-prompt-test-task-needs-heading ()
   "A task prompt starts only from under an Org heading, outside the prompt."
   (drover-prompt-test-with

@@ -92,6 +92,7 @@
 
 (declare-function org-id-get-create "org-id" (&optional force))
 (declare-function drover-task-org-heading-marker "drover-task-org" (&optional task))
+(declare-function drover-task-org-heading-title "drover-task-org" ())
 (declare-function project-current "project" (&optional maybe-prompt directory))
 (declare-function project-root "project" (project))
 (declare-function project-files "project" (project &optional dirs))
@@ -1228,10 +1229,13 @@ that an entry narrowed to its body, or folded, is found too (see
 `drover-task-org-at-point').  The prompt replaces the prompt's text,
 after asking when some is being written: `drover-prompt-task-format'
 with an `id:' link to the task, the task's file saved so that the link
-resolves.  It picks the agent `drover-prompt-task-agent', titles the
-new session after the heading and starts it in the directory of the
-heading's file; picks made on an empty prompt stay, a replaced draft's
-go."
+resolves.  The link's description is the heading's title as plain
+text, its own links shown as their descriptions, written as Org writes
+descriptions (see `org-link-make-string'), so that brackets in the
+title end no link.  It picks the agent `drover-prompt-task-agent',
+titles the new session after the heading and starts it in the
+directory of the heading's file; picks made on an empty prompt stay, a
+replaced draft's go."
   (interactive)
   (when drover-prompt-mode
     (user-error "Already in the prompt"))
@@ -1244,8 +1248,8 @@ go."
         (user-error "Prompt kept")))
     (require 'org-id)
     (let* ((id (org-with-point-at task (org-id-get-create)))
-           (heading (org-with-point-at task (org-get-heading t t t t)))
-           (text (format drover-prompt-task-format (format "[[id:%s][%s]]" id heading)))
+           (heading (org-with-point-at task (drover-task-org-heading-title)))
+           (text (format drover-prompt-task-format (org-link-make-string (concat "id:" id) heading)))
            (file-buffer (or (buffer-base-buffer (marker-buffer task)) (marker-buffer task)))
            (directory (buffer-local-value 'default-directory (marker-buffer task)))
            (buffer (drover-prompt-buffer t)))
