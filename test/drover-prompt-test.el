@@ -1246,6 +1246,50 @@ text as stored, gave the agent that word in two."
                              "Work on [[id:ID-Child][Child]]. Investigate fully and provide a plan."))
               (widen))))))))
 
+(ert-deftest drover-prompt-test-task-from-agenda-and-link ()
+  "A task prompt starts from an agenda entry or a link to a heading, in the heading file's directory.
+The heading's file is saved with the ID the link needs."
+  (require 'org-agenda)
+  (drover-prompt-test-with
+    (let* ((directory (file-name-as-directory (make-temp-file "drover-prompt-task" t)))
+           (file (expand-file-name "work.org" directory))
+           (org-id-track-globally nil)
+           (org-id-locations (make-hash-table :test #'equal))
+           (org-agenda-files nil))
+      (unwind-protect
+          (progn
+            (drover-test-write file "* TODO Check the roof\nbody\n* Other\n:PROPERTIES:\n:ID: other\n:END:\n")
+            (let ((heading (with-current-buffer (find-file-noselect file) (copy-marker (point-min)))))
+              (with-temp-buffer
+                (setq default-directory temporary-file-directory)
+                (org-agenda-mode)
+                (let ((inhibit-read-only t))
+                  (insert (propertize "  work: TODO Check the roof\n" 'org-hd-marker heading)))
+                (goto-char (point-min))
+                (drover-prompt-org-task))
+              (with-current-buffer (drover-prompt-buffer)
+                (should (string-match "\\`Work on \\[\\[id:\\([^]]+\\)\\]\\[Check the roof\\]\\]\\." (buffer-string)))
+                (should (equal drover-prompt-title "Check the roof"))
+                (should (equal default-directory directory)))
+              ;; The new ID reached the file.
+              (should-not (buffer-modified-p (marker-buffer heading)))
+              (should (with-temp-buffer
+                        (insert-file-contents file)
+                        (re-search-forward "^\\* TODO Check the roof\n:PROPERTIES:\n:ID: +[^ \n]" nil t)))
+              ;; A link outside Org, to the other heading.
+              (cl-letf (((symbol-function 'y-or-n-p) #'always))
+                (with-temp-buffer
+                  (insert "Then [[id:other][the other one]].\n")
+                  (goto-char (point-min))
+                  (search-forward "other one")
+                  (drover-prompt-org-task)))
+              (should (equal (with-current-buffer (drover-prompt-buffer) (buffer-string))
+                             "Work on [[id:other][Other]]. Investigate fully and provide a plan."))))
+        (when-let* ((buffer (find-buffer-visiting file)))
+          (with-current-buffer buffer (set-buffer-modified-p nil))
+          (kill-buffer buffer))
+        (delete-directory directory t)))))
+
 (ert-deftest drover-prompt-test-attach ()
   "A buffer is quoted whole as it copies, a project file linked; the prompt's own region is refused."
   (drover-prompt-test-with

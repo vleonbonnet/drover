@@ -552,6 +552,139 @@ Said once.
       (when-let* ((buffer (find-buffer-visiting file))) (kill-buffer buffer))
       (delete-directory directory t))))
 
+;;;; The heading point refers to
+
+(defun drover-task-test-heading-id (task)
+  "Return the ID of the heading TASK, a task point refers to, names."
+  (org-entry-get (drover-task-org-heading-marker task) "ID"))
+
+(ert-deftest drover-task-test-at-point-in-org ()
+  "In Org, point refers to the heading a link at point names, else to the one it is under."
+  (drover-task-test-with-org "Before\n* TODO [#1] Fix the scanner [1/2] :tag:\n:PROPERTIES:\n:ID: fix\n:END:\nSee [[id:other][the other task]], [[*Other  task]], [[#other-c]] and [[https://example.com][a page]].\n* DONE Other task\n:PROPERTIES:\n:ID: other\n:CUSTOM_ID: other-c\n:END:\n"
+    (cl-flet ((at (text)
+                (goto-char (point-min))
+                (search-forward text)
+                (drover-task-org-at-point)))
+      (goto-char (point-min))
+      (should-not (drover-task-org-at-point))
+      ;; In Org, the commands take the heading, and tell there is none.
+      (should (drover-task-org-here-p))
+      (should-error (drover-task-org-heading-marker) :type 'user-error)
+      (let ((task (at "See")))
+        (should (eq (plist-get task :source) 'heading))
+        (should (equal (plist-get task :title) "Fix the scanner [1/2]"))
+        (should (equal (drover-task-test-heading-id task) "fix")))
+      (let ((task (at "the other")))
+        (should (eq (plist-get task :source) 'link))
+        (should (equal (plist-get task :id) "other"))
+        (should (equal (plist-get task :title) "the other task"))
+        (should (equal (drover-task-test-heading-id task) "other")))
+      ;; Searches of this buffer's headings, by title and by CUSTOM_ID.
+      (let ((task (at "[[*Oth")))
+        (should (equal (plist-get task :title) "Other  task"))
+        (should (equal (drover-task-test-heading-id task) "other")))
+      (should (equal (drover-task-test-heading-id (at "#other")) "other"))
+      ;; A link to no heading leaves the heading point is under.
+      (should (equal (plist-get (at "a pa") :source) 'heading))
+      ;; A heading searched for and not found is told.
+      (goto-char (point-max))
+      (insert "* Last\n[[*Nowhere]]\n")
+      (should-error (drover-task-org-heading-marker (at "Nowh")) :type 'user-error)
+      (set-buffer-modified-p nil))))
+
+(ert-deftest drover-task-test-at-point-outside-org ()
+  "Outside Org, point refers to the heading a link at point names, wrapped on lines too."
+  (drover-task-test-with-org "* Fix the scanner\n:PROPERTIES:\n:ID: fix\n:END:\n** TODO Child [50%]\n:PROPERTIES:\n:ID: kid-id\n:CUSTOM_ID: kid\n:END:\n"
+    (with-temp-buffer
+      (setq default-directory directory)
+      (insert "Plan:\n- [[id:fix][Fix the\n  scanner]] first\n- then [[file:work.org::*child]]\n"
+              "- [[./work.org::#kid]] also\n- id:fix plain\n- <id:kid-id> angle\n- [[*Child]] internal\n"
+              "- [[https://example.com]]\n- [[file:missing.org::*Child]]\nnothing\n")
+      (cl-flet ((at (text)
+                  (goto-char (point-min))
+                  (search-forward text)
+                  (drover-task-org-at-point)))
+        (let ((task (at "scan")))
+          (should (equal (plist-get task :id) "fix"))
+          (should (equal (plist-get task :title) "Fix the scanner")))
+        (let ((task (at "chil")))
+          (should (equal (plist-get task :file) file))
+          (should (equal (plist-get task :title) "child"))
+          (should (equal (drover-task-test-heading-id task) "kid-id")))
+        (should (equal (drover-task-test-heading-id (at "#ki")) "kid-id"))
+        (should (equal (plist-get (at "id:f") :id) "fix"))
+        (should (equal (plist-get (at "<id:k") :id) "kid-id"))
+        ;; A search of a buffer's own headings means nothing outside Org.
+        (should-not (at "[[*Chi"))
+        (should-not (at "example"))
+        (should-error (drover-task-org-heading-marker (at "missing")) :type 'user-error)
+        (should-not (at "nothing"))
+        (should-not (drover-task-org-here-p))
+        (should-error (drover-task-org-heading-marker) :type 'user-error)))))
+
+(ert-deftest drover-task-test-at-point-in-agenda ()
+  "In the agenda, point refers to the entry of its line, whatever links the line shows."
+  (require 'org-agenda)
+  (drover-task-test-with-org "* TODO Check the roof\n:PROPERTIES:\n:ID: roof\n:END:\n* Other\n:PROPERTIES:\n:ID: other\n:END:\n"
+    (let ((heading (copy-marker (point-min))))
+      (with-temp-buffer
+        (org-agenda-mode)
+        (let ((inhibit-read-only t))
+          (insert "Daily agenda\n"
+                  (propertize "  work: TODO Check the roof, see [[id:other][Other]]\n" 'org-hd-marker heading)))
+        (goto-char (point-min))
+        (should-not (drover-task-org-at-point))
+        (should (drover-task-org-here-p))
+        (should-error (drover-task-org-heading-marker) :type 'user-error)
+        (forward-line 1)
+        (search-forward "Oth")
+        (let ((task (drover-task-org-at-point)))
+          (should (eq (plist-get task :source) 'agenda))
+          (should (equal (plist-get task :title) "Check the roof"))
+          (should (equal (drover-task-test-heading-id task) "roof")))
+        (should (equal (org-entry-get (drover-task--heading-marker) "ID") "roof"))
+        ;; The task commands refuse a heading of a refused file.
+        (let ((drover-task-refused-files (list file)))
+          (should-error (drover-task--heading-marker) :type 'user-error))))))
+
+(ert-deftest drover-task-test-commands-on-a-link ()
+  "On a link to a heading, the task commands act on its task, over the session at point."
+  (drover-test-with-state
+    (drover-test-with-backend (list (drover-test-session "a" :engine 'opencode :engine-id "ses_a"))
+      (let ((drover-task--links nil)
+            (drover-task--noted (make-hash-table :test #'equal)))
+        (drover-task-test-with-org "* TODO Fix the scanner\n:PROPERTIES:\n:ID: fix\n:END:\n"
+          (let ((session (car (drover-sessions))))
+            (with-temp-buffer
+              (setq-local drover-session-at-point-function (lambda () session))
+              (insert "Next: [[id:fix][Fix the scanner]].\nNo link here.\n")
+              (goto-char (point-min))
+              (search-forward "Fix the")
+              (should (drover-task-org-here-p))
+              (should (equal (org-entry-get (car (drover-task--finish-context)) "ID") "fix"))
+              (should (equal (catch 'planned
+                               (cl-letf (((symbol-function 'drover-task--plan-for)
+                                          (lambda (marker _ask) (throw 'planned (org-entry-get marker "ID")))))
+                                 (drover-task-start)))
+                             "fix"))
+              ;; The session is linked at once, nothing asked; again, unlinked.
+              (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Asked"))))
+                (drover-task-link-session)
+                (should (equal (drover-task-id-of session) "fix"))
+                (drover-task-link-session)
+                (should-not (drover-task-id-of session)))
+              ;; Off the link, the session's own task: none.
+              (forward-line 1)
+              (should-not (drover-task-org-here-p))
+              (should-error (drover-task--finish-context) :type 'user-error))
+            ;; On the heading, the session is asked, unlinked as it serves none.
+            (let ((offered nil))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt choices &rest _) (car (setq offered (all-completions "" choices))))))
+                (drover-task-link-session))
+              (should (equal offered '("Session a")))
+              (should (equal (drover-task-id-of session) "fix")))))))))
+
 (ert-deftest drover-task-test-projects-are-categories ()
   "A task's project is its Org category: the file's name, else #+CATEGORY, else :CATEGORY:."
   (drover-task-test-with-org "#+CATEGORY: secateur\n* TODO A\n:PROPERTIES:\n:ID: a\n:END:\n* B\n:PROPERTIES:\n:CATEGORY: aegis\n:END:\n** TODO C\n:PROPERTIES:\n:ID: c\n:END:\n"

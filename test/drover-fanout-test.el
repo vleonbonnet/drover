@@ -258,6 +258,28 @@ CHOICES are offered as those chosen last, and started as they are."
 
 ;;;; Starting attempts
 
+(ert-deftest drover-fanout-test-task-on-a-link ()
+  "On a link to a heading, the task fanned out is the heading's, over the session at point."
+  (let* ((directory (file-name-as-directory (make-temp-file "drover-fanout-link" t)))
+         (file (expand-file-name "work.org" directory))
+         (org-id-locations (make-hash-table :test #'equal))
+         (org-agenda-files nil))
+    (unwind-protect
+        (progn
+          (drover-test-write file "* TODO Fix it\n:PROPERTIES:\n:ID: T1\n:END:\n")
+          (puthash "T1" file org-id-locations)
+          (with-temp-buffer
+            (setq-local drover-session-at-point-function (lambda () (error "The session asked")))
+            (insert "See [[id:T1][Fix it]].\n")
+            (goto-char (point-min))
+            (search-forward "Fix")
+            (pcase-let ((`(,marker . ,info) (drover-fanout--task-context)))
+              (should (equal (org-entry-get marker "ID") "T1"))
+              (should (equal (plist-get info :title) "Fix it")))))
+      (when-let* ((buffer (find-buffer-visiting file)))
+        (kill-buffer buffer))
+      (delete-directory directory t))))
+
 (ert-deftest drover-fanout-test-start-attempts ()
   "Attempts from the same base, each on its branch, set up one at a time, run as chosen."
   (drover-fanout-test-with

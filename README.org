@@ -267,10 +267,10 @@ Everywhere, through the menu.
 | =S= | =drover-search=              | search the sessions, by what they tell and what was said       |
 | =$= | =drover-usage=               | what agents cost, in tokens and money (see [[*Usage][Usage]])               |
 | ="= | =drover-prompt-dwim=         | write a prompt, with the context at point                      |
-| =N= | =drover-prompt-org-task=     | write a prompt for the Org task point is in                    |
+| =N= | =drover-prompt-org-task=     | write a prompt for the Org task point refers to                |
 | ='= | =drover-prompt-toggle=       | show or hide the prompt                                        |
 | =#= | =drover-schedule-list=       | the prompts scheduled for later (see [[*Scheduled prompts][Scheduled prompts]])        |
-| =n= | =drover-task-start=          | start the task of the Org heading at point, or continue it     |
+| =n= | =drover-task-start=          | start the task point refers to, or continue it                 |
 | =F= | =drover-task-finish=         | finish the task: merge or open a pull request, then clean up   |
 | =I= | =drover-task-link-session=   | link a session to a task by hand, or unlink it                 |
 | =&= | =drover-fanout=              | give the task to several agents, or compare its attempts (see [[*Fan-outs][Fan-outs]]) |
@@ -288,7 +288,7 @@ Everywhere, through the menu.
 
 =B= buries the buffers of the sessions that do not need you, those idle, working or retrying, of every backend, a session of another host its mirror or OpenCode buffer here, so that only those waiting for you, failed or done stay at hand: a buffer no window shows goes to the end of the buffer list; a window showing one goes back to what it showed before, as =quit-window= does, the window or frame made for it deleted, another showing its previous buffer, or the one before when that is a quiet session too. It never kills a buffer, never deletes the last window of a frame unless the frame was made for the session, nor the last frame, leaves drover's lists and prompt alone, and quits the selected window last. It tells how many it buried, such as =Buried 3 sessions (1 window restored)=, and is greyed out while no quiet session has a buffer.
 
-=S= searches the sessions the list shows, scoped by its filter (see [[*Searching sessions][Searching sessions]]). ="= is greyed out in the prompt itself, =N= outside Org buffers and in the prompt, =n=, =F= and =&= but on an Org heading or a session serving a task. =p= offers the projects of the sessions drover knows, and lists those of the one you choose, through the filter. =a=, =m=, =e= and =d= act on the current prompt buffer, in a list on the open buffer of the session at point, else on the one =drover-default-prompt-buffer-function= returns, drover's prompt by default; =.= likewise, else on the prompt buffer you visited last. The prompt keys, and =O=, apply only in the prompt buffer itself, since they work on what you see there.
+=S= searches the sessions the list shows, scoped by its filter (see [[*Searching sessions][Searching sessions]]). ="= is greyed out in the prompt itself. =N= is greyed out unless point refers to an Org task, and =n=, =F= and =&= unless it does or point is on a session serving a task (see [[*The task point refers to][The task point refers to]]). The Task group's title names that task. =p= offers the projects of the sessions drover knows, and lists those of the one you choose, through the filter. =a=, =m=, =e= and =d= act on the current prompt buffer, in a list on the open buffer of the session at point, else on the one =drover-default-prompt-buffer-function= returns, drover's prompt by default; =.= likewise, else on the prompt buffer you visited last. The prompt keys, and =O=, apply only in the prompt buffer itself, since they work on what you see there.
 
 =a=, =m=, =P=, =e= and =d= show what they change, in a group titled after it: Prompt runs, the agent, model, provider, effort and directory of drover's prompt, as its header shows them, chosen highlighted and inherited dimmed, none until the prompt exists; Session runs, those of the session whose buffer they act on, the model and effort its backend tells it runs now, an effort by default dimmed. A long directory shows its end. Choosing leaves the menu open, the new value shown, as Magit's options do: =C-' m=, then =RET=, sends with the model chosen.
 
@@ -720,7 +720,19 @@ A prompt withdrawn from an OpenCode session (=E=, see [[*Session keys][Session k
 
 * Tasks
 
-A task is an Org heading, worked on by agent sessions in a place of its own: a Git worktree on a branch of its own (=worktree=, the default), the main checkout of a repository (=in-place=), or a directory (=folder=), such as a project folder for an investigation.  =C-' n= (=drover-task-start=) on a heading starts its task, or continues it once it works somewhere: one of its sessions opens, or another starts in the same place.  With =C-u=, how it works, on which host and from which base are asked; =C-' N= only writes a prompt for it, as before.
+A task is an Org heading, worked on by agent sessions in a place of its own: a Git worktree on a branch of its own (=worktree=, the default), the main checkout of a repository (=in-place=), or a directory (=folder=), such as a project folder for an investigation.  =C-' n= (=drover-task-start=) on a heading, an agenda entry or a link to a heading starts its task, or continues it once it works somewhere: one of its sessions opens, or another starts in the same place.  With =C-u=, how it works, on which host and from which base are asked; =C-' N= only writes a prompt for it, as before.
+
+** The task point refers to
+
+The task keys (=N=, =n=, =F=, =I=, =&= and =G=) act on the Org task point refers to. Point refers to a task in three places:
+
+- On a line of the agenda, the task is the entry of that line. Links that the line shows do not count.
+- On a link to a heading, in any buffer, the task is the heading that the link names. That buffer can be a session's buffer or an Org file. A link names a heading by its ID (=[[id:ID]]=), or by a search of a file's headings (=[[file:FILE::*Title]]= or =[[file:FILE::#custom-id]]=). In an Org buffer, =[[*Title]]= and =[[#custom-id]]= name headings of that buffer.
+- Elsewhere in an Org buffer, the task is the heading that point is on or under.
+
+A link at point wins over the heading that point is under, and over the session of a session's buffer. The Task group of the menu shows the title of the task, so that you see the task before you press a key. A heading named by its ID is found in the file that =org-id-locations= records, or in an Org buffer you visit. In drover's own prompt, point refers to no task. The menu recognizes links only once Org is loaded, because it never loads Org itself.
+
+=C-' I= on a link in a session's buffer links that session to the task at once. If the session serves the task already, =C-' I= unlinks it. On a heading, an agenda entry, or a link in another buffer, =C-' I= asks which session to link.
 
 ** Starting a task
 
@@ -1218,7 +1230,7 @@ A host that runs an older drover notes no piece for other hosts: the echo area n
 
 * Goals
 
-A goal keeps a session going until a condition holds, so that you need not run the checks after each turn and paste the failures back.  =G= on a session, in a list or its buffer, or on a task's heading (=drover-goal=) sets one, or acts on the one it has: pause, resume, stop, or show its log; in the menu, =C-' G= acts on the heading at point in Org, else on the session at point.
+A goal keeps a session going until a condition holds, so that you need not run the checks after each turn and paste the failures back.  =G= on a session, in a list or its buffer, or on a task's heading (=drover-goal=) sets one, or acts on the one it has: pause, resume, stop, or show its log; in the menu, =C-' G= acts on the Org task point refers to (see [[*The task point refers to][The task point refers to]]), else on the session at point.
 
 - A *check goal*: drover runs the repository's checks itself, in the session's worktree, on this host, after each turn (=drover-command-run=, never waiting; =drover-goal-check-timeout=, 600 s, each), and when they fail sends the agent the failing lines and the end of the output, within =drover-goal-feedback-limit= (8 KB), until they pass.  The checks are those the repository tells agents to run, else those of its conventional files (see [[*How a repository works][How a repository works]]), or the heading's =DROVER_GOAL_CHECKS= (commands joined by =&&=), shown with their sources to confirm or edit before anything runs, and kept on the heading if you say so; a setup the repository needs runs once first.  On a fresh worktree, the checks run once before the next turn, the baseline: checks that cannot run here (a command not found, out of time) arm nothing, and failures already there go with the goal's statement.  An idle session gets the prompt you give with the goal's statement, or the checks run at once; one at work, its turn's end.
 - A *criterion goal*: the harness's own goal judges a condition in words (OpenCode's =/goal=, run as the session's own command), which drover follows: bounded in rounds (=drover-goal-rounds=, 15) and money, and checked with the repository's checks when the harness says it is done, their failures setting the goal again.  Harnesses without a goal of their own take none.
@@ -1231,7 +1243,7 @@ A goal on a session of another host runs on that host, with =drover-remote-mode=
 
 * Fan-outs
 
-A fan-out gives one task to several agents at once, to see what each makes of it: models of several families, one model through two providers, harnesses, efforts, agents.  =C-' &= (=drover-fanout=) on a task's heading, or on one of its sessions, starts one; on a task that works in several places, or whose fan-out was not kept yet, it shows its attempts compared, and with =C-u= more attempts join its fan-out.
+A fan-out gives one task to several agents at once, to see what each makes of it: models of several families, one model through two providers, harnesses, efforts, agents.  =C-' &= (=drover-fanout=) on the Org task point refers to (see [[*The task point refers to][The task point refers to]]), or on one of its sessions, starts one; on a task that works in several places, or whose fan-out was not kept yet, it shows its attempts compared, and with =C-u= more attempts join its fan-out.
 
 - How the attempts run is asked first: side by side, every attempt at once, or in a ladder, one at a time, each under a goal of the repository's checks (see [[*Goals][Goals]]), the next starting only once one gives up, the ladder ending when one meets its goal.
 - While =*drover*= holds a prompt, which prompt the attempts get: the task's heading, as =C-' n= sends it, or drover's prompt, which leaves the prompt as sending it does.

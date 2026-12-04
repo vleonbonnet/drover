@@ -196,6 +196,197 @@ first file holding it is visited, and searched."
                                          (drover-task-org--marker-in buffer id))))
                                 (split-string (or (plist-get result :output) "") "\n" t))))))))))
 
+;;;; The heading point refers to
+
+;; Point refers to a task's heading from an entry of the agenda, from a
+;; link to a heading in any buffer (one a session wrote, or one in
+;; another entry), or from within the heading's entry.  What it refers
+;; to is told without visiting a file, as the menu tells with it which
+;; of its keys apply; a link's heading is found as a command runs.
+
+(defconst drover-task-org-link-lines 2
+  "Lines a link at point may run on before and after point, outside Org.
+A terminal wraps a long link onto the lines below.")
+
+(defun drover-task-org--one-line (text)
+  "Return TEXT, a heading or a link's description, as plain text on one line.
+Its links show as their descriptions.  Nil for a blank or nil TEXT."
+  (when text
+    (let ((line (string-trim (replace-regexp-in-string
+                              "[ \t\n\r]+" " " (org-link-display-format (substring-no-properties text))))))
+      (unless (string-empty-p line)
+        line))))
+
+(defun drover-task-org--heading-title ()
+  "Return the title of the heading point is on, as plain text on one line."
+  (drover-task-org--one-line (org-get-heading t t t t)))
+
+(defun drover-task-org--link-at-point ()
+  "Return the Org link point is on, as (LINK . DESCRIPTION), or nil.
+LINK is unescaped, such as \"id:ID\" or \"file:FILE::*Title\";
+DESCRIPTION is its description, or nil.  In an Org buffer, a link as
+Org parses it; elsewhere, one written as Org writes links, in brackets,
+in angles or plain, within `drover-task-org-link-lines' of point, as
+`org-open-at-point-global' finds it."
+  (if (derived-mode-p 'org-mode)
+      (let ((context (org-element-context)))
+        (when (org-element-type-p context 'link)
+          (cons (org-element-property :raw-link context)
+                (when-let* ((begin (org-element-contents-begin context))
+                            (end (org-element-contents-end context)))
+                  (buffer-substring-no-properties begin end)))))
+    (when (org-in-regexp org-link-any-re drover-task-org-link-lines)
+      (let ((text (match-string-no-properties 0)))
+        (cond ((string-match (concat "\\`" org-link-bracket-re "\\'") text)
+               (cons (org-link-unescape (match-string 1 text)) (match-string 2 text)))
+              ((or (string-match (concat "\\`" org-link-angle-re "\\'") text)
+                   (string-match (concat "\\`" org-link-plain-re "\\'") text))
+               (cons (concat (match-string 1 text) ":" (match-string 2 text)) nil)))))))
+
+(defun drover-task-org--search-task (file search title)
+  "Return the task of the heading SEARCH names in FILE, or nil.
+FILE nil names the current buffer.  TITLE is the description of the
+link, else the task's title is what SEARCH names."
+  (let ((search (string-trim search)))
+    (when (length> search 1)
+      (list :source 'link :file file :buffer (unless file (current-buffer)) :search search
+            :title (or title (if (string-prefix-p "*" search) (string-trim (substring search 1)) search))))))
+
+(defun drover-task-org--link-task (link description)
+  "Return the task the Org link LINK names, its description DESCRIPTION, or nil.
+As `drover-task-org-at-point' returns it, when LINK names a heading:
+by its ID, \"id:ID\"; by a search of a file, \"file:FILE::*TITLE\" or
+\"file:FILE::#CUSTOM-ID\", FILE relative to `default-directory'; or, in
+an Org buffer, by a search of its own headings, \"*TITLE\" or
+\"#CUSTOM-ID\".  Links to anything else name no task."
+  (let ((link (string-trim (replace-regexp-in-string "[ \t]*\n[ \t]*" " " link)))
+        (title (drover-task-org--one-line description)))
+    (cond
+     ((string-match "\\`id:\\(.+\\)" link)
+      (let ((id (replace-regexp-in-string "[ \t]+" "" (car (split-string (match-string 1 link) "::")))))
+        (unless (string-empty-p id)
+          (list :source 'link :id id :title (or title (concat "id:" id))))))
+     ((string-match "\\`[*#]" link)
+      (when (derived-mode-p 'org-mode)
+        (drover-task-org--search-task nil link title)))
+     ((string-match "\\`\\(file\\(?:\\+[a-z]+\\)?:\\)?\\(.+?\\)::\\([*#].*\\)\\'" link)
+      (let ((typed (match-beginning 1))
+            (file (match-string 2 link))
+            (search (match-string 3 link)))
+        ;; Untyped, Org reads a link as a file's only when it looks like a path.
+        (when (or typed (string-match-p "\\`\\(?:[/~.]\\|[A-Za-z]:[/\\]\\)" file))
+          (drover-task-org--search-task (expand-file-name file) search title)))))))
+
+(defun drover-task-org--agenda-task ()
+  "Return the task of the agenda entry on the line point is on, or nil."
+  (when-let* ((marker (org-get-at-bol 'org-hd-marker))
+              ((markerp marker))
+              ((buffer-live-p (marker-buffer marker))))
+    (list :source 'agenda :marker marker
+          :title (org-with-point-at marker (drover-task-org--heading-title)))))
+
+(defun drover-task-org--heading-task ()
+  "Return the task of the heading point is on or under in this Org buffer, or nil.
+It is found with the buffer widened, so that an entry narrowed to its
+body, or folded, is found too."
+  (org-with-wide-buffer
+   (unless (org-before-first-heading-p)
+     (org-back-to-heading t)
+     (list :source 'heading :position (point) :title (drover-task-org--heading-title)))))
+
+(defun drover-task-org-at-point ()
+  "Return the Org task point refers to, as a plist, or nil.
+In the agenda, the entry of the line point is on, whatever links its
+line shows.  Elsewhere, the heading a link at point names (see
+`drover-task-org--link-task'), else, in an Org buffer, the heading point
+is on or under.  :source tells which, `agenda', `link' or `heading';
+:title is the heading's title, or the link's description, as plain
+text.  No file is visited, nor buffer searched: a link's heading may
+not be found (see `drover-task-org-heading-marker').  None in drover's
+prompt, an Org buffer whose links name the tasks prompts are about,
+where the task commands act on its session."
+  (cond ((bound-and-true-p drover-prompt-mode) nil)
+        ((derived-mode-p 'org-agenda-mode) (drover-task-org--agenda-task))
+        ((when-let* ((link (drover-task-org--link-at-point)))
+           (drover-task-org--link-task (car link) (cdr link))))
+        ((derived-mode-p 'org-mode) (drover-task-org--heading-task))))
+
+(defun drover-task-org-here-p ()
+  "Return non-nil when the task commands act on an Org task from here.
+Anywhere in an Org buffer or the agenda, where, if point refers to no
+task, `drover-task-org-heading-marker' tells why; elsewhere, on a link
+to a heading (see `drover-task-org-at-point').  Never in drover's
+prompt, where they act on its session."
+  (and (not (bound-and-true-p drover-prompt-mode))
+       (or (derived-mode-p '(org-mode org-agenda-mode))
+           (and (drover-task-org-at-point) t))))
+
+(defun drover-task-org--nothing-here ()
+  "Return why point refers to no Org task, as a message."
+  (cond ((derived-mode-p 'org-agenda-mode) "This agenda line is no entry")
+        ((derived-mode-p 'org-mode) "Point is not under an Org heading")
+        (t "Point is on no Org heading, agenda entry, nor link to a heading")))
+
+(defun drover-task-org--title-words (title)
+  "Return the words of TITLE, upper case, its statistics cookies left out.
+As Org compares a heading's title with the title a link searches."
+  (mapcar #'upcase (split-string (replace-regexp-in-string
+                                  "\\[[0-9]*\\(?:%\\|/[0-9]*\\)\\]" " " title))))
+
+(defun drover-task-org--search (search)
+  "Return the position of the heading SEARCH names in this buffer, or nil.
+\"#ID\" names it by its CUSTOM_ID; \"*TITLE\" by its title, as Org's
+links do: their words alike but for case, its TODO keyword, priority,
+comment, tags and statistics cookies left out."
+  (org-with-wide-buffer
+   (if (string-prefix-p "#" search)
+       (org-find-property "CUSTOM_ID" (string-trim (substring search 1)))
+     (let ((words (drover-task-org--title-words (substring search 1))))
+       (goto-char (point-min))
+       (catch 'found
+         (while (re-search-forward org-outline-regexp-bol nil t)
+           (when (equal (drover-task-org--title-words (org-get-heading t t t t)) words)
+             (throw 'found (line-beginning-position))))
+         nil)))))
+
+(defun drover-task-org--link-marker (task)
+  "Return a marker at the heading TASK, a link's, names, or signal a `user-error'.
+By its ID, as `drover-task-org-marker' finds it; by a search, in the
+current buffer, or in its file, visited if need be, unless refused (see
+`drover-task-org-refused-p')."
+  (or (if-let* ((id (plist-get task :id)))
+          (drover-task-org-marker id)
+        (let* ((file (plist-get task :file))
+               (buffer (or (plist-get task :buffer)
+                           (cond ((drover-task-org-refused-p file)
+                                  (user-error "Tasks are not read from %s: see `drover-task-refused-files'"
+                                              (abbreviate-file-name file)))
+                                 ((not (file-readable-p file))
+                                  (user-error "%s is not found" (abbreviate-file-name file)))
+                                 (t (find-file-noselect file t))))))
+          (with-current-buffer buffer
+            (unless (derived-mode-p 'org-mode)
+              (user-error "%s is no Org buffer" (buffer-name)))
+            (when-let* ((position (drover-task-org--search (plist-get task :search))))
+              (copy-marker position)))))
+      (user-error "The linked heading %s is not found%s" (plist-get task :title)
+                  (if (plist-get task :id) ": visit its file" ""))))
+
+(defun drover-task-org-heading-marker (&optional task)
+  "Return a marker at the heading of TASK, or signal a `user-error'.
+TASK is what `drover-task-org-at-point' returns, by default for point:
+an agenda entry's heading, a heading of this buffer, or the heading a
+link names, found as `drover-task-org--link-marker' finds it.  Whether
+its file is refused is the caller's to check."
+  (let ((task (or task (drover-task-org-at-point)
+                  (user-error "%s" (drover-task-org--nothing-here)))))
+    (pcase (plist-get task :source)
+      ('heading (copy-marker (plist-get task :position)))
+      ('agenda (org-with-point-at (plist-get task :marker)
+                 (org-back-to-heading t)
+                 (point-marker)))
+      (_ (drover-task-org--link-marker task)))))
+
 ;;;; Reading headings
 
 (defun drover-task-org-jira-key (id properties)

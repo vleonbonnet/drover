@@ -1736,14 +1736,16 @@ repository pass, or a criterion its harness judges.  The checks are
 those the repository tells agents to run, or the heading's
 DROVER_GOAL_CHECKS, shown with their sources to confirm or edit first.
 On a session with a goal running, pause, resume, stop it, or show its
-log.  On an Org heading, its task's session gets the goal, started for
-it if none runs; with ASK, the prefix argument, a task not started yet
-is planned asking, its host among what is asked.  A goal on a session
-of another host runs on that host.  See `drover-goal-start'."
+log.  On an Org task point refers to, a heading, an agenda entry or a
+link to a heading, in a session's buffer too (see
+`drover-task-org-at-point'), its task's session gets the goal, started
+for it if none runs; with ASK, the prefix argument, a task not started
+yet is planned asking, its host among what is asked.  A goal on a
+session of another host runs on that host.  See `drover-goal-start'."
   (interactive "P")
   (drover-start)
   (drover-goal-mode-ensure)
-  (if (derived-mode-p 'org-mode)
+  (if (drover-task-org-here-p)
       (drover-goal-set-on-heading (drover-task--heading-marker) ask)
     (drover-goal-dispatch-session (drover-session-at-point))))
 
