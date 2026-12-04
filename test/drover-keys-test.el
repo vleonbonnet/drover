@@ -1160,18 +1160,55 @@ It applies only while the session has some, in lists and in its buffer."
         (should (member "'" apt))))))
 
 (ert-deftest drover-keys-test-dispatch-task-prompt ()
-  "n starts a task, F finishes it, N writes its prompt, from an Org buffer, but drover's prompt."
-  (drover-keys-test-with nil
-    (with-temp-buffer
-      (dolist (key '("n" "N" "F"))
-        (should-not (member key (drover-keys-test-apt 'drover-dispatch))))
-      (let ((org-mode-hook nil))
-        (org-mode))
-      (dolist (key '("n" "N" "F"))
-        (should (member key (drover-keys-test-apt 'drover-dispatch))))
-      (setq-local drover-prompt-mode t)
-      (dolist (key '("n" "N" "F"))
-        (should-not (member key (drover-keys-test-apt 'drover-dispatch)))))))
+  "n starts a task, F finishes it, N writes its prompt, G sets its goal, on the Org task point refers to.
+That is the heading point is on or under, an agenda entry, or a link to a
+heading in any buffer, but drover's prompt; the Task group names it."
+  (require 'org-agenda)
+  (cl-flet ((apt-p (key) (member key (drover-keys-test-apt 'drover-dispatch)))
+            (title () (car (seq-find (lambda (group) (string-prefix-p "Task" (car group)))
+                                     (drover-keys-test-keys 'drover-dispatch)))))
+    (drover-keys-test-with nil
+      (with-temp-buffer
+        (dolist (key '("n" "N" "F" "G"))
+          (should-not (apt-p key)))
+        (let ((org-mode-hook nil))
+          (org-mode))
+        (insert "Before\n* TODO Ship it :tag:\nbody\n")
+        ;; Above the first heading, no task.
+        (goto-char (point-min))
+        (dolist (key '("n" "N" "F" "G"))
+          (should-not (apt-p key)))
+        (should (equal (title) "Task"))
+        (goto-char (point-max))
+        (dolist (key '("n" "N" "F" "G"))
+          (should (apt-p key)))
+        (should (equal (title) "Task Ship it"))
+        (setq-local drover-prompt-mode t)
+        (dolist (key '("n" "N" "F" "G"))
+          (should-not (apt-p key)))
+        (should (equal (title) "Task"))
+        (setq-local drover-prompt-mode nil)
+        (let ((heading (copy-marker (save-excursion (goto-char (point-min)) (forward-line 1) (point)))))
+          ;; An entry of the agenda.
+          (with-temp-buffer
+            (org-agenda-mode)
+            (let ((inhibit-read-only t))
+              (insert "Daily agenda\n" (propertize "  TODO Ship it\n" 'org-hd-marker heading)))
+            (goto-char (point-min))
+            (should-not (apt-p "N"))
+            (forward-line 1)
+            (dolist (key '("n" "N" "F" "G"))
+              (should (apt-p key)))
+            (should (equal (title) "Task Ship it")))))
+      ;; A link to a heading, outside Org.
+      (with-temp-buffer
+        (insert "Next: [[id:T1][Check the roof]]\n")
+        (goto-char (point-min))
+        (should-not (apt-p "N"))
+        (search-forward "Check")
+        (dolist (key '("n" "N" "F" "G"))
+          (should (apt-p key)))
+        (should (equal (title) "Task Check the roof"))))))
 
 (defconst drover-keys-test-view-keys
   '("= o" "= r" "= g" "= u"

@@ -711,13 +711,14 @@ place, :host telling it: that host fans it out (see
 ;;;###autoload
 (defun drover-fanout (&optional ask)
   "Give the task at point to several agents, or compare its attempts.
-On a task's heading, one of its sessions or its comparison: a task
-worked on in several places, or by a fan-out, shows its attempts
-compared (see `drover-fanout-compare'); another task fans out.  You
-choose 2 to 4 attempts, each a harness, a model, an effort and an
-agent, the picker holding those chosen last; every attempt gets the
-same prompt, the task's or drover's prompt, in a worktree of its own
-from the same base, under a goal of the repository's checks if you
+On a task's heading, an agenda entry or a link to it (see
+`drover-task-org-at-point'), one of its sessions or its comparison:
+a task worked on in several places, or by a fan-out, shows its
+attempts compared (see `drover-fanout-compare'); another task fans
+out.  You choose 2 to 4 attempts, each a harness, a model, an effort
+and an agent, the picker holding those chosen last; every attempt gets
+the same prompt, the task's or drover's prompt, in a worktree of its
+own from the same base, under a goal of the repository's checks if you
 say so (see `drover-fanout-start').  With a prefix argument ASK, more
 attempts join its fan-out; a task not started yet asks then its host,
 how it works and its base, as \\[universal-argument] \\[drover-task-start]
@@ -752,16 +753,17 @@ its attempts there, chosen here (see `drover-fanout--start-there')."
 
 (defun drover-fanout--task-context ()
   "Return the task here, as (MARKER . INFO), or signal.
-Of the comparison shown, the Org heading at point, or the session at
-point.  A task a peer had this host fan out has its heading there:
-MARKER is nil, INFO its ID and title alone."
+Of the comparison shown, the Org heading point refers to (see
+`drover-task-org-here-p'), or the session at point.  A task a peer had
+this host fan out has its heading there: MARKER is nil, INFO its ID and
+title alone."
   (cond
    ((and (derived-mode-p 'drover-attempts-mode) drover-attempts--task)
     (or (drover-fanout--peer-context drover-attempts--task)
         (let ((marker (or (drover-task-org-marker drover-attempts--task)
                           (user-error "The heading of task %s is not found" drover-attempts--task))))
           (cons marker (drover-task-read marker drover-attempts--task)))))
-   ((derived-mode-p 'org-mode)
+   ((drover-task-org-here-p)
     (let* ((marker (drover-task--heading-marker))
            (id (drover-task--ensure-id marker)))
       (cons marker (drover-task-read marker id))))

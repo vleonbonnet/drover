@@ -854,7 +854,9 @@ one of drover's views is current or shows on a visible frame (see
 `drover--view-shown-p'), :prompt non-nil in drover's own prompt buffer
 \(see `drover-prompt-mode'), :window the window of a list the menu acts
 on in place of the current buffer, or nil, :quiet non-nil when a session
-not needing the user has a buffer to bury (see `drover--quiet-buffers').
+not needing the user has a buffer to bury (see `drover--quiet-buffers'),
+:task the Org task point refers to in the current buffer, or nil (see
+`drover--context-task').
 
 The menu acts on the current buffer when it is a list of sessions, or
 when it tells a session at point, as a session buffer does.  Otherwise,
@@ -862,12 +864,13 @@ when one of drover's lists is shown in a window of the selected frame,
 the most recently used if several, the menu acts on that list: :session,
 :list and :view are the list's, its session at point the one at the
 window's point, its selection the one of the window's region, and
-:window is the window.  :prompt is always the current buffer's.  The
-global commands keep to the current buffer, and the view settings
-apply wherever :shown is non-nil, a session buffer included."
+:window is the window.  :prompt and :task are always the current
+buffer's.  The global commands keep to the current buffer, and the view
+settings apply wherever :shown is non-nil, a session buffer included."
   (let ((session (drover--context-session))
         (list (drover-session-list-p))
         (selection (drover--context-selection))
+        (task (drover--context-task))
         (window nil))
     (unless (or list session)
       (when-let* ((shown (drover--shown-list-window)))
@@ -876,14 +879,15 @@ apply wherever :shown is non-nil, a session buffer included."
                 session (drover--context-session)
                 list (drover-session-list-p)
                 selection (drover--context-selection)))))
-    (drover--make-context session list window (bound-and-true-p drover-prompt-mode) selection)))
+    (drover--make-context session list window (bound-and-true-p drover-prompt-mode) selection task)))
 
-(defun drover--make-context (session list window prompt &optional selection)
+(defun drover--make-context (session list window prompt &optional selection task)
   "Return the context of the dispatch menu, see `drover--context'.
 SESSION is the session at point, LIST non-nil in a list of sessions,
 WINDOW the window of the list the menu acts on, or nil for the current
 buffer, PROMPT non-nil in drover's prompt buffer, SELECTION the
-sessions a region selects, or nil."
+sessions a region selects, or nil, TASK the Org task point refers to,
+or nil."
   (let ((view (and (if window
                        (buffer-local-value 'drover-view-p (window-buffer window))
                      drover-view-p)
@@ -894,6 +898,7 @@ sessions a region selects, or nil."
           :view view
           :shown (and (or view (drover--view-shown-p)) t)
           :prompt (and prompt t)
+          :task task
           :window window
           :quiet (and (drover-with-reporting "quiet sessions"
                         (drover--quiet-buffers t))
@@ -903,13 +908,15 @@ sessions a region selects, or nil."
   "Return the context of the dispatch menu, which acted on SCOPE, now.
 When SCOPE is that of a list in another window, the menu keeps to that
 list, whatever the current buffer became meanwhile, such as a session
-follow mode showed: only the session at point is read again."
+follow mode showed: only the session at point is read again, the task
+point referred to kept."
   (let ((window (plist-get scope :window)))
     (if (and (window-live-p window)
              (buffer-local-value 'drover-view-p (window-buffer window)))
         (with-selected-window window
           (drover--make-context (drover--context-session) (drover-session-list-p) window
-                                (plist-get scope :prompt) (drover--context-selection)))
+                                (plist-get scope :prompt) (drover--context-selection)
+                                (plist-get scope :task)))
       (drover--context))))
 
 (defun drover--context-session ()
@@ -922,6 +929,20 @@ follow mode showed: only the session at point is read again."
   (drover-with-reporting "selected sessions"
     (and drover-selected-sessions-function
          (funcall drover-selected-sessions-function))))
+
+(declare-function drover-task-org-at-point "drover-task-org" ())
+
+(defun drover--context-task ()
+  "Return the Org task point refers to here, or nil, reporting a failing lookup.
+As `drover-task-org-at-point' tells it: an agenda entry, a link to a
+heading, or the heading point is on or under, never in drover's
+prompt.  None before Org is loaded, as an Org buffer, the agenda or
+drover's prompt loads it: opening the menu never loads Org, which is
+slow to load."
+  (when (featurep 'org)
+    (drover-with-reporting "task at point"
+      (require 'drover-task-org)
+      (drover-task-org-at-point))))
 
 (defun drover--scope ()
   "Return the context of the dispatch menu being set up, else of this buffer."
@@ -1015,30 +1036,48 @@ See `drover-bury-quiet-sessions'."
 
 (defun drover-dispatch-org-task-p ()
   "Return non-nil when the dispatch menu may start a prompt for an Org task.
-That is in an Org buffer other than drover's prompt, which is one too:
-`drover-prompt-org-task' finds the task point is under."
-  (and (derived-mode-p 'org-mode) (not (drover-dispatch-in-prompt-p))))
+That is when point refers to one, in a buffer other than drover's
+prompt: an agenda entry, a link to a heading, or the heading point is
+on or under (see `drover--context-task')."
+  (and (plist-get (drover--scope) :task) t))
 
 (defvar drover-session-task-function)
 
 (declare-function drover-remote-host-capable-p "drover-remote" (name capability))
 
+(defun drover--dispatch-session-task ()
+  "Return the task the session at point in this buffer serves, or nil.
+A plist, as `drover-session-task' returns it."
+  (let ((scope (drover--scope)))
+    (and (not (plist-get scope :window))
+         (when-let* ((session (plist-get scope :session)))
+           (drover-session-task session)))))
+
 (defun drover-dispatch-task-p ()
   "Return non-nil when the dispatch menu may start, continue or finish a task.
-That is on an Org heading, in a buffer other than drover's prompt, or
-on a session serving a task (see `drover-session-task'), in this
+That is on an Org task point refers to (see `drover-dispatch-org-task-p'),
+or on a session serving a task (see `drover-session-task'), in this
 buffer."
   (or (drover-dispatch-org-task-p)
-      (let ((scope (drover--scope)))
-        (and (not (plist-get scope :window))
-             (when-let* ((session (plist-get scope :session)))
-               (drover-session-task session))))))
+      (and (drover--dispatch-session-task) t)))
+
+(defun drover--dispatch-task-description ()
+  "Return the title of the dispatch menu's Task group.
+The title of the task its keys act on follows it: the Org task point
+refers to (see `drover-dispatch-org-task-p'), which Task prompt and
+Goal act on too, else the task of the session at point in this buffer."
+  (if-let* ((title (plist-get (or (plist-get (drover--scope) :task) (drover--dispatch-session-task))
+                              :title)))
+      (concat "Task " (propertize (drover--menu-value title drover--menu-title-width)
+                                  'face 'transient-value))
+    "Task"))
 
 (defun drover-dispatch-goal-p ()
   "Return non-nil when the dispatch menu may set a goal, or act on one.
-On an Org heading, a task, or on a session at point: of this host, or
-of another host running goals for this one, connected, which runs the
-session's goal there (see `drover-remote-host-capable-p')."
+On an Org task point refers to (see `drover-dispatch-org-task-p'), or on
+a session at point: of this host, or of another host running goals for
+this one, connected, which runs the session's goal there (see
+`drover-remote-host-capable-p')."
   (or (drover-dispatch-org-task-p)
       (when-let* ((session (drover-dispatch-session)))
         (if-let* ((host (drover-session-host session)))
@@ -1048,8 +1087,9 @@ session's goal there (see `drover-remote-host-capable-p')."
 
 (defun drover-dispatch-task-link-p ()
   "Return non-nil when the dispatch menu may link a session to a task.
-On an Org heading, or on a session in this buffer, while
-`drover-task-mode' tells the tasks of sessions."
+On an Org task point refers to (see `drover-dispatch-org-task-p'), or
+on a session in this buffer, while `drover-task-mode' tells the tasks
+of sessions."
   (and drover-session-task-function
        (or (drover-dispatch-org-task-p)
            (let ((scope (drover--scope)))
@@ -1204,10 +1244,11 @@ not: see `drover--dispatch-number-rows'."
     (drover--dispatch-number-rows)))
 
 (defun drover--dispatch-goal (function &rest arguments)
-  "Apply FUNCTION to ARGUMENTS on an Org heading, else as a session command.
-In Org, on the heading at point; elsewhere, on the session at point, of
-the list the menu acts on (see `drover--dispatch-in-list')."
-  (if (derived-mode-p 'org-mode)
+  "Apply FUNCTION to ARGUMENTS on an Org task, else as a session command.
+On the Org task point refers to, in the current buffer (see
+`drover-dispatch-org-task-p'); else on the session at point, of the
+list the menu acts on (see `drover--dispatch-in-list')."
+  (if (drover-dispatch-org-task-p)
       (apply function arguments)
     (apply #'drover--dispatch-in-list function arguments)))
 
@@ -2689,7 +2730,7 @@ key, then h, hands off as \\[universal-argument] after it does."
            ("J" drover--dispatch-background-work-description drover-toggle-background-work
             :transient t
             :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-background-work-settable-p)))]
-          ["Task"
+          [:description drover--dispatch-task-description
            ("n" "Start or continue" drover-task-start :inapt-if-not drover-dispatch-task-p)
            ("F" "Finish" drover-task-finish :inapt-if-not drover-dispatch-task-p)
            ("I" "Link session" drover-task-link-session :inapt-if-not drover-dispatch-task-link-p)

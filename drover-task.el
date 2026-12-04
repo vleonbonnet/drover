@@ -1234,16 +1234,14 @@ unless QUIET.  See `drover-task--how' for the value."
 ;;;; Planning a start
 
 (defun drover-task--heading-marker ()
-  "Return a marker at the heading point is on or under, in Org, or signal."
-  (unless (derived-mode-p 'org-mode)
-    (user-error "Not in Org mode"))
-  (when (drover-task-org-refused-p (buffer-file-name (or (buffer-base-buffer) (current-buffer))))
-    (user-error "Tasks are not read from this file: see `drover-task-refused-files'"))
-  (org-with-wide-buffer
-   (when (org-before-first-heading-p)
-     (user-error "Point is not under an Org heading"))
-   (org-back-to-heading t)
-   (point-marker)))
+  "Return a marker at the heading of the Org task point refers to, or signal.
+An agenda entry, a link to a heading, or the heading point is on or
+under (see `drover-task-org-at-point'), never one of a refused file."
+  (let* ((marker (drover-task-org-heading-marker))
+         (buffer (marker-buffer marker)))
+    (when (drover-task-org-refused-p (buffer-file-name (or (buffer-base-buffer buffer) buffer)))
+      (user-error "Tasks are not read from this file: see `drover-task-refused-files'"))
+    marker))
 
 (defun drover-task--ensure-id (marker)
   "Return the ID of the heading at MARKER, made and saved if it has none."
@@ -1556,17 +1554,19 @@ tells the session runs under a goal there."
 
 ;;;###autoload
 (defun drover-task-start (&optional ask)
-  "Start the task of the Org heading at point, or continue it.
-A heading whose task works somewhere already continues: one of its
-sessions opens, or a new one starts there.  Otherwise its place is made
-\(see `drover-task-prepare') and a session started there, sent a prompt
+  "Start the task of the Org heading point refers to, or continue it.
+That is an agenda entry, a link to a heading, or the heading point is
+on or under (see `drover-task-org-at-point').  A heading whose task
+works somewhere already continues: one of its sessions opens, or a new
+one starts there.  Otherwise its place is made (see
+`drover-task-prepare') and a session started there, sent a prompt
 linking the heading.  With a prefix argument ASK, how it works, on which
 host and from which base are asked.  From a session serving a task, in
-a list or its buffer, that task continues.  `drover-prompt-org-task'
-only writes a prompt for the task."
+a list or its buffer, point on no link to a heading, that task
+continues.  `drover-prompt-org-task' only writes a prompt for the task."
   (interactive "P")
   (drover-start)
-  (if (derived-mode-p 'org-mode)
+  (if (drover-task-org-here-p)
       (let* ((marker (drover-task--heading-marker))
              (id (org-entry-get marker "ID"))
              (info (and id (drover-task-read marker id))))
@@ -2099,8 +2099,10 @@ or nil."
 ;;;; Finishing
 
 (defun drover-task--finish-context ()
-  "Return the task to finish here, as (MARKER . INFO), or signal."
-  (if (derived-mode-p 'org-mode)
+  "Return the task to finish here, as (MARKER . INFO), or signal.
+The task of the Org heading point refers to (see
+`drover-task-org-here-p'), else of the session at point."
+  (if (drover-task-org-here-p)
       (let* ((marker (drover-task--heading-marker))
              (id (or (org-entry-get marker "ID") (user-error "This heading is no task"))))
         (cons marker (drover-task-read marker id)))
@@ -2119,9 +2121,11 @@ PLAN's :snapshot-ref, else one named after its branch."
 
 ;;;###autoload
 (defun drover-task-finish ()
-  "Finish the task of the Org heading at point, or of the session at point.
-As its repository's settings say (:finish of `drover-task-repositories'):
-its branch merged into the target in the main checkout, `merge'; merged,
+  "Finish the task of the heading point refers to, or of the session at point.
+The Org heading of an agenda entry, of a link, or the one point is on
+or under (see `drover-task-org-at-point').  As its repository's
+settings say (:finish of `drover-task-repositories'): its branch
+merged into the target in the main checkout, `merge'; merged,
 checked and pushed, `merge-push'; pushed and a pull request opened,
 `pr', the task cleaned up once the pull request is merged, when
 finished again.  Conflicts are looked for first, and stop it.  Then the
@@ -2621,35 +2625,55 @@ request opened, :removed, non-nil once the worktree went."
 
 ;;;; Linking sessions by hand
 
+(defun drover-task--info-here ()
+  "Return what the heading of the Org task point refers to tells, given an ID.
+See `drover-task--heading-marker'."
+  (let ((marker (drover-task--heading-marker)))
+    (drover-task-read marker (drover-task--ensure-id marker))))
+
+(defun drover-task--serves-p (session info)
+  "Return non-nil when SESSION serves the task INFO tells of."
+  (when-let* ((id (drover-task-id-of session)))
+    (member id (delq nil (list (plist-get info :id) (plist-get info :orig-id))))))
+
+(defun drover-task--toggle-link (session info)
+  "Link SESSION to the task INFO tells of, or unlink it when it serves it."
+  (if (drover-task--serves-p session info)
+      (progn (drover-task-link session nil)
+             (message "%s no longer linked by hand" (drover-session-display-title session)))
+    (drover-task-link session (plist-get info :id))
+    (message "%s now serves %s" (drover-session-display-title session) (plist-get info :title))))
+
 ;;;###autoload
 (defun drover-task-link-session ()
   "Link a session to a task, or unlink it.
-On an Org heading, the session is read among the live ones; on a
-session, in a list or its buffer, the task is read among those known.
-The link is kept in `drover-state-directory'."
+On a link to a heading in a session's buffer, that session is linked
+to the heading's task at once, or unlinked when it serves it.  On
+another Org task point refers to, a heading, an agenda entry or a
+link (see `drover-task-org-at-point'), the session is read among the
+live ones.  On a session, in a list or its buffer, the task is read
+among those known.  The link is kept in `drover-state-directory'."
   (interactive)
   (drover-start)
-  (if (derived-mode-p 'org-mode)
-      (let* ((marker (drover-task--heading-marker))
-             (id (drover-task--ensure-id marker))
-             (info (drover-task-read marker id))
-             (sessions (sort (seq-filter #'drover-session-title (drover-sessions))
-                             :key (lambda (session) (- (or (drover-session-updated session) 0)))))
-             (choices (mapcar (lambda (session)
-                                (cons (format "%s%s" (drover-session-display-title session)
-                                              (if (member (drover-task-id-of session)
-                                                          (list (plist-get info :id) (plist-get info :orig-id)))
-                                                  " (linked)" ""))
-                                      session))
-                              sessions))
-             (session (cdr (assoc (completing-read (format "Link to %s: " (plist-get info :title))
-                                                   (mapcar #'car choices) nil t)
-                                  choices))))
-        (if (member (drover-task-id-of session) (list (plist-get info :id) (plist-get info :orig-id)))
-            (progn (drover-task-link session nil)
-                   (message "%s no longer linked by hand" (drover-session-display-title session)))
-          (drover-task-link session (plist-get info :id))
-          (message "%s now serves %s" (drover-session-display-title session) (plist-get info :title))))
+  (cond
+   ((when-let* (((eq (plist-get (drover-task-org-at-point) :source) 'link))
+                (session (drover-session-at-point t)))
+      (drover-task--toggle-link session (drover-task--info-here))
+      t))
+   ((drover-task-org-here-p)
+    (let* ((info (drover-task--info-here))
+           (sessions (sort (seq-filter #'drover-session-title (drover-sessions))
+                           :key (lambda (session) (- (or (drover-session-updated session) 0)))))
+           (choices (mapcar (lambda (session)
+                              (cons (format "%s%s" (drover-session-display-title session)
+                                            (if (drover-task--serves-p session info) " (linked)" ""))
+                                    session))
+                            sessions)))
+      (drover-task--toggle-link (alist-get (completing-read (format "Link to %s: " (plist-get info :title))
+                                                            (mapcar #'car choices) nil t)
+                                           choices nil nil #'equal)
+                                info)))
+   (t
     (let* ((session (drover-session-at-point))
            (tasks nil))
       (maphash (lambda (id info)
@@ -2662,7 +2686,7 @@ The link is kept in `drover-state-directory'."
              (choice (completing-read (format "Task of %s: " (drover-session-display-title session))
                                       (cons none (mapcar #'car tasks)) nil t)))
         (drover-task-link session (and (not (equal choice none)) (cdr (assoc choice tasks))))
-        (message "%s linked" (drover-session-display-title session))))))
+        (message "%s linked" (drover-session-display-title session)))))))
 
 ;;;; Sweeping
 

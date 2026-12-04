@@ -91,6 +91,7 @@
   (load "drover-core" nil t))
 
 (declare-function org-id-get-create "org-id" (&optional force))
+(declare-function drover-task-org-heading-marker "drover-task-org" (&optional task))
 (declare-function project-current "project" (&optional maybe-prompt directory))
 (declare-function project-root "project" (project))
 (declare-function project-files "project" (project &optional dirs))
@@ -1220,42 +1221,38 @@ The session is the one `drover-prompt-edit-for' chose; the text stays."
 
 ;;;###autoload
 (defun drover-prompt-org-task ()
-  "Start a prompt for the Org task point is in, from anywhere in its entry.
-The task is the heading point is on or under, found with the buffer
-widened, so that an entry narrowed to its body, or folded, is found
-too.  The prompt replaces the prompt's text, after asking when some is
-being written: `drover-prompt-task-format' with an `id:' link to the
-task, the task's file saved so that the link resolves.  It picks the
-agent `drover-prompt-task-agent' and titles the new session after the
-heading; picks made on an empty prompt stay, a replaced draft's go."
+  "Start a prompt for the Org task point refers to.
+That is an agenda entry, a link to a heading, or the heading point is
+on or under, anywhere in its entry, found with the buffer widened, so
+that an entry narrowed to its body, or folded, is found too (see
+`drover-task-org-at-point').  The prompt replaces the prompt's text,
+after asking when some is being written: `drover-prompt-task-format'
+with an `id:' link to the task, the task's file saved so that the link
+resolves.  It picks the agent `drover-prompt-task-agent', titles the
+new session after the heading and starts it in the directory of the
+heading's file; picks made on an empty prompt stay, a replaced draft's
+go."
   (interactive)
-  (unless (derived-mode-p 'org-mode)
-    (user-error "Not in Org mode"))
   (when drover-prompt-mode
     (user-error "Already in the prompt"))
-  (let ((task (org-with-wide-buffer
-               (when (org-before-first-heading-p)
-                 (user-error "Point is not under an Org heading"))
-               (org-back-to-heading t)
-               (point))))
+  (require 'drover-task-org)
+  (let ((task (drover-task-org-heading-marker)))
     (let ((draft (drover-prompt-buffer)))
       (when (and draft
                  (not (string-blank-p (with-current-buffer draft (buffer-string))))
                  (not (y-or-n-p "Replace the prompt being written with this task? ")))
         (user-error "Prompt kept")))
     (require 'org-id)
-    (let* ((id (org-with-wide-buffer
-                (goto-char task)
-                (org-id-get-create)))
-           (heading (org-with-wide-buffer
-                     (goto-char task)
-                     (org-get-heading t t t t)))
+    (let* ((id (org-with-point-at task (org-id-get-create)))
+           (heading (org-with-point-at task (org-get-heading t t t t)))
            (text (format drover-prompt-task-format (format "[[id:%s][%s]]" id heading)))
-           (directory default-directory)
+           (file-buffer (or (buffer-base-buffer (marker-buffer task)) (marker-buffer task)))
+           (directory (buffer-local-value 'default-directory (marker-buffer task)))
            (buffer (drover-prompt-buffer t)))
       ;; The new ID must reach the file for the link to resolve.
-      (when (and buffer-file-name (buffer-modified-p))
-        (save-buffer))
+      (with-current-buffer file-buffer
+        (when (and buffer-file-name (buffer-modified-p))
+          (save-buffer)))
       (with-current-buffer buffer
         (if (string-blank-p (buffer-string))
             (drover-prompt--begin directory)

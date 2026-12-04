@@ -471,6 +471,37 @@ the queue and the state are fresh, nothing shown, no mode turned on."
         (should (equal seen '("g1")))
         (should-error (drover-goal-resume goal) :type 'user-error)))))
 
+(ert-deftest drover-goal-test-on-a-link ()
+  "On a link to a heading, the goal is set on its task, over the session at point."
+  (let* ((directory (file-name-as-directory (make-temp-file "drover-goal-link" t)))
+         (file (expand-file-name "work.org" directory))
+         (org-id-locations (make-hash-table :test #'equal))
+         (org-agenda-files nil)
+         (set nil))
+    (unwind-protect
+        (progn
+          (drover-test-write file "* TODO Fix it\n:PROPERTIES:\n:ID: T1\n:END:\n")
+          (puthash "T1" file org-id-locations)
+          (cl-letf (((symbol-function 'drover-start) #'ignore)
+                    ((symbol-function 'drover-goal-mode-ensure) #'ignore)
+                    ((symbol-function 'drover-goal-set-on-heading)
+                     (lambda (marker ask) (setq set (list (org-entry-get marker "ID") ask))))
+                    ((symbol-function 'drover-goal-dispatch-session)
+                     (lambda (session) (setq set (list 'session session)))))
+            (with-temp-buffer
+              (setq-local drover-session-at-point-function (lambda () 'the-session))
+              (insert "See [[id:T1][Fix it]].\n")
+              (goto-char (point-min))
+              (search-forward "Fix")
+              (drover-goal t)
+              (should (equal set '("T1" t)))
+              (goto-char (point-max))
+              (drover-goal)
+              (should (equal set '(session the-session))))))
+      (when-let* ((buffer (find-buffer-visiting file)))
+        (kill-buffer buffer))
+      (delete-directory directory t))))
+
 (defmacro drover-goal-test-with-heading (&rest body)
   "Run BODY with `marker' at the heading of task T1 in an Org buffer of its own."
   (declare (indent 0) (debug t))
