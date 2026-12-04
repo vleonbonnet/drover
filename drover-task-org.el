@@ -217,8 +217,9 @@ Its links show as their descriptions.  Nil for a blank or nil TEXT."
       (unless (string-empty-p line)
         line))))
 
-(defun drover-task-org--heading-title ()
-  "Return the title of the heading point is on, as plain text on one line."
+(defun drover-task-org-heading-title ()
+  "Return the title of the heading point is on, as plain text on one line.
+Its links show as their descriptions; nil for an empty title."
   (drover-task-org--one-line (org-get-heading t t t t)))
 
 (defun drover-task-org--link-at-point ()
@@ -283,7 +284,7 @@ an Org buffer, by a search of its own headings, \"*TITLE\" or
               ((markerp marker))
               ((buffer-live-p (marker-buffer marker))))
     (list :source 'agenda :marker marker
-          :title (org-with-point-at marker (drover-task-org--heading-title)))))
+          :title (org-with-point-at marker (drover-task-org-heading-title)))))
 
 (defun drover-task-org--heading-task ()
   "Return the task of the heading point is on or under in this Org buffer, or nil.
@@ -292,7 +293,7 @@ body, or folded, is found too."
   (org-with-wide-buffer
    (unless (org-before-first-heading-p)
      (org-back-to-heading t)
-     (list :source 'heading :position (point) :title (drover-task-org--heading-title)))))
+     (list :source 'heading :position (point) :title (drover-task-org-heading-title)))))
 
 (defun drover-task-org-at-point ()
   "Return the Org task point refers to, as a plist, or nil.
