@@ -429,13 +429,16 @@ Copilot's claude-opus-5.5 and a gateway's claude-opus-5-5 are one model.
 New opencode.el sessions in DIRECTORY start from `opencode-last-pick':
 the model chosen last for a session, by a switch or a session created
 on it, served by the provider chosen last in DIRECTORY's project; a
-prompt sent chooses none.  It is read live, so that a pick made since
-the defaults were fetched counts.  MODEL is resolved against CATALOG as
-`drover-opencode--ref-model' does.  VARIANT is a symbol, nil for the
-model's default; it is dropped only when CATALOG proves MODEL lacks it.
-Nil when no model was picked, or when CATALOG, not empty, lacks MODEL,
-as while its provider is down: opencode.el then leaves the model to
-the service too (see `opencode-new-session-model')."
+prompt sent chooses none.  While the catalog lacks it, as while its
+provider is down, opencode.el runs the nearest pick available instead,
+such as the same model served by another provider.  It is read live, so
+that a pick made since the defaults were fetched counts.  MODEL is
+resolved against CATALOG as `drover-opencode--ref-model' does.  VARIANT
+is a symbol, nil for the model's default; it is dropped only when
+CATALOG proves MODEL lacks it.  Nil when no model was picked, when
+opencode.el finds none available (see `opencode-new-session-model'), or
+when CATALOG, not empty, lacks the one it finds:
+`drover-opencode--resolve' then tells the service's default model."
   (when-let* ((ref (if (fboundp 'opencode-last-pick)
                        (drover-opencode--call-local #'opencode-last-pick directory)
                      opencode-last-model))

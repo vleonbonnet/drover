@@ -112,6 +112,9 @@ whose facts the user has not accepted yet."
       (should (equal (alist-get 'title answer) "Fix the login"))
       ;; Its conversation is not known yet: no link.
       (should-not (assq 'link answer))
+      ;; Nothing tells its model: its harness's default runs.
+      (should-not (assq 'model answer))
+      (should (string-match-p "harness's default model" (alist-get 'model_note answer)))
       (should (file-directory-p worktree))
       (should (equal (drover-anvil-task-test-property drover-anvil-task-test-id "DROVER_WORKTREE")
                      (abbreviate-file-name worktree)))
@@ -303,7 +306,8 @@ whose facts the user has not accepted yet."
             ;; Started there, not listed here yet: still pending.
             (should (eq (alist-get 'pending (drover-anvil-test-json (drover-anvil--tool-job job))) t))
             (setq there (list (drover-anvil-test-peer-session "ses_far" :status 'working
-                                                              :engine 'opencode :engine-id "ses_far")))
+                                                              :engine 'opencode :engine-id "ses_far"
+                                                              :model "Opus 5.5" :provider-name "GitHub Copilot")))
             (drover-backend-changed 'remote:core)
             (let ((started (drover-anvil-test-json (drover-anvil--tool-job job))))
               (should (equal (alist-get 'outcome started) "started"))
@@ -311,7 +315,9 @@ whose facts the user has not accepted yet."
               (should (equal (alist-get 'link started) "agent-session://core/opencode/ses_far"))
               (should (equal (alist-get 'host started) "core"))
               (should (equal (alist-get 'directory started) "c:/w/fix-the-login/"))
-              (should (equal (alist-get 'branch started) "fix-the-login")))
+              (should (equal (alist-get 'branch started) "fix-the-login"))
+              (should (equal (alist-get 'model started) "Opus 5.5"))
+              (should (equal (alist-get 'provider started) "GitHub Copilot")))
             (should (equal (drover-task-id-of (car there)) drover-anvil-task-test-id))
             ;; No agent given: the request names none, which any drover reads.
             (should-not (plist-member (cadr asked) :agent))

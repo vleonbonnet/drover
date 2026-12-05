@@ -1051,6 +1051,33 @@ one, else a peer's name or label."
                                 "drover-sessions tells the hosts of the sessions drover knows"
                               "drover-remote-mode is off, so drover knows no other host")))))
 
+(defun drover-anvil--run-data (session given)
+  "Return what SESSION, just started, runs, as data the tools answer with.
+That is its model, effort and provider, as its record tells them, else,
+for a session of this host whose record names no model yet, as its
+backend's :options do.  Without a model, and unless GIVEN, non-nil when
+the caller named one, model_note says it runs its harness's default."
+  (let* ((record-model (drover-session-model session))
+         (options (and (not record-model)
+                       (null (drover-session-host session))
+                       (functionp (drover-backend-property session :options))
+                       (drover-with-reporting "Anvil start"
+                         (drover-backend-call session :options))))
+         (model (plist-get options :model))
+         (variant (plist-get options :variant)))
+    (drover-anvil--compact
+     (if record-model
+         `((model . ,(drover-anvil--line record-model 80))
+           (effort . ,(drover-anvil--line (drover-session-effort session) 40))
+           (provider . ,(drover-anvil--line (drover-session-provider-name session) 60)))
+       `((model . ,(and model (drover-anvil--line (or (drover-model-name model) (drover-model-id model)) 80)))
+         (effort . ,(and variant (symbolp variant) (drover-anvil--line (symbol-name variant) 40)))
+         (provider . ,(and model (drover-anvil--line (or (drover-model-provider-name model)
+                                                         (drover-model-provider-id model))
+                                                     60)))
+         (model_note . ,(and (not model) (not given)
+                             "No model was named, and its harness tells none: it runs the harness's default model, which nobody chose.  Name one with model to choose it")))))))
+
 (defun drover-anvil--create-here (harness directory prompt model effort agent title engine)
   "Start a session on this host, as `drover-anvil--tool-create' tells.
 HARNESS, DIRECTORY, PROMPT, MODEL, EFFORT, AGENT, TITLE and ENGINE are
@@ -1107,6 +1134,7 @@ its parameters."
                                         (key . ,(drover-anvil-key-string session))
                                         (link . ,(drover-anvil--link session))
                                         (directory . ,(abbreviate-file-name directory))
+                                        ,@(drover-anvil--run-data session model)
                                         (sent . ,(if prompt t :json-false))
                                         (note . ,(if prompt
                                                      "Wait for its first turn with drover-session-wait"
@@ -1128,13 +1156,16 @@ to name its conversation."
 (defun drover-anvil--listed-poll (id)
   "Settle the job ID once the session another host started for it is listed here.
 With its :answer, the session's key in its :started; its link is then
-the one its record tells, when it tells one."
+the one its record tells, when it tells one, and what it runs is told
+as its record tells it (see `drover-anvil--run-data'), the model named
+when the job's :model-given is set."
   (when-let* ((key (drover-anvil--job-get id :started))
               (record (drover-index-session key)))
     (let ((answer (copy-alist (drover-anvil--job-get id :answer))))
       (when-let* ((link (drover-anvil--link record)))
         (setf (alist-get 'link answer) link))
-      (drover-anvil--done id answer))))
+      (drover-anvil--done id (append answer (drover-anvil--run-data
+                                             record (drover-anvil--job-get id :model-given)))))))
 
 (defun drover-anvil--unlisted-answer (id host)
   "Return what the job ID answers when HOST's session is not listed in time.
@@ -1182,6 +1213,7 @@ its parameters, DIRECTORY one of NAME's."
               "drover-session-create" caller nil :seconds 120
               :poll #'drover-anvil--listed-poll
               :timeout (lambda (id) (drover-anvil--unlisted-answer id name))))
+    (drover-anvil--job-put id :model-given (and model t))
     (drover-remote-start-later
      name directory local harness engine choose prompt
      (lambda (result)
@@ -1286,7 +1318,7 @@ that its key is of use (see `drover-anvil--listed-poll')."
         (puthash key caller drover-anvil--started))
       (puthash key (float-time) drover-anvil--sent)
       (if session
-          (drover-anvil--done id answer)
+          (drover-anvil--done id (append answer (drover-anvil--run-data session nil)))
         (drover-anvil--job-put id :answer answer)
         (drover-anvil--job-put id :started key)
         (drover-anvil--advance id)))))
@@ -2645,13 +2677,13 @@ MCP Parameters:
      :description "Read one session by key: its link, status, model, what it waits for, the work its ended turn left running in the background, and the recap of its last turn (the user's last prompt, the agent's reply, the files it changed) and the pending requests' identifiers, choices and fields.  A question's field tells its header (title), its question (description) and the Markdown that comes before the question (body), with the whole body's length in body_cut when body is cut.")
     (drover-anvil--tool-create
      :id "drover-session-create"
-     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Returns its key and its link; follow its turn with drover-session-wait.")
+     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Returns its key, its link and what it runs (model, effort, provider); follow its turn with drover-session-wait.")
     (drover-anvil--tool-fork
      :id "drover-session-fork"
      :description "Fork a session whole into a new session, unseen: the caller's own by default.  The fork holds the conversation so far.  Link it to an Org heading as its task (task), choose the agent it runs (agent, such as build or plan), and send it a prompt (prompt).  Returns its key and its link.  A harness that cannot fork is refused, and named; so is an agent it does not offer.")
     (drover-anvil--tool-task-start
      :id "drover-task-start"
-     :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory and branch.  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.")
+     :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory, branch and what it runs (model, effort, provider).  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.")
     (drover-anvil--tool-send
      :id "drover-session-send"
      :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  Then wait for its turn with drover-session-wait.")

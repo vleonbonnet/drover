@@ -1586,9 +1586,9 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 |----------------------------+------------------------------------------------------------------------------------------------------------------------------------------------|
 | =drover-sessions=          | Lists the sessions, the most urgent first, filtered by status, harness, project, host and attention, each with its key and link                |
 | =drover-session=           | Reads one: its link, where it stands, its model, the recap of its last turn, what its pending requests ask                                     |
-| =drover-session-create=    | Starts a session, unseen, on this host or another, with a harness, directory, model, effort, agent and first prompt; returns its key and link  |
+| =drover-session-create=    | Starts a session, unseen, on this host or another, with a harness, directory, model, effort, agent and first prompt; returns its key and link, and the model, effort and provider it runs |
 | =drover-session-fork=      | Forks a session whole, unseen, the caller's by default (=key=); links the fork to an Org heading (=task=), sets the =agent= it runs and sends it a =prompt=; returns its key and link |
-| =drover-task-start=        | Starts the task of an Org heading (=id=), unseen and asking nothing, in its =repo= or =directory=, on a =host=, its session running an =agent=; returns its session's key, link, directory and branch (see [[*Tasks agents start][Tasks agents start]]) |
+| =drover-task-start=        | Starts the task of an Org heading (=id=), unseen and asking nothing, in its =repo= or =directory=, on a =host=, its session running an =agent=; returns its session's key, link, directory and branch, and the model, effort and provider it runs (see [[*Tasks agents start][Tasks agents start]]) |
 | =drover-session-send=      | Sends a session a prompt, as its front end delivers prompts: OpenCode queues or steers the running turn                                        |
 | =drover-session-wait=      | Waits until a session's turn ends or it needs you, with a timeout; Emacs never waits, the call does                                            |
 | =drover-session-answer=    | Answers a pending question or permission, or dismisses it                                                                                      |
