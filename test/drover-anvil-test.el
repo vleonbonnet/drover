@@ -833,6 +833,35 @@ Reading the session tells the work meanwhile."
                          "archived"))
           (should (assq :archive drover-test-calls)))))))
 
+(ert-deftest drover-anvil-test-create-tells-the-model ()
+  "A session started tells the model, effort and provider it runs, or that it runs its harness's default.
+Its record tells them, else its backend's options; with no model named
+nor known, a note says nobody chose its model."
+  (drover-anvil-test-with nil "me"
+    (let ((project (drover-anvil-test-project)))
+      (setq drover-test-sessions (list (drover-test-session "me" :directory project)))
+      (drover-backend-changed 'fake)
+      ;; The record names no model: its backend's options do.
+      (let ((drover-test-options
+             `(("new-1" :model ,(drover-test-model "deep-2" :name "Deep 2" :provider-name "Prov") :variant max))))
+        (let ((answer (drover-anvil-test-json (drover-anvil--tool-create nil nil "Start"))))
+          (should (equal (alist-get 'model answer) "Deep 2"))
+          (should (equal (alist-get 'effort answer) "max"))
+          (should (equal (alist-get 'provider answer) "Prov"))
+          (should-not (assq 'model_note answer))))
+      ;; Nothing names a model, and none was asked for: its harness's default runs.
+      (let ((answer (drover-anvil-test-json (drover-anvil--tool-create nil nil "Start"))))
+        (should-not (assq 'model answer))
+        (should (string-match-p "runs the harness's default model, which nobody chose"
+                                (alist-get 'model_note answer))))
+      ;; The record's, when it names one.
+      (should (equal (drover-anvil--run-data (drover-test-session "x" :model "Opus 5.5" :effort "high"
+                                                                  :provider-name "GitHub Copilot")
+                                             nil)
+                     '((model . "Opus 5.5") (effort . "high") (provider . "GitHub Copilot"))))
+      ;; A model named, not told yet: no note.
+      (should-not (drover-anvil--run-data (drover-test-session "y") t)))))
+
 (ert-deftest drover-anvil-test-prompts-run-commands ()
   "A prompt an agent sends, or starts a session with, runs the command it begins with."
   (drover-anvil-test-with nil "me"
@@ -948,14 +977,19 @@ Core."
                                     :backend 'opencode))
               ;; Started there, not listed here yet: still pending.
               (should (eq (alist-get 'pending (drover-anvil-test-json (drover-anvil--tool-job job))) t))
-              (setq there (list (drover-anvil-test-peer-session "ses_far" :status 'working)))
+              (setq there (list (drover-anvil-test-peer-session "ses_far" :status 'working :model "Deep 2"
+                                                                :effort "max" :provider-name "Prov")))
               (drover-backend-changed 'remote:core)
               (let ((started (drover-anvil-test-json (drover-anvil--tool-job job))))
                 (should (equal (alist-get 'outcome started) "started"))
                 (should (equal (alist-get 'key started) "remote:core/opencode/ses_far"))
                 (should (equal (alist-get 'host started) "core"))
                 (should (equal (alist-get 'directory started) "c:/work/"))
-                (should (eq (alist-get 'sent started) t)))
+                (should (eq (alist-get 'sent started) t))
+                ;; What it runs, as its record here tells it.
+                (should (equal (alist-get 'model started) "Deep 2"))
+                (should (equal (alist-get 'effort started) "max"))
+                (should (equal (alist-get 'provider started) "Prov")))
               ;; Told the caller's, and awaited from the prompt it was sent.
               (should (eq (alist-get 'started_by_caller
                                      (drover-anvil-test-json (drover-anvil--tool-session "remote:core/opencode/ses_far"
