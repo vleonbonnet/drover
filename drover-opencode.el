@@ -415,35 +415,24 @@ Or with nil when the agent catalog does not arrive, never waiting (see
 
 ;;;;; Defaults
 
-(defun drover-opencode--model-identity (model)
-  "Return the model MODEL stands for, whichever provider serves it.
-MODEL is an OpenCode model reference or catalog entry.  The identity is
-`drover-selection-id''s, which the prompt groups offerings by, so that
-Copilot's claude-opus-5.5 and a gateway's claude-opus-5-5 are one model.
-`opencode-model-identity-function' while the engine is registered."
-  (drover-selection-id (drover-model-create :provider-id (alist-get 'providerID model)
-                                            :id (alist-get 'id model))))
-
-(defun drover-opencode--last-pick (&optional catalog directory)
-  "Return (MODEL . VARIANT), the model and variant picked last in opencode.el.
-New opencode.el sessions in DIRECTORY start from `opencode-last-pick':
-the model chosen last for a session, by a switch or a session created
-on it, served by the provider chosen last in DIRECTORY's project; a
-prompt sent chooses none.  While the catalog lacks it, as while its
-provider is down, opencode.el runs the nearest pick available instead,
-such as the same model served by another provider.  It is read live, so
-that a pick made since the defaults were fetched counts.  MODEL is
-resolved against CATALOG as `drover-opencode--ref-model' does.  VARIANT
-is a symbol, nil for the model's default; it is dropped only when
-CATALOG proves MODEL lacks it.  Nil when no model was picked, when
-opencode.el finds none available (see `opencode-new-session-model'), or
-when CATALOG, not empty, lacks the one it finds:
-`drover-opencode--resolve' then tells the service's default model."
-  (when-let* ((ref (if (fboundp 'opencode-last-pick)
-                       (drover-opencode--call-local #'opencode-last-pick directory)
-                     opencode-last-model))
-              (model (drover-opencode--ref-model ref catalog))
-              ((or (null catalog) (memq model catalog))))
+(defun drover-opencode--last-model (&optional catalog directory)
+  "Return (MODEL . VARIANT), the last model of the OpenCode service in DIRECTORY.
+New opencode.el sessions there start on it (`opencode-last-model'): the
+model chosen last in any client of the service, the TUI as much as
+Emacs, as the service resolves it in DIRECTORY.  It is read live
+from opencode.el's cache, which `drover-opencode--fetch-defaults' fills
+and a choice or an event makes it fetch again, so that a choice made
+since the defaults were fetched counts once the service told it;
+reading it fetches nothing.  MODEL is resolved against
+CATALOG as `drover-opencode--ref-model' does, and kept when CATALOG
+lacks it: the service decides what runs.  VARIANT is a symbol, nil for
+the model's default; it is dropped only when CATALOG proves MODEL lacks
+it.  Nil until the service told it, when it has none, or with an
+opencode.el that does not ask it: `drover-opencode--resolve' then tells
+the service's default model."
+  (when-let* (((fboundp 'opencode-last-model))
+              (ref (drover-opencode--call-local #'opencode-catalog 'last directory))
+              (model (drover-opencode--ref-model ref catalog)))
     (let ((variant (drover-opencode--ref-variant ref)))
       (cons model
             (and variant
@@ -483,9 +472,12 @@ The data is what `drover-opencode--defaults-from' makes of the agent,
 model and provider catalogs and of the default model, all asked for
 DIRECTORY at once.  A default model that cannot be fetched counts as
 unset; a catalog that cannot be fetched is reported by opencode.el, and
-CALLBACK is then never called.  The engine's :defaults."
+CALLBACK is then never called.  The service's last model is fetched
+too, into opencode.el's cache, where `drover-opencode--last-model' reads
+it live; a service without it, or an opencode.el that does not ask it,
+has none.  The engine's :defaults."
   (condition-case err
-      (let ((pending 4) agents models providers default-model)
+      (let ((pending (if (fboundp 'opencode-last-model) 5 4)) agents models providers default-model)
         (cl-flet ((deliver ()
                     (when (zerop (cl-decf pending))
                       ;; Called from a process filter: report rather than signal.
@@ -498,6 +490,8 @@ CALLBACK is then never called.  The engine's :defaults."
           (opencode-catalog-fetch 'agent (lambda (data) (setq agents data) (deliver)) directory)
           (opencode-catalog-fetch 'model (lambda (data) (setq models data) (deliver)) directory)
           (opencode-catalog-fetch 'provider (lambda (data) (setq providers data) (deliver)) directory)
+          (when (fboundp 'opencode-last-model)
+            (opencode-catalog-fetch 'last (lambda (_) (deliver)) directory (lambda (_) (deliver))))
           (opencode-request 'get "/api/model/default"
                             :directory directory :buffer nil
                             :then (lambda (response)
@@ -513,26 +507,23 @@ DEFAULTS is the data of `drover-opencode--fetch-defaults', or nil while
 it is fetched; AGENT, MODEL and VARIANT are the explicit choices, nil
 when not made.  This is what a new opencode.el session does with them:
 the agent chosen, else the default one; the model chosen, else the one
-the agent pins, else the last pick (`drover-opencode--last-pick'), the
-model chosen last for a session, in drover's prompt or in opencode.el,
-whatever sessions prompts went to since, served by the provider chosen
-last in the project of the defaults' directory, else the service's
-default model.  A last pick the catalog lacks, its provider down, is skipped.
-The variant chosen wins; else a model
-chosen runs its own default variant, since the variant an agent pins
-belongs to the agent's model; else a pinned model runs its pinned
-variant, the last pick its own; else the model's default.  The engine's
-:resolve."
+the agent pins, else the service's last model
+\(`drover-opencode--last-model'), the model chosen last in any client of
+the service, whatever sessions prompts went to since, else the
+service's default model.  The variant chosen wins; else a model chosen
+runs its own default variant, since the variant an agent pins belongs
+to the agent's model; else a pinned model runs its pinned variant, the
+last model its own; else the model's default.  The engine's :resolve."
   (let* ((agent (or agent (plist-get defaults :agent)))
          (pin (cdr (assoc agent (plist-get defaults :agents))))
          (pin-model (car pin))
-         (last-pick (and (not model) (not pin-model)
-                         (drover-opencode--last-pick (plist-get defaults :catalog)
-                                                     (plist-get defaults :directory))))
-         (effective (or model pin-model (car last-pick) (plist-get defaults :default-model)))
+         (last (and (not model) (not pin-model)
+                    (drover-opencode--last-model (plist-get defaults :catalog)
+                                                 (plist-get defaults :directory))))
+         (effective (or model pin-model (car last) (plist-get defaults :default-model)))
          (variant (or variant
                       (and (not model) pin-model (cdr pin))
-                      (and (not model) (cdr last-pick))
+                      (and (not model) (cdr last))
                       (and effective (drover-model-default-variant effective)))))
     (list :agent agent :model effective :variant variant)))
 
@@ -591,10 +582,7 @@ notes.  The engine's :changes."
      (eq scope 'session))))
 
 (defun drover-opencode--register-engine ()
-  "Register the `opencode' engine and its catalog as a model source.
-opencode.el then tells one model served by two providers as the prompt
-does (`drover-opencode--model-identity')."
-  (setq opencode-model-identity-function #'drover-opencode--model-identity)
+  "Register the `opencode' engine and its catalog as a model source."
   (apply #'drover-register-engine 'opencode
          (drover-opencode--localize
           (list :label "OpenCode"
@@ -615,8 +603,6 @@ does (`drover-opencode--model-identity')."
   "Undo `drover-opencode--register-engine'.
 Other front ends may run the engine too, such as agent-shell, whose
 model sources then stay, with the engine's label and build agent alone."
-  (when (eq opencode-model-identity-function #'drover-opencode--model-identity)
-    (setq opencode-model-identity-function #'opencode-model-identity))
   (drover-unregister-model-source 'opencode #'drover-opencode--catalog-source)
   (if (drover-engine-model-sources 'opencode)
       (drover-register-engine 'opencode :label "OpenCode" :build-agent "build")
