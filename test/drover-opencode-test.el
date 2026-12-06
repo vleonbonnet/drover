@@ -2964,62 +2964,65 @@ quotes the buffer's text."
 
 ;;;; The engine: defaults
 
+(defmacro drover-opencode-test-with-last (last &rest body)
+  "Run BODY with opencode.el's cache telling LAST, a variable, as the service's last model."
+  (declare (indent 1) (debug t))
+  `(cl-letf (((symbol-function 'opencode-catalog)
+              (let ((catalog (symbol-function 'opencode-catalog)))
+                (lambda (kind &optional directory)
+                  (if (eq kind 'last) ,last (funcall catalog kind directory))))))
+     ,@body))
+
 (ert-deftest drover-opencode-test-precedence ()
-  "A pick wins, then the agent's pin, then the last opencode.el pick, then the default model."
+  "A pick wins, then the agent's pin, then the service's last model, then the default model."
   (let* ((defaults (drover-opencode-fixtures-defaults "build"))
          (gpt5 (drover-opencode-fixtures-catalog-model defaults "openai" "gpt-5.5"))
          (sol (drover-opencode-fixtures-catalog-model defaults "openai" "gpt-6.1-sol-fast"))
          (pickle (drover-opencode-fixtures-catalog-model defaults "opencode" "big-pickle"))
-         (opencode-last-model nil)
-         (opencode-project-picks nil))
-    (should (equal (drover-opencode--resolve defaults nil nil nil)
-                   (list :agent "build" :model pickle :variant nil)))
-    (setq opencode-last-model '((id . "gpt-5.5") (providerID . "openai") (variant . "low")))
-    (should (equal (drover-opencode--resolve defaults nil nil nil)
-                   (list :agent "build" :model gpt5 :variant 'low)))
-    ;; A variant the catalog proves the model lacks gives way to its default.
-    (setq opencode-last-model '((id . "gpt-5.5") (providerID . "openai") (variant . "max")))
-    (should (eq (plist-get (drover-opencode--resolve defaults nil nil nil) :variant) 'medium))
-    ;; The plan agent's pin outranks the last pick.
-    (should (equal (drover-opencode--resolve defaults "plan" nil nil)
-                   (list :agent "plan" :model sol :variant 'high)))
-    ;; A picked model runs its own default variant; a picked variant wins.
-    (should (equal (drover-opencode--resolve defaults "plan" gpt5 nil)
-                   (list :agent "plan" :model gpt5 :variant 'medium)))
-    (should (eq (plist-get (drover-opencode--resolve defaults "plan" nil 'low) :variant) 'low))
-    ;; Through the engine registry, as the prompt resolves.
-    (should (equal (drover-engine-resolve 'opencode defaults "plan" nil nil)
-                   (list :agent "plan" :model sol :variant 'high)))))
+         (last nil))
+    (drover-opencode-test-with-last last
+      (should (equal (drover-opencode--resolve defaults nil nil nil)
+                     (list :agent "build" :model pickle :variant nil)))
+      (setq last '((id . "gpt-5.5") (providerID . "openai") (variant . "low")))
+      (should (equal (drover-opencode--resolve defaults nil nil nil)
+                     (list :agent "build" :model gpt5 :variant 'low)))
+      ;; A variant the catalog proves the model lacks gives way to its default.
+      (setq last '((id . "gpt-5.5") (providerID . "openai") (variant . "max")))
+      (should (eq (plist-get (drover-opencode--resolve defaults nil nil nil) :variant) 'medium))
+      ;; The plan agent's pin outranks the last model.
+      (should (equal (drover-opencode--resolve defaults "plan" nil nil)
+                     (list :agent "plan" :model sol :variant 'high)))
+      ;; A picked model runs its own default variant; a picked variant wins.
+      (should (equal (drover-opencode--resolve defaults "plan" gpt5 nil)
+                     (list :agent "plan" :model gpt5 :variant 'medium)))
+      (should (eq (plist-get (drover-opencode--resolve defaults "plan" nil 'low) :variant) 'low))
+      ;; Through the engine registry, as the prompt resolves.
+      (should (equal (drover-engine-resolve 'opencode defaults "plan" nil nil)
+                     (list :agent "plan" :model sol :variant 'high))))))
 
-(ert-deftest drover-opencode-test-unavailable-last-pick ()
-  "A last pick the catalog lacks, its provider down, gives way to the default model.
-The pick is kept, and applies again once the catalog has it; without a
-catalog nothing proves it unavailable."
+(ert-deftest drover-opencode-test-last-model-the-catalog-lacks ()
+  "The service's last model shows though the catalog lacks it: the service decides what runs.
+A catalog filling in, as a new directory's does while its plugins load,
+must not replace it with another model."
   (let* ((defaults (drover-opencode-fixtures-defaults "build"))
-         (pickle (drover-opencode-fixtures-catalog-model defaults "opencode" "big-pickle"))
-         (gone '((id . "claude-opus-5-5") (providerID . "ai-gateway-anthropic") (variant . "high")))
-         (opencode-last-model gone)
-         (opencode-project-picks nil))
-    (should (equal (drover-opencode--resolve defaults nil nil nil)
-                   (list :agent "build" :model pickle :variant nil)))
-    (should (equal opencode-last-model gone))
-    (let ((resolved (drover-opencode--resolve nil nil nil nil)))
-      (should (equal (drover-model-provider-id (plist-get resolved :model)) "ai-gateway-anthropic"))
-      (should (eq (plist-get resolved :variant) 'high)))))
+         (last '((id . "claude-opus-5-5") (providerID . "ai-gateway-anthropic") (variant . "high"))))
+    (drover-opencode-test-with-last last
+      (dolist (resolved (list (drover-opencode--resolve defaults nil nil nil)
+                              (drover-opencode--resolve nil nil nil nil)))
+        (should (equal (drover-model-provider-id (plist-get resolved :model)) "ai-gateway-anthropic"))
+        (should (equal (drover-model-id (plist-get resolved :model)) "claude-opus-5-5"))
+        (should (eq (plist-get resolved :variant) 'high))))))
 
 (ert-deftest drover-opencode-test-default-is-the-last-choice ()
-  "A new session's default is the model chosen last, not the one prompted last.
+  "Only a choice tells the service a new last model, not a prompt.
 Prompts to a session on another model, as a reply in an older session
-or a scheduled prompt, sent through opencode.el, leave it; a switch of
-model in a session, as drover's prompt or opencode.el's input makes,
-changes it."
+or a scheduled prompt, sent through opencode.el, tell nothing; a switch
+of model in a session, as drover's prompt or opencode.el's input makes,
+tells the service once it took the switch."
   (let ((defaults (drover-opencode-fixtures-defaults "build")))
     (drover-opencode-test-with-session
-      (let ((copilot (drover-opencode-fixtures-catalog-model defaults "github-copilot" "claude-opus-5.5"))
-            (sonnet (drover-opencode-fixtures-catalog-model defaults "anthropic" "claude-sonnet-5-5"))
-            (picked '((id . "claude-opus-5.5") (providerID . "github-copilot"))))
-        (should (and copilot sonnet))
-        (setq opencode-last-model picked)
+      (let ((sonnet (drover-opencode-fixtures-catalog-model defaults "anthropic" "claude-sonnet-5-5")))
+        (should sonnet)
         (with-current-buffer buffer
           (setq opencode-session-model
                 '((id . "claude-opus-5-5") (providerID . "anthropic") (variant . "high"))))
@@ -3028,53 +3031,14 @@ changes it."
           (drover-backend-call session :submit "a scheduled prompt" #'ignore #'ignore))
         (should (equal (mapcar #'car posts)
                        '("/api/session/ses_1/prompt" "/api/session/ses_1/prompt")))
-        (should (equal opencode-last-model picked))
-        (should (eq (plist-get (drover-opencode--resolve defaults nil nil nil) :model) copilot))
         ;; A switch is a choice.
         (setq posts nil pending nil)
         (drover-opencode-test-apply session (list :model sonnet))
         (should (equal (mapcar #'car posts) '("/api/session/ses_1/model")))
         (answer)
-        (should (equal opencode-last-model '((id . "claude-sonnet-5-5") (providerID . "anthropic"))))
-        (should (eq (plist-get (drover-opencode--resolve defaults nil nil nil) :model) sonnet))))))
-
-(ert-deftest drover-opencode-test-project-provider ()
-  "A new session runs the model chosen last, on the provider chosen last in its project.
-Copilot spells Claude Opus 5.5 claude-opus-5.5, Anthropic claude-opus-5-5:
-drover tells opencode.el they are one model, as its prompt groups them."
-  (skip-unless (fboundp 'opencode-last-pick))
-  (let* ((root (file-name-as-directory (make-temp-file "drover-projects-" t)))
-         (drover (file-name-as-directory (expand-file-name "drover" root)))
-         (aegis (file-name-as-directory (expand-file-name "aegis" root)))
-         (opencode-last-model nil)
-         (opencode-project-picks nil)
-         (in-drover (append (list :directory drover) (drover-opencode-fixtures-defaults "build")))
-         (in-aegis (append (list :directory aegis) (drover-opencode-fixtures-defaults "build")))
-         (copilot (drover-opencode-fixtures-catalog-model in-drover "github-copilot" "claude-opus-5.5"))
-         (anthropic (drover-opencode-fixtures-catalog-model in-aegis "anthropic" "claude-opus-5-5")))
-    (unwind-protect
-        (cl-letf (((symbol-function 'opencode-catalog)
-                   (lambda (kind &optional _directory)
-                     (and (eq kind 'model) drover-opencode-fixtures-models))))
-          (make-directory drover t)
-          (make-directory aegis t)
-          (should (eq opencode-model-identity-function #'drover-opencode--model-identity))
-          (opencode-record-pick '((id . "claude-opus-5.5") (providerID . "github-copilot")) drover)
-          (opencode-record-pick '((id . "claude-opus-5-5") (providerID . "anthropic") (variant . "high")) aegis)
-          (should (equal (drover-opencode--resolve in-aegis nil nil nil)
-                         (list :agent "build" :model anthropic :variant 'high)))
-          (should (equal (drover-opencode--resolve in-drover nil nil nil)
-                         (list :agent "build" :model copilot :variant 'high)))
-          ;; An effort Copilot does not offer gives its default.
-          (opencode-record-pick '((id . "claude-opus-5-5") (providerID . "anthropic") (variant . "max")) aegis)
-          (should (equal (drover-opencode--resolve in-drover nil nil nil)
-                         (list :agent "build" :model copilot
-                               :variant (drover-model-default-variant copilot))))
-          ;; Without defaults yet, the prompt's directory names the project.
-          (let ((default-directory drover))
-            (should (equal (drover-model-provider-id (plist-get (drover-opencode--resolve nil nil nil nil) :model))
-                           "github-copilot"))))
-      (delete-directory root t))))
+        (should (equal posts '(("/api/session/ses_1/model"
+                                (model (id . "claude-sonnet-5-5") (providerID . "anthropic")))
+                               ("/api/experimental/model/last" (id . "claude-sonnet-5-5") (providerID . "anthropic")))))))))
 
 (defmacro drover-opencode-test-with-service (&rest body)
   "Run BODY with every OpenCode catalog fetch and request recorded, never sent.
@@ -3101,7 +3065,8 @@ PATH . KEYS), newest first; `warnings' the warnings of drover."
       (let ((delivered nil)
             (directory "/work/drover/"))
         (drover-opencode--fetch-defaults directory (lambda (defaults) (push defaults delivered)))
-        (should (equal (sort (mapcar #'car fetches) #'string<) '(agent model provider)))
+        ;; The service's last model too, into opencode.el's cache.
+        (should (equal (sort (mapcar #'car fetches) #'string<) '(agent last model provider)))
         (should (equal (mapcar #'cadr requests) '("/api/model/default")))
         ;; Every request is scoped to the directory, so its configuration applies.
         (dolist (fetch fetches)
@@ -3118,7 +3083,8 @@ PATH . KEYS), newest first; `warnings' the warnings of drover."
                                      (pcase (car fetch)
                                        ('agent drover-opencode-fixtures-agents)
                                        ('model drover-opencode-fixtures-models)
-                                       ('provider drover-opencode-fixtures-providers)))))
+                                       ('provider drover-opencode-fixtures-providers)
+                                       ('last '((id . "gpt-5.5") (providerID . "openai")))))))
                         fetches)
                 (mapcar (lambda (request)
                           (lambda ()
@@ -3428,8 +3394,6 @@ newest first."
   (declare (indent 0) (debug t))
   `(drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
      (let ((buffer (generate-new-buffer " *opencode session*"))
-           (opencode-last-model nil)
-           (opencode-project-picks nil)
            posts pending warnings)
        (unwind-protect
            (cl-flet ((answer ()
@@ -3482,8 +3446,8 @@ Return a function telling how many times the backend called back."
         (should (eql (funcall done) 1)))
       (should (equal (buffer-local-value 'opencode-session-model buffer)
                      '((id . "gpt-6.1-sol-fast") (providerID . "openai") (variant . "high"))))
-      (should (equal opencode-last-model
-                     '((id . "gpt-6.1-sol-fast") (providerID . "openai") (variant . "high"))))
+      ;; A pin is the agent's: the service is told no last model.
+      (should-not (assoc "/api/experimental/model/last" posts))
       ;; An explicit model and variant replace the pin.
       (setq posts nil)
       (with-current-buffer buffer
@@ -3495,16 +3459,19 @@ Return a function telling how many times the backend called back."
         (answer)
         (answer)
         (should (eql (funcall done) 1)))
+      ;; Chosen, they are the service's last model.
       (should (equal (mapcar #'cdr posts)
                      '(((agent . "plan"))
-                       ((model (id . "gpt-5.5") (providerID . "openai") (variant . "xhigh"))))))
+                       ((model (id . "gpt-5.5") (providerID . "openai") (variant . "xhigh")))
+                       ((id . "gpt-5.5") (providerID . "openai") (variant . "xhigh")))))
       ;; A model alone.
-      (setq posts nil)
+      (setq posts nil pending nil)
       (let ((done (drover-opencode-test-apply
                    session (list :model (drover-opencode-fixtures-catalog-model defaults "openai" "gpt-5.5")))))
         (answer)
         (should (eql (funcall done) 1)))
-      (should (equal (mapcar #'cdr posts) '(((model (id . "gpt-5.5") (providerID . "openai"))))))
+      (should (equal (mapcar #'cdr posts) '(((model (id . "gpt-5.5") (providerID . "openai")))
+                                            ((id . "gpt-5.5") (providerID . "openai")))))
       (should-not warnings))))
 
 (ert-deftest drover-opencode-test-session-variant-and-refusals ()
@@ -3515,8 +3482,10 @@ Return a function telling how many times the backend called back."
                               (model (id . "gpt-5.5") (providerID . "openai") (variant . "low"))))))
       (answer)
       (should (eql (funcall done) 1)))
+    ;; The variant chosen is the service's last model, told once the switch is taken.
+    (should (equal (car (last posts)) '("/api/experimental/model/last" (id . "gpt-5.5") (providerID . "openai") (variant . "low"))))
     ;; An agent the directory lacks is reported; the current agent switches nothing.
-    (setq posts nil)
+    (setq posts nil pending nil)
     (let ((done (drover-opencode-test-apply session '(:agent "missing"))))
       (should (eql (funcall done) 1))
       (should-not posts)
@@ -3965,8 +3934,6 @@ warnings of drover, newest first, `results' what THEN and ELSE got, as
   (declare (indent 0) (debug t))
   `(drover-opencode-test-with nil
      (let ((new-buffer (generate-new-buffer " *new opencode session*"))
-           (opencode-last-model nil)
-           (opencode-project-picks nil)
            created warnings results)
        (unwind-protect
            (cl-letf (((symbol-function 'opencode-catalog-fetch)
