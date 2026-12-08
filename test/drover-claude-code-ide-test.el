@@ -48,6 +48,7 @@
 (defvar ghostel-mode-hook)
 (defvar ghostel--pid)
 (defvar ghostel--pending-redraw)
+(defvar ghostel--input-mode)
 (defvar ghostel-buffer-name-function)
 (defvar vterm-exit-functions)
 (defvar vterm-mode-hook)
@@ -1687,6 +1688,99 @@ running; requests and errors still need the user."
     (let ((shell (drover-claude-code-ide-test-terminal "*ghostel*")))
       (drover-claude-code-ide-test-status shell '(("" :state working)))
       (should-not drover-claude-code-ide-test-changes))))
+
+(ert-deftest drover-claude-code-ide-test-quote-key ()
+  "RET quotes in a Claude terminal read, in Ghostel's copy or Emacs mode or vterm's copy mode.
+Typed in, on a link, in another terminal, or once the backend is gone,
+RET stays the terminal's own."
+  (drover-claude-code-ide-test-with
+    (let ((claude (drover-claude-code-ide-test-terminal "*claude* quote"))
+          (vterm (drover-claude-code-ide-test-terminal "*claude* vterm quote" :mode 'vterm-mode))
+          (shell (drover-claude-code-ide-test-terminal "*ghostel* shell"))
+          (link nil))
+      (dolist (buffer (list claude vterm shell))
+        (with-current-buffer buffer
+          (drover-claude-code-ide--setup-terminal)
+          (insert "A reply\n")
+          (goto-char (point-min))))
+      (cl-letf (((symbol-function 'ghostel--uri-at-pos) (lambda (_pos) link)))
+        (cl-flet ((ret (buffer)
+                    (with-current-buffer buffer
+                      (key-binding (kbd "RET")))))
+          (with-current-buffer claude
+            (setq-local ghostel--input-mode 'semi-char))
+          (should-not (eq (ret claude) #'drover-claude-code-ide-quote))
+          (dolist (mode '(copy emacs))
+            (with-current-buffer claude
+              (setq-local ghostel--input-mode mode))
+            (should (eq (ret claude) #'drover-claude-code-ide-quote))
+            (should (eq (with-current-buffer claude (key-binding (kbd "<return>")))
+                        #'drover-claude-code-ide-quote)))
+          (setq link "https://example.com")
+          (should-not (eq (ret claude) #'drover-claude-code-ide-quote))
+          (setq link nil)
+          (should-not (eq (ret vterm) #'drover-claude-code-ide-quote))
+          (with-current-buffer vterm
+            (setq-local vterm-copy-mode t))
+          (should (eq (ret vterm) #'drover-claude-code-ide-quote))
+          (with-current-buffer shell
+            (setq-local ghostel--input-mode 'copy))
+          (should-not (eq (ret shell) #'drover-claude-code-ide-quote))
+          (drover-claude-code-ide--uninstall)
+          (should-not (eq (ret claude) #'drover-claude-code-ide-quote))
+          (drover-claude-code-ide--install)
+          (should (eq (ret claude) #'drover-claude-code-ide-quote))
+          (with-current-buffer claude
+            (drover-claude-code-ide--teardown-terminal))
+          (should-not (eq (ret claude) #'drover-claude-code-ide-quote)))))))
+
+(ert-deftest drover-claude-code-ide-test-quote ()
+  "RET quotes the line at point, or the region, in drover's prompt; a blank line nothing."
+  ;; Loaded first, so that the command's `require' keeps the stub.
+  (require 'drover-prompt)
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* quote"))
+          (quoted nil))
+      (cl-letf (((symbol-function 'drover-prompt-add-context)
+                 (lambda (&optional text)
+                   (push (list text (if (use-region-p)
+                                        (buffer-substring-no-properties (region-beginning) (region-end))
+                                      (buffer-substring-no-properties (pos-bol) (pos-eol))))
+                         quoted))))
+        (with-current-buffer terminal
+          (insert "First reply\n   \nSecond reply\n")
+          (goto-char (point-min))
+          (drover-claude-code-ide-quote)
+          (should (equal quoted '((nil "First reply"))))
+          (setq quoted nil)
+          (forward-line 1)
+          (let ((inhibit-message t))
+            (drover-claude-code-ide-quote))
+          (should-not quoted)
+          (let ((transient-mark-mode t))
+            (set-mark (point-min))
+            (goto-char (point-max))
+            (activate-mark)
+            (drover-claude-code-ide-quote))
+          (should (equal quoted '((nil "First reply\n   \nSecond reply\n")))))))))
+
+(ert-deftest drover-claude-code-ide-test-quote-gives-no-turn ()
+  "RET quoting in drover's prompt is not noted as a prompt the user submitted."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* quote keys" :mcp-session t)))
+      (with-current-buffer terminal
+        (drover-claude-code-ide--setup-terminal)
+        (cl-letf (((symbol-function 'this-command-keys-vector) (lambda () (vector 'return))))
+          (let ((this-command #'drover-claude-code-ide-quote))
+            (run-hooks 'pre-command-hook))
+          (should-not drover-claude-code-ide--keyed)
+          (let ((this-command #'ghostel-readonly-RET-or-exit-and-send))
+            (run-hooks 'pre-command-hook))
+          (should (eq (nth 1 drover-claude-code-ide--keyed) 'return))
+          ;; A quote after RET leaves what RET noted.
+          (let ((this-command #'drover-claude-code-ide-quote))
+            (run-hooks 'pre-command-hook))
+          (should (eq (nth 1 drover-claude-code-ide--keyed) 'return)))))))
 
 (ert-deftest drover-claude-code-ide-test-vterm-idles ()
   "A vterm terminal has no program status, and idles."

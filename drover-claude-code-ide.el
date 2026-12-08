@@ -69,6 +69,11 @@
 ;; While a session runs, the models of the catalog its CLI caches are
 ;; the `claude-code' engine's, a live source `drover-model' remembers.
 ;;
+;; RET in a terminal read rather than typed in, in Ghostel's copy or
+;; Emacs mode or vterm's copy mode, quotes the line at point, or the
+;; region, in drover's prompt (`drover-claude-code-ide-quote'), as RET
+;; does in an OpenCode session's transcript.
+;;
 ;; A session is forked into a new terminal resuming it with
 ;; --fork-session, compacted by typing /compact, and deleted by closing
 ;; its terminal, then deleting the files Claude Code keeps of it (see
@@ -124,6 +129,7 @@
 (defvar ghostel--pending-redraw)
 (defvar vterm-buffer-name-string)
 (defvar vterm-copy-mode)
+(defvar ghostel--input-mode)
 (defvar eat-terminal)
 (declare-function ghostel-paste-string "ext:ghostel" (string))
 (declare-function ghostel-send-string "ext:ghostel" (string))
@@ -136,6 +142,8 @@
 (declare-function eat-term-send-string "ext:eat" (terminal string))
 (declare-function ghostel-cursor-point "ext:ghostel" ())
 (declare-function ghostel--commit-frame "ext:ghostel" (buffer))
+(declare-function ghostel--uri-at-pos "ext:ghostel-links" (pos))
+(declare-function drover-prompt-add-context "drover-prompt" (&optional text))
 (declare-function vterm--get-cursor-point "ext:vterm" ())
 
 ;;;; Options
@@ -744,13 +752,15 @@ may submit either, a digit pressed alone answer a request, so those
 are noted, and the work starting soon after is the turn they gave (see
 `drover-claude-code-ide--note-handed-back').  Any other key the
 terminal's own keymap binds forgets it: the user went on typing there.
-Keys bound elsewhere, as those selecting another window, leave it, and
+Keys bound elsewhere, as those selecting another window or RET quoting
+in drover's prompt (`drover-claude-code-ide-quote'), leave it, and
 keys of a longer sequence, as drover's prompt's, are not the
 terminal's: drover tells of its own sends."
   (drover-with-reporting "Claude terminal keys"
     (let* ((keys (this-command-keys-vector))
            (key (and (length= keys 1) (aref keys 0))))
-      (cond ((memq key '(return kp-enter ?\r))
+      (cond ((eq this-command #'drover-claude-code-ide-quote))
+            ((memq key '(return kp-enter ?\r))
              (drover-claude-code-ide--note 'return))
             ((and (characterp key) (<= ?1 key ?9))
              (drover-claude-code-ide--note 'digit))
@@ -1073,6 +1083,70 @@ FUNCTION is called with no argument; what it signals is reported."
                      (condition-case err
                          (funcall function)
                        (error (drover-warn "%s: %s" (buffer-name) (drover-error-message err)))))))))
+
+;;;; Quoting from terminals
+
+;; RET in a Claude terminal read rather than typed in quotes in drover's
+;; prompt, as RET does in an OpenCode session's transcript.  The terminal
+;; changes its local keymap with each input mode, and vterm's copy mode
+;; is a minor mode of its own, so the binding goes in
+;; `emulation-mode-map-alists', above both, filtered to read-only modes.
+
+(defvar-local drover-claude-code-ide--quoting nil
+  "Non-nil in terminals where RET may quote (see `drover-claude-code-ide-quote').")
+
+(defun drover-claude-code-ide--reading-p ()
+  "Return non-nil when the current terminal is read, its keys reaching no CLI.
+That is Ghostel's copy or Emacs mode, or vterm's copy mode."
+  (cond ((derived-mode-p 'ghostel-mode) (memq (bound-and-true-p ghostel--input-mode) '(copy emacs)))
+        ((derived-mode-p 'vterm-mode) (bound-and-true-p vterm-copy-mode))))
+
+(defun drover-claude-code-ide--link-at-point-p ()
+  "Return non-nil when point is on a hyperlink of a Ghostel terminal.
+RET opens it there, which this backend leaves to Ghostel.  Links whose
+text has keys of its own need no check: a text's keymap comes before
+`emulation-mode-map-alists'."
+  (and (derived-mode-p 'ghostel-mode)
+       (fboundp 'ghostel--uri-at-pos)
+       (ghostel--uri-at-pos (point))))
+
+(defun drover-claude-code-ide--quote-filter (command)
+  "Return COMMAND when RET quotes in the current terminal, else nil.
+It quotes in the terminal of a Claude Code session while read, off a
+link; elsewhere RET is the terminal's own."
+  (and drover-claude-code-ide--quoting
+       (drover-claude-code-ide--reading-p)
+       (not (drover-claude-code-ide--link-at-point-p))
+       (drover-claude-code-ide--claude-buffer-p (current-buffer))
+       command))
+
+(defun drover-claude-code-ide-quote ()
+  "Quote the region, else the line at point, of a terminal in drover's prompt.
+As `drover-prompt-dwim' does, the quote linked to the session.  Bound to
+RET while the terminal is read: in Ghostel's copy or Emacs mode, or
+vterm's copy mode.  The terminal stays as it is, so that RET quotes
+another line after.  A blank line gives nothing, and the echo area says
+so."
+  (interactive)
+  (require 'drover-prompt)
+  (let ((start (if (use-region-p) (region-beginning) (pos-bol)))
+        (end (if (use-region-p) (region-end) (pos-eol))))
+    (if (string-blank-p (buffer-substring-no-properties start end))
+        (message "Nothing to quote here")
+      (drover-prompt-add-context))))
+
+(defvar drover-claude-code-ide-quote-map
+  (let ((map (make-sparse-keymap))
+        (item `(menu-item "" drover-claude-code-ide-quote
+                          :filter ,#'drover-claude-code-ide--quote-filter)))
+    (keymap-set map "RET" item)
+    (keymap-set map "<return>" item)
+    map)
+  "Keymap of Claude Code's terminals, binding RET while they are read.")
+
+(defvar drover-claude-code-ide--quote-maps
+  `((drover-claude-code-ide--quoting . ,drover-claude-code-ide-quote-map))
+  "Entry of `emulation-mode-map-alists' for `drover-claude-code-ide-quote-map'.")
 
 ;;;; Sending
 
@@ -2075,9 +2149,12 @@ user quit is no crash."
     (drover-backend-changed 'claude-code-ide)))
 
 (defun drover-claude-code-ide--setup-terminal ()
-  "Let the current terminal tell its session, when Claude's, and report it."
+  "Let the current terminal tell its session, when Claude's, and report it.
+RET quotes in drover's prompt there while the terminal is read (see
+`drover-claude-code-ide-quote')."
   (drover-with-reporting "Claude terminal"
     (setq-local drover-session-at-point-function #'drover-claude-code-ide--buffer-session)
+    (setq-local drover-claude-code-ide--quoting t)
     (add-hook 'kill-buffer-hook #'drover-claude-code-ide--terminal-killed nil t)
     (add-hook 'pre-command-hook #'drover-claude-code-ide--note-key nil t)
     (add-hook 'drover-peer-input-functions #'drover-claude-code-ide--note-peer-input nil t)
@@ -2088,6 +2165,7 @@ user quit is no crash."
   "Undo `drover-claude-code-ide--setup-terminal' in the current terminal."
   (when (eq drover-session-at-point-function #'drover-claude-code-ide--buffer-session)
     (kill-local-variable 'drover-session-at-point-function))
+  (kill-local-variable 'drover-claude-code-ide--quoting)
   (remove-hook 'kill-buffer-hook #'drover-claude-code-ide--terminal-killed t)
   (remove-hook 'pre-command-hook #'drover-claude-code-ide--note-key t)
   (remove-hook 'drover-peer-input-functions #'drover-claude-code-ide--note-peer-input t))
@@ -2143,6 +2221,7 @@ claude-code-ide starts sessions."
   (advice-add 'claude-code-ide--create-terminal-session :around
               #'drover-claude-code-ide--track-terminal)
   (drover-claude-code-ide--add-hooks)
+  (add-to-list 'emulation-mode-map-alists 'drover-claude-code-ide--quote-maps)
   ;; Terminal packages may load later.
   (add-hook 'after-load-functions #'drover-claude-code-ide--add-hooks)
   ;; An older drover followed the windows itself: drover does now.
@@ -2168,6 +2247,7 @@ claude-code-ide starts sessions."
   (advice-remove 'claude-code-ide--create-terminal-session
                  #'drover-claude-code-ide--track-terminal)
   (drover-claude-code-ide--remove-hooks)
+  (setq emulation-mode-map-alists (delq 'drover-claude-code-ide--quote-maps emulation-mode-map-alists))
   (remove-hook 'after-load-functions #'drover-claude-code-ide--add-hooks)
   (mapc #'drover-claude-code-ide--stop-watching drover-claude-code-ide--watchers)
   (dolist (buffer (drover-claude-code-ide--terminals))
