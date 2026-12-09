@@ -420,8 +420,11 @@ As `drover-automations-view' describes them."
   (and (plist-get view :automation) t))
 
 (defun drover-automations--time-text (time &optional format)
-  "Return TIME, a float time, as lists tell it, or with FORMAT."
-  (format-time-string (or format "%F %R %Z") (seconds-to-time time)))
+  "Return TIME, a float time, as lists tell it, or with FORMAT.
+To the nearest second: a time of another host is moved by how far its
+clock is ahead, and 9:00 there must not read 8:59 here for a fraction
+of a second."
+  (format-time-string (or format "%F %R %Z") (seconds-to-time (fround time))))
 
 (defun drover-automations--instant (value)
   "Return the time VALUE names when it is an instant, a float time, or nil.
