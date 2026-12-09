@@ -2039,6 +2039,10 @@ MCP Parameters:
     (user-error nil)))
 
 (declare-function drover-remote-schedule-jobs-later "drover-remote-schedule" (callback &optional seconds))
+(declare-function drover-remote-automations-later "drover-remote-automations" (callback &optional seconds))
+(declare-function drover-automations-read-fresh "drover-automations" (callback &optional seconds))
+(declare-function drover-automations-view "drover-automations" (automation))
+(declare-function drover-automations-view-when "drover-automations" (view))
 (declare-function drover-links-conversation "drover-links" (session))
 (declare-function drover-links-parse "drover-links" (path &optional engine))
 (defvar drover-links-type)
@@ -2126,45 +2130,102 @@ as `drover-anvil--local-scheduled' returns."
                    (sent_at . ,(drover-anvil--time (plist-get job :sent)))
                    (error . ,(plist-get job :error)))))))
 
-(defun drover-anvil--scheduled-answer (entries hosts only statuses limit)
+(defun drover-anvil--scheduled-automation (view)
+  "Return VIEW, an automation of an agent's service, as the list tells it.
+VIEW is as `drover-automations-view' describes it, of this host or
+another; the plist returned is as `drover-anvil--local-scheduled'
+returns."
+  (let* ((automation (plist-get view :automation))
+         (action (plist-get automation :action))
+         (host (plist-get view :host))
+         (key (plist-get view :key))
+         (status (symbol-name (plist-get view :status))))
+    (list :key key
+          :conversation (drover-anvil--link-conversation (plist-get view :link) host)
+          :status status
+          :created (plist-get view :created)
+          :data (drover-anvil--compact
+                 `((id . ,(plist-get automation :id))
+                   (host . ,(or host drover-host))
+                   (name . ,(drover-anvil--line (plist-get automation :name) 200))
+                   (key . ,(and key (drover-anvil--key-of key)))
+                   (link . ,(drover-anvil--line (plist-get view :link) 300))
+                   (title . ,(drover-anvil--line (plist-get view :title) 160))
+                   (directory . ,(drover-anvil--line (plist-get automation :directory) 300))
+                   (when . ,(drover-anvil--line (drover-automations-view-when view) 200))
+                   (next . ,(drover-anvil--time (plist-get view :next)))
+                   (expires . ,(drover-anvil--time (plist-get automation :expires)))
+                   (status . ,status)
+                   (kind . ,(symbol-name (plist-get action :type)))
+                   (text . ,(drover-anvil--line (plist-get action :text) 300))
+                   (run_count . ,(plist-get automation :runs))
+                   (last_run . ,(drover-anvil--time (plist-get automation :last)))
+                   (last_outcome . ,(and (plist-get automation :outcome)
+                                         (symbol-name (plist-get automation :outcome))))
+                   (last_output . ,(drover-anvil--line (plist-get automation :output) 300))
+                   (created . ,(drover-anvil--time (plist-get automation :created))))))))
+
+(defun drover-anvil--scheduled-kept (entries only statuses)
+  "Return ENTRIES narrowed to the session ONLY and to STATUSES, the newest first.
+ENTRIES are as `drover-anvil--local-scheduled' returns them; ONLY is a
+session as `drover-anvil--scheduled-target' finds it, or nil, STATUSES
+names of statuses, or nil for every one."
+  (sort (seq-filter (lambda (entry)
+                      (and (or (null statuses) (member (plist-get entry :status) statuses))
+                           (or (null only)
+                               (equal (plist-get entry :key) (plist-get only :key))
+                               (and (plist-get only :conversation)
+                                    (equal (plist-get entry :conversation)
+                                           (plist-get only :conversation))))))
+                    entries)
+        :key (lambda (entry) (or (plist-get entry :created) 0)) :reverse t))
+
+(defun drover-anvil--scheduled-answer (entries hosts only statuses limit &optional automations)
   "Return the list of ENTRIES, scheduled prompts, the newest first, as data.
 ENTRIES are as `drover-anvil--local-scheduled' returns them; ONLY, a
 session as `drover-anvil--scheduled-target' finds it, or nil, and
-STATUSES, names, narrow them, LIMIT bounds them.  HOSTS tells how each
-other host answered, plists of :host and :jobs or :failure."
-  (let ((kept (sort (seq-filter (lambda (entry)
-                                  (and (or (null statuses) (member (plist-get entry :status) statuses))
-                                       (or (null only)
-                                           (equal (plist-get entry :key) (plist-get only :key))
-                                           (and (plist-get only :conversation)
-                                                (equal (plist-get entry :conversation)
-                                                       (plist-get only :conversation))))))
-                                entries)
-                    :key (lambda (entry) (or (plist-get entry :created) 0)) :reverse t)))
+STATUSES, names, narrow them, LIMIT bounds them.  AUTOMATIONS, as
+`drover-anvil--scheduled-automation' returns them, are narrowed and
+bounded alike, and told beside them.  HOSTS tells how each other host
+answered, plists of :host, with :jobs or :failure for its prompts, and
+:automations or :automations-failure for its automations."
+  (let ((kept (drover-anvil--scheduled-kept entries only statuses))
+        (run (drover-anvil--scheduled-kept automations only statuses)))
     `((count . ,(length kept))
       (scheduled . ,(vconcat (mapcar (lambda (entry) (plist-get entry :data)) (seq-take kept limit))))
       (truncated . ,(and (> (length kept) limit) t))
+      (automations_count . ,(length run))
+      (automations . ,(vconcat (mapcar (lambda (entry) (plist-get entry :data)) (seq-take run limit))))
+      (automations_truncated . ,(and (> (length run) limit) t))
       (hosts . ,(and hosts
                      (vconcat (mapcar (lambda (host)
                                         (drover-anvil--compact
                                          `((host . ,(plist-get host :host))
                                            (count . ,(and (plist-member host :jobs) (length (plist-get host :jobs))))
-                                           (message . ,(drover-anvil--line (plist-get host :failure) 300)))))
+                                           (message . ,(drover-anvil--line (plist-get host :failure) 300))
+                                           (automations_count . ,(and (plist-member host :automations)
+                                                                      (length (plist-get host :automations))))
+                                           (automations_message
+                                            . ,(drover-anvil--line (plist-get host :automations-failure) 300)))))
                                       hosts)))))))
 
 (defun drover-anvil--tool-scheduled (&optional key status limit host)
   "List the prompts scheduled for later, of every host, the newest first.
-KEY, STATUS, LIMIT and HOST narrow the list, as the parameters below
-tell.  Each host keeps the prompts of its own sessions, and tells them.
+Beside them, the automations agent services run by themselves, such as
+OpenCode's.  KEY, STATUS, LIMIT and HOST narrow both, as the parameters
+below tell.  Each host keeps the prompts of its own sessions and the
+automations of its services, and tells them.
 
 MCP Parameters:
   key - A session's key, whose prompts alone to list, live, archived
-      or older
+      or older, and the automations it created
   status - Statuses to keep, comma-separated, among pending, opening,
-      waiting, sending, sent, failed, interrupted and cancelled
-  limit - (integer) Prompts listed at most, 50 by default
-  host - \"local\" for this host's prompts, or a host's name; every
-      host's by default"
+      waiting, sending, sent, failed, interrupted and cancelled for
+      prompts, active, paused and done for automations
+  limit - (integer) Prompts listed at most, and automations, 50 by
+      default
+  host - \"local\" for this host's, or a host's name; every host's by
+      default"
   (drover-start)
   (require 'drover-schedule)
   (require 'drover-links)
@@ -2174,29 +2235,78 @@ MCP Parameters:
          (statuses (drover-anvil--split status))
          (limit (max 1 (min 200 (if (natnump limit) limit 50))))
          (host (and (stringp host) (not (string-blank-p host)) host))
-         (local (and (drover-anvil--host-match-p nil host)
-                     (mapcar #'drover-anvil--local-scheduled (drover-schedule--jobs)))))
-    (if (or (not (featurep 'drover-remote)) (member host '("local" "here")))
-        (let ((answer (drover-anvil--scheduled-answer local nil only statuses limit)))
-          (drover-anvil--log "drover-scheduled" caller nil "done" (format "%d listed" (alist-get 'count answer)))
-          (drover-anvil--json answer))
-      (require 'drover-remote-schedule)
-      (let* ((stop nil)
-             (id (drover-anvil--job "drover-scheduled" caller nil :seconds 60
-                                    :finally (lambda (_id) (when stop (funcall stop))))))
-        (setq stop
-              (drover-remote-schedule-jobs-later
-               (lambda (hosts)
-                 (drover-with-reporting "Anvil scheduled"
-                   (let* ((hosts (seq-filter (lambda (entry) (drover-anvil--host-match-p (plist-get entry :host) host))
-                                             hosts))
-                          (remote (mapcan (lambda (entry)
-                                            (mapcar #'drover-anvil--remote-scheduled (plist-get entry :jobs)))
-                                          hosts))
-                          (answer (drover-anvil--scheduled-answer (append local remote) hosts only statuses limit)))
-                     (drover-anvil--done id (cons `(outcome . ,(format "%d listed" (alist-get 'count answer)))
-                                                  answer)))))))
-        (drover-anvil--answer id)))))
+         (here (drover-anvil--host-match-p nil host))
+         (local (and here (mapcar #'drover-anvil--local-scheduled (drover-schedule--jobs))))
+         (others (and (featurep 'drover-remote) (not (member host '("local" "here")))))
+         (stops nil)
+         (id (drover-anvil--job "drover-scheduled" caller nil :seconds 60
+                                :finally (lambda (_id) (mapc #'funcall stops))))
+         ;; This host's automations, the others' prompts, the others' automations.
+         (pending (+ (if here 1 0) (if others 2 0)))
+         (automations nil)
+         (told nil))
+    (cl-labels
+        ((finish ()
+           (let* ((hosts (seq-filter (lambda (entry)
+                                       (let ((name (plist-get entry :host)))
+                                         (drover-anvil--host-match-p (and (not (drover-host-local-p name)) name)
+                                                                     host)))
+                                     (reverse told)))
+                  (remote (mapcan (lambda (entry) (mapcar #'drover-anvil--remote-scheduled (plist-get entry :jobs)))
+                                  hosts))
+                  (there (mapcan (lambda (entry)
+                                   (mapcar #'drover-anvil--scheduled-automation (plist-get entry :automations)))
+                                 hosts))
+                  (answer (drover-anvil--scheduled-answer (append local remote) hosts only statuses limit
+                                                          (append automations there))))
+             (drover-anvil--done id (cons `(outcome . ,(format "%d listed, %d automations"
+                                                               (alist-get 'count answer)
+                                                               (alist-get 'automations_count answer)))
+                                          answer))))
+         (settle ()
+           (when (zerop (cl-decf pending))
+             (finish)))
+         (tell (hosts key failure)
+           ;; One entry a host, whatever told of it first.
+           (dolist (entry hosts)
+             (let ((known (seq-find (lambda (other) (equal (plist-get other :host) (plist-get entry :host)))
+                                    told)))
+               (unless known
+                 (setq known (list :host (plist-get entry :host)))
+                 (push known told))
+               (nconc known (if (plist-member entry key)
+                                (list key (plist-get entry key))
+                              (list failure (plist-get entry :failure))))))))
+      (if (zerop pending)
+          (finish)
+        (when here
+          (require 'drover-automations)
+          (drover-automations-read-fresh
+           (lambda (read failure)
+             (drover-with-reporting "Anvil scheduled"
+               (setq automations (mapcar (lambda (automation)
+                                           (drover-anvil--scheduled-automation
+                                            (drover-automations-view automation)))
+                                         read))
+               (when failure
+                 (tell (list (list :host drover-host :failure failure)) :automations :automations-failure))
+               (settle)))))
+        (when others
+          (require 'drover-remote-schedule)
+          (require 'drover-remote-automations)
+          (push (drover-remote-schedule-jobs-later
+                 (lambda (hosts)
+                   (drover-with-reporting "Anvil scheduled"
+                     (tell hosts :jobs :failure)
+                     (settle))))
+                stops)
+          (push (drover-remote-automations-later
+                 (lambda (hosts)
+                   (drover-with-reporting "Anvil scheduled"
+                     (tell hosts :automations :automations-failure)
+                     (settle))))
+                stops)))
+      (drover-anvil--answer id))))
 
 ;;;; Permission prompts
 
@@ -2710,7 +2820,7 @@ MCP Parameters:
      :description "Tell drover an event happened, by name, releasing the prompts waiting for it, with what happened; or that it will not happen, cancelling them.")
     (drover-anvil--tool-scheduled
      :id "drover-scheduled" :read-only t
-     :description "List the prompts scheduled for later, of every host, the newest first: when each goes, recurring or not, its status, its host and session, who scheduled it.")
+     :description "List the prompts scheduled for later, of every host, the newest first: when each goes, recurring or not, its status, its host and session, who scheduled it.  Beside them, in automations, the automations agent services run by themselves, such as OpenCode's: each one's name, when it runs, what it runs (a prompt, code or a shell command), its status, its host, the session that created it, and how its last run went.")
     (drover-anvil--tool-prompts
      :id "drover-prompts" :read-only t
      :description "Return the prompts the user sent agents over a period (seven days by default, 31 at most), of every harness and host, oldest first: host, engine, conversation, its link, title, directory, time and text.  Subagents' prompts, programs' and what engines add as the user are left out.  For reviews of how the user works with agents.")

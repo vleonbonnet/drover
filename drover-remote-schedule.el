@@ -796,6 +796,29 @@ peer, of :host, its name, :label, and :jobs, the prompts as
 :failure, why it told none.  A peer has SECONDS, by default
 `drover-remote-request-timeout', to answer.  Return a function
 stopping the asking, after which CALLBACK is not called."
+  (drover-remote-schedule-gather
+   (list :op "jobs") "jobs" "it runs an older drover, which tells no scheduled prompt"
+   :jobs
+   (lambda (name reply offset)
+     (if (vectorp (plist-get reply :jobs))
+         (seq-keep (lambda (data) (drover-remote-schedule--decode name data offset))
+                   (seq-take (plist-get reply :jobs) drover-remote-schedule-limit))
+       "it told no scheduled prompts"))
+   callback seconds))
+
+;;;###autoload
+(defun drover-remote-schedule-gather (message capability older key read callback &optional seconds)
+  "Ask every peer MESSAGE, a request, and call CALLBACK once all answered.
+For what gathers of every host what each keeps, as its scheduled
+prompts.  Nothing is waited for: CALLBACK gets, once, a list of
+plists, one by peer, of :host, its name, :label, and KEY, a keyword,
+with what READ made of its answer, or :failure, why it told nothing.
+READ is called with the peer's name, its answer and how far its clock
+is ahead, in seconds, and returns a list, or a line telling why the
+answer does not read.  A peer not telling CAPABILITY fails with OLDER,
+a line; one not connected, saying so.  A peer has SECONDS, by default
+`drover-remote-request-timeout', to answer.  Return a function
+stopping the asking, after which CALLBACK is not called."
   (let* ((peers (seq-remove #'drover-remote--viewer-p (drover-remote--peers)))
          (seconds (or seconds drover-remote-request-timeout))
          (entries (mapcar (lambda (peer)
@@ -812,13 +835,13 @@ stopping the asking, after which CALLBACK is not called."
              (funcall callback
                       (mapcar (lambda (entry)
                                 (append (list :host (car entry)) (cdr entry)
-                                        (unless (or (plist-member (cdr entry) :jobs)
+                                        (unless (or (plist-member (cdr entry) key)
                                                     (plist-member (cdr entry) :failure))
                                           (list :failure (format "did not answer within %d seconds" seconds)))))
                               entries))))
          (settle (name &rest properties)
            (let ((entry (assoc name entries)))
-             (unless (or finished (plist-member (cdr entry) :jobs) (plist-member (cdr entry) :failure))
+             (unless (or finished (plist-member (cdr entry) key) (plist-member (cdr entry) :failure))
                (setcdr entry (append (cdr entry) properties))
                (when (zerop (cl-decf pending))
                  (finish))))))
@@ -830,21 +853,20 @@ stopping the asking, after which CALLBACK is not called."
             (cond
              ((not (eq (drover-remote--peer-state peer) 'open))
               (settle name :failure "not connected"))
-             ((not (drover-remote--capable-p peer "jobs"))
-              (settle name :failure "it runs an older drover, which tells no scheduled prompt"))
+             ((not (drover-remote--capable-p peer capability))
+              (settle name :failure older))
              (t
               (let ((offset (drover-remote-schedule--offset peer)))
                 (drover-remote--request
-                 peer (list :op "jobs")
+                 peer message
                  (lambda (reply error)
                    (drover-with-reporting "remote jobs"
-                     (let ((jobs (plist-get reply :jobs)))
-                       (cond
-                        (error (settle name :failure error))
-                        ((not (vectorp jobs)) (settle name :failure "it told no scheduled prompts"))
-                        (t (settle name :jobs
-                                   (seq-keep (lambda (data) (drover-remote-schedule--decode name data offset))
-                                             (seq-take jobs drover-remote-schedule-limit))))))))
+                     (if error
+                         (settle name :failure error)
+                       (let ((told (funcall read name reply offset)))
+                         (if (stringp told)
+                             (settle name :failure told)
+                           (settle name key told))))))
                  (+ (float-time) seconds))))))))
       (lambda () (setq finished t) (when timer (cancel-timer timer))))))
 

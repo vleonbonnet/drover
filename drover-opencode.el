@@ -124,6 +124,14 @@
 (declare-function opencode-permission-reply "opencode-permission" (permission decision &optional message))
 (defvar opencode-pending-permissions)
 
+;; From opencode.el's versions that call the service's automations.
+(declare-function opencode-automations "opencode-automations" (then &optional else session directory))
+(declare-function opencode-automation-pause "opencode-automations" (id then &optional else))
+(declare-function opencode-automation-resume "opencode-automations" (id then &optional else))
+(declare-function opencode-automation-run "opencode-automations" (id then &optional else))
+(declare-function opencode-automation-delete "opencode-automations" (id then &optional else))
+(declare-function opencode-automation-replace "opencode-automations" (id edit then &optional else))
+
 ;; Several services, from opencode.el's version talking to several.
 (declare-function opencode-call-with-service "opencode-common" (service function &rest arguments))
 (declare-function opencode-service-remote-p "opencode-common" (&optional service))
@@ -2422,6 +2430,157 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
            (drover-with-reporting "OpenCode goal"
              (funcall callback (list :failure (opencode-error-describe error)))))))
 
+;;;; Automations
+
+;; The service's automations, which the list of scheduled prompts shows
+;; (see `drover-automations').  They are read exactly, so that what a
+;; program is given goes back to the service as it came when one is
+;; replaced (see `opencode-automation-replace').
+
+(defun drover-opencode--automations-refusal ()
+  "Return why the local service is not asked about its automations now, or nil.
+An opencode.el without their calls; or a service whose events do not
+come, as one stopped on purpose: a request would start it again, and
+automations are read on a timer."
+  (cond ((not (fboundp 'opencode-automations))
+         "this opencode.el knows no automations: update it")
+        ((not (opencode-events-connected-p))
+         "its service is not connected")))
+
+(defun drover-opencode--automation-failure (error)
+  "Return why the service refused or failed, from ERROR, an `opencode-error'.
+What the service said of a request it refused, as that a time is past;
+otherwise the request and how it failed."
+  (let ((status (opencode-error-status error))
+        (message (opencode-error-message error)))
+    (if (and (integerp status) (<= 400 status 499) (stringp message) (not (string-blank-p message)))
+        message
+      (opencode-error-describe error))))
+
+(defun drover-opencode--json-text (value)
+  "Return VALUE, JSON the service told, read exactly, as text, or nil."
+  (ignore-errors
+    ;; In an array, since older Emacs encode no scalar alone.
+    (substring (decode-coding-string (json-serialize (vector value)) 'utf-8) 1 -1)))
+
+(defun drover-opencode--automation-time (milliseconds)
+  "Return MILLISECONDS, a time of an automation, in seconds, or nil."
+  (and (numberp milliseconds) (/ milliseconds 1000.0)))
+
+(defun drover-opencode--automation (info)
+  "Return INFO, an automation as the service tells it, as drover takes one.
+A plist, as the :automations of `drover-register-backend' describes
+it."
+  (let-alist info
+    (list :id .id
+          :name .name
+          :status .status
+          :trigger (list :type .trigger.type
+                         :value (pcase .trigger.type
+                                  ("at" .trigger.at)
+                                  ("every" .trigger.every)
+                                  ("cron" .trigger.cron)
+                                  ("event" (format "%s of %s" .trigger.event .trigger.server)))
+                         :zone .trigger.tz)
+          :zone .tz
+          :action (list :type .action.type
+                        :text (pcase .action.type
+                                ("prompt" .action.prompt)
+                                ("code" .action.code)
+                                ("shell" .action.command))
+                        :to (cond ((and (stringp .action.to.session) (equal .action.to.session .sessionID))
+                                   "the session that created it")
+                                  ((stringp .action.to.session) (concat "the session " .action.to.session))
+                                  ((stringp .action.to.subagent)
+                                   (format "a new %s subagent, each run" .action.to.subagent)))
+                        :args (and (assq 'args .action) (drover-opencode--json-text .action.args)))
+          :session (and (stringp .sessionID) .sessionID)
+          :engine 'opencode
+          :conversation (and (stringp .sessionID) .sessionID)
+          :directory .directory
+          :next (drover-opencode--automation-time .nextDueAt)
+          :expires (drover-opencode--automation-time .expires)
+          :last (drover-opencode--automation-time .lastRunAt)
+          :created (drover-opencode--automation-time .time.created)
+          :updated (drover-opencode--automation-time .time.updated)
+          :runs .runCount
+          :outcome .lastOutcome
+          :output .lastOutput
+          :state (and (assq 'state info) (drover-opencode--json-text .state)))))
+
+(defun drover-opencode--automations (then else)
+  "Read the automations the local service keeps; call THEN with them, or ELSE.
+THEN gets them as `drover-opencode--automation' tells each, ELSE a line.
+A service without automations, an older one, keeps none.  The backend's
+:automations."
+  (if-let* ((why (drover-opencode--automations-refusal)))
+      (funcall else why)
+    (opencode-automations
+     (lambda (automations)
+       (funcall then (mapcar #'drover-opencode--automation automations)))
+     (lambda (error)
+       (if (eql (opencode-error-status error) 404)
+           (funcall then nil)
+         (funcall else (drover-opencode--automation-failure error)))))))
+
+(defun drover-opencode--automation-body (body changes)
+  "Return BODY, which creates an automation again, with CHANGES made to it.
+BODY is as `opencode-automation-body' returns it.  CHANGES is a plist,
+as the `replace' of `drover-automations-ask' takes it: :name; :trigger,
+\(:type TYPE :value LINE :zone ZONE), a time, an interval or a cron;
+:text, what its action runs, the action otherwise as it is; and
+:expires, when given, a time as the service reads one, or nil for
+never.  Signal an error when CHANGES tell no trigger the service
+creates."
+  (let* ((trigger (plist-get changes :trigger))
+         (type (plist-get trigger :type))
+         (value (plist-get trigger :value))
+         (zone (plist-get trigger :zone))
+         (action (copy-alist (alist-get 'action body)))
+         (text (plist-get changes :text))
+         (kept (seq-remove (lambda (pair) (memq (car pair) '(name trigger action expires))) body)))
+    (unless (and (memq type '(at every cron)) (stringp value) (not (string-blank-p value)))
+      (error "A trigger is a time, an interval or a cron"))
+    (unless (and (stringp text) (not (string-blank-p text)))
+      (error "An automation runs a prompt, a program or a command"))
+    (setf (alist-get (pcase (alist-get 'type action)
+                       ("code" 'code)
+                       ("shell" 'command)
+                       (_ 'prompt))
+                     action)
+          text)
+    `(,@kept
+      (name . ,(plist-get changes :name))
+      (trigger (type . ,(symbol-name type))
+               (,type . ,value)
+               ,@(and (stringp zone) (not (string-blank-p zone)) `((tz . ,zone))))
+      (action . ,action)
+      ,@(if (plist-member changes :expires)
+            (and (stringp (plist-get changes :expires)) `((expires . ,(plist-get changes :expires))))
+          (and (alist-get 'expires body) `((expires . ,(alist-get 'expires body))))))))
+
+(defun drover-opencode--automation-act (id action arguments then else)
+  "Have the local service do ACTION on its automation ID; call THEN, or ELSE.
+ACTION is `pause', `resume', `run', `delete', or `replace' with
+ARGUMENTS, the changes (see `drover-opencode--automation-body').  THEN
+gets the automation as it is then, as `drover-opencode--automation'
+tells it, nil once deleted, and a note, a line or nil, telling what did
+not follow a replacement; ELSE a line.  The backend's :automation-act."
+  (let ((ok (lambda (info &optional note)
+              (funcall then (drover-opencode--automation info) note)))
+        (failed (lambda (error)
+                  (funcall else (drover-opencode--automation-failure error)))))
+    (if-let* ((why (drover-opencode--automations-refusal)))
+        (funcall else why)
+      (pcase action
+        ('pause (opencode-automation-pause id ok failed))
+        ('resume (opencode-automation-resume id ok failed))
+        ('run (opencode-automation-run id ok failed))
+        ('delete (opencode-automation-delete id (lambda () (funcall then nil nil)) failed))
+        ('replace (opencode-automation-replace
+                   id (lambda (body) (drover-opencode--automation-body body arguments)) ok failed))
+        (_ (funcall else (format "no action %s on an automation" action)))))))
+
 (defun drover-opencode--register ()
   "Register the `opencode' backend."
   (apply
@@ -2490,6 +2649,8 @@ Through the plugin's RPC, `opencode.goal' `get'.  The backend's
      :notice #'drover-opencode--notice
      :goal-command #'drover-opencode--goal-command
      :goal-state #'drover-opencode--goal-state
+     :automations #'drover-opencode--automations
+     :automation-act #'drover-opencode--automation-act
      :ready #'drover-opencode--ready)))
   (drover-register-resumer 'opencode 'opencode (drover-opencode--here #'drover-opencode-resume)
                            :by-id t :async t))

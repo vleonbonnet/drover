@@ -643,6 +643,84 @@ prompt is told scheduled by an agent alone."
         (let ((anvil-server-request-meta nil))
           (should (= 2 (alist-get 'count (drover-anvil-test-json (drover-anvil--tool-scheduled))))))))))
 
+(ert-deftest drover-anvil-test-scheduled-automations ()
+  "The list tells the automations agent services run beside the prompts, narrowed as they are."
+  (drover-anvil-test-with (list (drover-test-session "me" :engine 'opencode :engine-id "ses_me"
+                                                     :directory temporary-file-directory))
+      "me"
+    (drover-anvil-test-with-schedule
+      (let ((drover-automations--local nil)
+            (drover-automations--read nil)
+            (drover-automations--failure nil)
+            (drover-automations--reading nil)
+            (failure nil))
+        (setf (alist-get 'fake drover--backends)
+              (append (list :automations
+                            (lambda (then else)
+                              (if failure
+                                  (funcall else failure)
+                                (funcall then
+                                         (list (list :id "aut_mine" :name "Watch the build" :status "active"
+                                                     :trigger '(:type "every" :value "15 minutes")
+                                                     :action '(:type "code" :text "return 1\n// more")
+                                                     :session "me" :next (+ (float-time) 900) :runs 3
+                                                     :last (- (float-time) 60) :outcome "fired"
+                                                     :output "Prompted me" :created (- (float-time) 7200))
+                                               (list :id "aut_other" :name "Morning check" :status "paused"
+                                                     :trigger '(:type "cron" :value "0 9 * * 1-5" :zone "Europe/Paris")
+                                                     :action '(:type "prompt" :text "Check.")
+                                                     :directory "/tmp/elsewhere/" :created (- (float-time) 3600)))))))
+                      (alist-get 'fake drover--backends)))
+        (drover-schedule-add (drover-schedule-session-target (car drover-test-sessions))
+                             (time-add (current-time) 3600) "Mine.")
+        (let* ((answer (drover-anvil-test-json (drover-anvil--tool-scheduled)))
+               (automations (alist-get 'automations answer))
+               (mine (cadr automations)))
+          (should (= (alist-get 'count answer) 1))
+          (should (= (alist-get 'automations_count answer) 2))
+          ;; The newest first.
+          (should (equal (mapcar (lambda (automation) (alist-get 'id automation)) automations)
+                         '("aut_other" "aut_mine")))
+          (should (equal (alist-get 'name mine) "Watch the build"))
+          (should (equal (alist-get 'host mine) drover-host))
+          (should (equal (alist-get 'key mine) "fake/me"))
+          (should (equal (alist-get 'title mine) "Session me"))
+          (should (equal (alist-get 'status mine) "active"))
+          (should (equal (alist-get 'kind mine) "code"))
+          (should (equal (alist-get 'text mine) "return 1"))
+          (should (string-prefix-p "every 15 minutes, next " (alist-get 'when mine)))
+          (should (alist-get 'next mine))
+          (should (= (alist-get 'run_count mine) 3))
+          (should (equal (alist-get 'last_outcome mine) "fired"))
+          (should (equal (alist-get 'last_output mine) "Prompted me"))
+          (should (equal (alist-get 'when (car automations)) "cron 0 9 * * 1-5 Europe/Paris"))
+          (should-not (alist-get 'next (car automations))))
+        ;; A session's own, and those of a status.
+        (let ((answer (drover-anvil-test-json (drover-anvil--tool-scheduled "fake/me"))))
+          (should (= (alist-get 'count answer) 1))
+          (should (equal (mapcar (lambda (automation) (alist-get 'id automation)) (alist-get 'automations answer))
+                         '("aut_mine"))))
+        (let ((answer (drover-anvil-test-json (drover-anvil--tool-scheduled nil "paused"))))
+          (should (= (alist-get 'count answer) 0))
+          (should (equal (mapcar (lambda (automation) (alist-get 'id automation)) (alist-get 'automations answer))
+                         '("aut_other"))))
+        (let ((answer (drover-anvil-test-json (drover-anvil--tool-scheduled nil nil 1))))
+          (should (length= (alist-get 'automations answer) 1))
+          (should (= (alist-get 'automations_count answer) 2))
+          (should (eq t (alist-get 'automations_truncated answer))))
+        ;; A service not read: those it told last, and why.
+        (setq failure "its service is not connected"
+              drover-automations--read nil)
+        (let ((answer (drover-anvil-test-json (drover-anvil--tool-scheduled))))
+          (should (= (alist-get 'automations_count answer) 2))
+          (should (equal (alist-get 'hosts answer)
+                         `(((host . ,drover-host)
+                            (automations_message . "Fake: its service is not connected"))))))
+        (should (seq-find (lambda (line)
+                            (string-match-p "drover-scheduled\tcaller=fake/me\tsession=-\tdone\t1 listed, 2 automations"
+                                            line))
+                          (drover-anvil-test-log)))))))
+
 ;;;; Reading
 
 (ert-deftest drover-anvil-test-read-with-recap-and-requests ()

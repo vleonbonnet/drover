@@ -269,7 +269,7 @@ Everywhere, through the menu.
 | ="= | =drover-prompt-dwim=         | write a prompt, with the context at point                      |
 | =N= | =drover-prompt-org-task=     | write a prompt for the Org task point refers to                |
 | ='= | =drover-prompt-toggle=       | show or hide the prompt                                        |
-| =#= | =drover-schedule-list=       | the prompts scheduled for later (see [[*Scheduled prompts][Scheduled prompts]])        |
+| =#= | =drover-schedule-list=       | scheduled prompts and automations (see [[*Scheduled prompts][Scheduled prompts]])      |
 | =n= | =drover-task-start=          | start the task point refers to, or continue it                 |
 | =F= | =drover-task-finish=         | finish the task: merge or open a pull request, then clean up   |
 | =I= | =drover-task-link-session=   | link a session to a task by hand, or unlink it                 |
@@ -1301,6 +1301,35 @@ A link may name the host a conversation runs on, =agent-session://HOST/ENGINE/ID
 
 =C-' #= (=drover-schedule-list=) lists them: =+= schedules one for a session chosen there, archived ones included, =k= cancels one, =r= retries one that failed or sends now one still waiting, =RET= shows it whole.
 
+** Automations of agent services
+
+An agent's service can run work of its own later. OpenCode's service runs automations: a prompt, a Code Mode program or a shell command, at a time, every interval, on a cron, or when an MCP server sends an event. Agents create them with their =automation= tools. drover does not deliver them. =C-' #= lists them beside the scheduled prompts, with a Kind column that tells a prompt from an automation.
+
+| Column  | What it shows for an automation                                                                               |
+|---------+---------------------------------------------------------------------------------------------------------------|
+| Time    | its trigger, such as =every 15 minutes= or =cron 0 9 * * 1-5=, and its next run while it is active            |
+| Status  | =active=, =paused= or =done=; =failed= when the service paused it after a failed run; =expired= when it ended |
+| Session | the session that created it, or the directory where it runs                                                   |
+| Prompt  | its name, then what it runs: a prompt's first line, =code:= and a program's first line, or =$= and a command  |
+
+| Key   | What it does on an automation                                                                        |
+|-------+------------------------------------------------------------------------------------------------------|
+| =RET= | shows it whole: its trigger, what it runs, its last run and its last output                          |
+| =p=   | pauses it, or resumes it when it is paused                                                           |
+| =r=   | runs it once now, after a question; its next runs stay as they are                                   |
+| =k=   | deletes it, after a question that you answer with =yes=; the service cannot bring it back            |
+| =e=   | edits it in a buffer: its name, its trigger, the trigger's time zone, when it ends, and what it runs |
+
+=p= and =e= apply to automations only. =+= still schedules a prompt, and creates no automation.
+
+The service cannot update an automation, so =e= replaces it. =C-c C-c= creates the automation that the buffer describes, then deletes the old one. =C-c C-k= leaves the automation as it is. The new automation starts over: its runs count from none, and a program loses the state that it saved. For a program, drover says so and asks before the buffer opens. When the service refuses the new automation, for example a time in the past, the old one stays and the buffer stays open with what you typed. Write the trigger as the service reads it: =at 2027-01-15T09:00=, =at in 20 minutes=, =every 2 hours= or =cron 0 9 * * 1-5=.
+
+Two kinds of automation cannot be edited. An automation that waits for an MCP event is created only by an agent's tool call. A program or a command whose tools need your approval is refused by the service, because nobody approves a request made over HTTP. drover tells what the service said, and the automation stays as it was.
+
+The service does not tell drover when an automation changes. drover reads the automations when the list opens, when you press =g=, after each action, and every =drover-automations-interval= seconds (15) while a window shows the list. It reads nothing while no window shows the list. When a service does not answer, its rows stay as they were read last, and the mode line of the list says =automations not read=.
+
+The list also shows the automations of each connected host, named in the Host column. Each host reads its own service. =RET= asks the host for the whole automation. =p= and =r= need =act= access on that host. =k= and =e= need =full= access, because they delete. A host that runs an older drover shows no automations. The Android client shows them on its Scheduled prompts screen, and acts on them in the same way.
+
 ** Sessions of other hosts
 
 A session of another host gets its prompts from that host's queue, which delivers them through its own front ends, out of every window. You schedule for it as for a session of this host: =C-' S-RET= in the prompt or in a buffer showing it, or =+= in the list. When is read here, as you type it, with two differences. The events offered are those the other host defines, and an absolute time goes as that time, moved to the other host's clock. A recurrence, =when turn ends= and an event go as you typed them, and the other host reads them with its own zone and events. An event that takes an argument, such as a Slack thread, is read here with this host's =:read=, and the other host must define an event of the same label. The agent, model and effort chosen in the prompt go with it. The other host must be connected, grant this host =act= access, and run a drover that schedules for its peers. Otherwise the command says why and keeps your prompt.
@@ -1598,7 +1627,7 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 | =drover-session-archive=   | Archives a session                                                                                                                             |
 | =drover-schedule=          | Has drover send a session a prompt later, from its own host's queue: once, recurring, after its turn or after an event (see [[*Scheduled prompts][Scheduled prompts]]) |
 | =drover-schedule-fire=     | Tells drover an event happened, by name, which sends the prompts waiting for it, or cancels them                                               |
-| =drover-scheduled=         | Lists the scheduled prompts of every host: when each goes, its status, its host and session, and who scheduled it                              |
+| =drover-scheduled=         | Lists the scheduled prompts of every host: when each goes, its status, its host and session, and who scheduled it; and services' automations   |
 | =drover-prompts=           | Returns the prompts you sent over a period, every host's, oldest first (see [[*Prompts][Prompts]])                                                           |
 | =drover-session-items-set= | Keeps the list of a session's items (=items=), the caller's by default (=key=); returns the list as kept, and =show=, whether drover shows it in the session's view (see below).  =review= is accepted and ignored |
 | =drover-session-items=     | Returns a session's list (=key=, the caller's by default): each item's number, title, status, link, next step, note, heading, sessions and where you said it goes |
