@@ -46,7 +46,11 @@
 ;;
 ;; `drover-schedule-list' (# in `drover-dispatch') lists the prompts: k
 ;; cancels one, r retries it or sends it now, RET shows it whole, +
-;; schedules one for a session chosen there.
+;; schedules one for a session chosen there.  It lists beside them the
+;; automations agent services run by themselves, such as OpenCode's,
+;; which drover delivers none of (see `drover-automations'): RET shows
+;; one whole, p pauses or resumes it, r runs it now, k deletes it and e
+;; edits it, by replacing it.
 ;;
 ;; A session of another host gets its prompts from that host's queue,
 ;; which delivers them through its own front ends: scheduling one here
@@ -88,6 +92,7 @@
 (require 'drover-model)
 (require 'drover-links)
 (require 'drover-prompt)
+(require 'drover-automations)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
@@ -2636,9 +2641,12 @@ and act on both alike."
   (and (featurep 'drover-remote-schedule) (drover-remote-schedule-views)))
 
 (defun drover-schedule--views ()
-  "Return the prompts the list shows, this host's, then other hosts'.
-As `drover-schedule-view' describes them."
-  (append (mapcar #'drover-schedule-view (drover-schedule--jobs)) (drover-schedule--peer-views)))
+  "Return what the list shows: the prompts, then the automations.
+This host's prompts, then other hosts', as `drover-schedule-view'
+describes them; then the automations agent services run, of this host
+and the others, as `drover-automations-view' describes them."
+  (append (mapcar #'drover-schedule-view (drover-schedule--jobs)) (drover-schedule--peer-views)
+          (drover-automations-views)))
 
 (defun drover-schedule-view-kind (view)
   "Return what VIEW, a prompt as `drover-schedule-view' describes it, waits for.
@@ -2664,10 +2672,12 @@ nil for a time, or a prompt not pending."
             (concat ": " argument))))
 
 (defun drover-schedule-view-when (view)
-  "Return when VIEW, a prompt as `drover-schedule-view' describes it, goes."
+  "Return when VIEW, a prompt as `drover-schedule-view' describes it, goes.
+For an automation, when it runs."
   (let ((next (plist-get view :next))
         (every (plist-get view :every)))
-    (cond ((and every next (eq (plist-get view :status) 'pending))
+    (cond ((drover-automations-view-p view) (drover-automations-view-when view))
+          ((and every next (eq (plist-get view :status) 'pending))
            (format "%s, next %s" every (drover-schedule--time-text next)))
           (every)
           (next (drover-schedule--time-text next))
@@ -2677,10 +2687,12 @@ nil for a time, or a prompt not pending."
 
 (defun drover-schedule-view-status (view)
   "Return the status of VIEW, as the list shows it.
-A watch waiting is watching, a recurring prompt pending recurring."
+A watch waiting is watching, a recurring prompt pending recurring; an
+automation has its own (see `drover-automations-view-status')."
   (let ((fired (or (plist-get view :fired) 0))
         (skipped (or (plist-get view :skipped) 0)))
-    (pcase (drover-schedule-view-kind view)
+    (pcase (if (drover-automations-view-p view) 'automation (drover-schedule-view-kind view))
+      ('automation (drover-automations-view-status view))
       ('watch (if (> fired 0) (format "watching, %d sent" fired) "watching"))
       ('recurring (concat "recurring"
                           (and (> fired 0) (format ", %d sent" fired))
@@ -2713,32 +2725,54 @@ telling how it stands."
 
 (defun drover-schedule--row-id (view)
   "Return the identifier of VIEW's row.
-Its own, with its host's name, (HOST . ID), for another host's."
-  (if (plist-get view :host)
-      (cons (plist-get view :host) (plist-get view :id))
-    (plist-get view :id)))
+A prompt's own, with its host's name, (HOST . ID), for another host's;
+an automation's as (automation HOST ID), HOST nil for this host's, as a
+service names its automations whatever drover names its prompts."
+  (cond ((drover-automations-view-p view)
+         (list 'automation (plist-get view :host) (plist-get view :id)))
+        ((plist-get view :host)
+         (cons (plist-get view :host) (plist-get view :id)))
+        (t (plist-get view :id))))
 
 (defun drover-schedule-redraw ()
   "Draw the list of scheduled prompts again, if it exists, without displaying it.
 This host's prompts and those other hosts told, a Host column telling
-whose while other hosts are known; `drover-schedule-changed-hook' does
-not run, as for what another host told of its queue."
+whose while other hosts are known; then the automations of each, a Kind
+column telling a prompt from an automation while some are listed, and
+the mode line that some were not read.  `drover-schedule-changed-hook'
+does not run, as for what another host told of its queue."
   (when-let* ((buffer (get-buffer drover-schedule--list-buffer)))
     (with-current-buffer buffer
       (let* ((views (sort (drover-schedule--views) :key (lambda (view) (or (plist-get view :next) 1.0e+INF))))
-             (hosts (or (drover-hosts) (seq-some (lambda (view) (plist-get view :host)) views))))
+             (hosts (or (drover-hosts) (seq-some (lambda (view) (plist-get view :host)) views)))
+             (kinds (seq-some #'drover-automations-view-p views))
+             (failures (drover-automations-failures)))
         (setq tabulated-list-format
               (vconcat (and hosts [("Host" 12 t)])
-                       [("Time" 40 t) ("Status" 12 t) ("Session" 48 t) ("Prompt" 0 t)])
+                       [("Time" 40 t) ("Status" 12 t)]
+                       (and kinds [("Kind" 10 t)])
+                       [("Session" 48 t) ("Prompt" 0 t)])
               tabulated-list-entries
               (mapcar (lambda (view)
-                        (list (drover-schedule--row-id view)
-                              (vconcat (and hosts (vector (drover-schedule--host-text view)))
-                                       (vector (drover-schedule-view-when view)
-                                               (drover-schedule-view-status view)
-                                               (drover-bound-line (plist-get view :title))
-                                               (drover-schedule--prompt-line (plist-get view :prompt))))))
-                      views))
+                        (let ((automation (drover-automations-view-p view)))
+                          (list (drover-schedule--row-id view)
+                                (vconcat (and hosts (vector (drover-schedule--host-text view)))
+                                         (vector (drover-schedule-view-when view)
+                                                 (drover-schedule-view-status view))
+                                         (and kinds (vector (if automation "automation" "prompt")))
+                                         (vector (or (drover-bound-line
+                                                      (if automation
+                                                          (drover-automations-view-session view)
+                                                        (plist-get view :title)))
+                                                     "")
+                                                 (or (if automation
+                                                         (drover-automations-view-line view)
+                                                       (drover-schedule--prompt-line (plist-get view :prompt)))
+                                                     ""))))))
+                      views)
+              mode-line-process
+              (and failures (propertize " automations not read" 'face 'warning
+                                        'help-echo (string-join failures "\n"))))
         (tabulated-list-init-header)
         (tabulated-list-print t)))))
 
@@ -2749,23 +2783,38 @@ not run, as for what another host told of its queue."
   (drover-schedule-redraw))
 
 (defun drover-schedule--revert ()
-  "Ask the queues of other hosts again, then draw the list anew.
-For `tabulated-list-revert-hook': what the hosts tell draws it again."
+  "Ask the queues of other hosts again, and every host's automations.
+Then draw the list anew.  For `tabulated-list-revert-hook': what the
+hosts tell draws it again."
   (when (featurep 'drover-remote)
     (require 'drover-remote-schedule)
     (drover-remote-schedule-follow-all t))
+  (drover-automations-refresh t)
   (drover-schedule-redraw))
+
+(defun drover-schedule--shown (window)
+  "Read the automations again while WINDOW shows the list of scheduled prompts.
+For `window-buffer-change-functions' of the list: a service tells no
+change of an automation (see `drover-automations-watch')."
+  (drover-with-reporting "scheduled prompts"
+    (when (window-live-p window)
+      (drover-automations-watch (window-buffer window)))))
 
 (defun drover-schedule--at-point ()
   "Return the prompt of the row at point, as `drover-schedule-view' describes it.
-Signal a `user-error' when the row shows none."
+Or its automation, as `drover-automations-view' does.  Signal a
+`user-error' when the row shows none."
   (let ((id (tabulated-list-get-id)))
-    (or (if (consp id)
-            (seq-find (lambda (view) (and (equal (plist-get view :host) (car id))
-                                          (equal (plist-get view :id) (cdr id))))
-                      (drover-schedule--peer-views))
-          (when-let* ((job (and id (drover-schedule--job id))))
-            (drover-schedule-view job)))
+    (or (pcase id
+          (`(automation . ,_)
+           (seq-find (lambda (view) (equal (drover-schedule--row-id view) id))
+                     (drover-automations-views)))
+          ((pred consp)
+           (seq-find (lambda (view) (and (equal (plist-get view :host) (car id))
+                                         (equal (plist-get view :id) (cdr id))))
+                     (drover-schedule--peer-views)))
+          (_ (when-let* ((job (and id (drover-schedule--job id))))
+               (drover-schedule-view job))))
         (user-error "No scheduled prompt on this row"))))
 
 (defun drover-schedule--act (view action &optional now)
@@ -2807,14 +2856,17 @@ waiting for it."
   "Cancel the scheduled prompt JOB, by default the one at point, before it goes.
 The request of an event it waited for is withdrawn with the last prompt
 waiting for it.  A row of another host's prompt has that host cancel
-it."
+it.  On the row of an automation, delete it for good, after asking,
+since nothing brings one back (see `drover-automations-delete')."
   (interactive)
   (if job
       (drover-schedule--cancel-job job)
     (let ((view (drover-schedule--at-point)))
-      (unless (memq (plist-get view :status) '(pending opening waiting))
-        (user-error "This prompt is already %s" (plist-get view :status)))
-      (drover-schedule--act view 'cancel))))
+      (if (drover-automations-view-p view)
+          (drover-automations-delete view)
+        (unless (memq (plist-get view :status) '(pending opening waiting))
+          (user-error "This prompt is already %s" (plist-get view :status)))
+        (drover-schedule--act view 'cancel)))))
 
 (defun drover-schedule-retry-job (job &optional now)
   "Retry JOB, a failed, interrupted or cancelled scheduled prompt, at once.
@@ -2883,12 +2935,36 @@ A prompt still waiting for an event, or for the end of a turn, is sent
 now instead.  A watch waiting is sent a copy, and goes on waiting; one
 cancelled or ended waits for its event again.  A recurring prompt is
 sent a copy, and goes on recurring; one cancelled recurs again.  A row
-of another host's prompt has that host retry it."
+of another host's prompt has that host retry it.  On the row of an
+automation, run it once now, after asking, its next runs as they are
+\(see `drover-automations-run')."
   (interactive)
-  (let* ((view (drover-schedule--at-point))
-         (plan (drover-schedule--retry-question view)))
-    (when (or (null (car plan)) (y-or-n-p (car plan)))
-      (drover-schedule--act view 'retry (cdr plan)))))
+  (let ((view (drover-schedule--at-point)))
+    (if (drover-automations-view-p view)
+        (drover-automations-run view)
+      (let ((plan (drover-schedule--retry-question view)))
+        (when (or (null (car plan)) (y-or-n-p (car plan)))
+          (drover-schedule--act view 'retry (cdr plan)))))))
+
+(defun drover-schedule-pause ()
+  "Pause the automation at point, or resume it when it is paused.
+A scheduled prompt is not paused: k cancels it, and r retries it."
+  (interactive)
+  (let ((view (drover-schedule--at-point)))
+    (unless (drover-automations-view-p view)
+      (user-error "Only an automation is paused: k cancels a prompt, r retries it"))
+    (drover-automations-toggle view)))
+
+(defun drover-schedule-edit ()
+  "Edit the automation at point: its name, when it runs and what it runs.
+Its service updates none, so the automation edited replaces it (see
+`drover-automations-edit').  A scheduled prompt is not edited: k
+cancels it, and + schedules another."
+  (interactive)
+  (let ((view (drover-schedule--at-point)))
+    (unless (drover-automations-view-p view)
+      (user-error "Only an automation is edited: k cancels a prompt, + schedules another"))
+    (drover-automations-edit view)))
 
 (defun drover-schedule--describe-options (options)
   "Describe OPTIONS, the agent, model and effort of a scheduled prompt."
@@ -2901,10 +2977,18 @@ of another host's prompt has that host retry it."
                ", "))
 
 (defun drover-schedule-inspect ()
-  "Show the whole prompt at point, and how its delivery went."
+  "Show the whole prompt at point, and how its delivery went.
+On the row of an automation, show it whole: when it runs, what it runs,
+and how its last run went (see `drover-automations-inspect')."
   (interactive)
-  (let* ((view (drover-schedule--at-point))
-         (host (plist-get view :host))
+  (let ((view (drover-schedule--at-point)))
+    (if (drover-automations-view-p view)
+        (drover-automations-inspect view)
+      (drover-schedule--inspect view))))
+
+(defun drover-schedule--inspect (view)
+  "Show VIEW, a prompt as `drover-schedule-view' describes it, whole."
+  (let* ((host (plist-get view :host))
          (prompt (plist-get view :prompt))
          (next (plist-get view :next)))
     (with-current-buffer (get-buffer-create "*drover scheduled prompt*")
@@ -2980,21 +3064,29 @@ the event's own (see `drover-schedule-define-trigger')."
   :parent tabulated-list-mode-map
   "k" #'drover-schedule-cancel
   "r" #'drover-schedule-retry
+  "p" #'drover-schedule-pause
+  "e" #'drover-schedule-edit
   "+" #'drover-schedule-new
   "RET" #'drover-schedule-inspect)
 
 (define-derived-mode drover-schedule-list-mode tabulated-list-mode "Scheduled prompts"
-  "The scheduled prompts.
-+ schedules one, k cancels, r retries, RET shows one, g refreshes."
+  "The scheduled prompts, and the automations agent services run.
++ schedules a prompt, k cancels one, r retries it, RET shows one, g
+refreshes.  On an automation, p pauses or resumes it, r runs it now, k
+deletes it, e edits it, RET shows it whole."
   (setq tabulated-list-format [("Time" 40 t) ("Status" 12 t) ("Session" 48 t) ("Prompt" 0 t)])
   (add-hook 'tabulated-list-revert-hook #'drover-schedule--revert nil t)
+  (add-hook 'window-buffer-change-functions #'drover-schedule--shown nil t)
   (tabulated-list-init-header))
 
 ;;;###autoload
 (defun drover-schedule-list ()
   "List the scheduled prompts and how their delivery went.
 This host's, and those of the queues of other hosts, as each told them
-last: k and r act on a prompt where its queue is."
+last: k and r act on a prompt where its queue is.  Beside them, the
+automations agent services run, of this host and the others, read anew
+now and while a window shows the list (see `drover-automations'): p, r,
+k and e act on one where it is kept."
   (interactive)
   (drover-schedule--start)
   (with-current-buffer (get-buffer-create drover-schedule--list-buffer)
@@ -3003,11 +3095,17 @@ last: k and r act on a prompt where its queue is."
   (when (featurep 'drover-remote)
     (require 'drover-remote-schedule)
     (drover-remote-schedule-follow-all))
+  ;; The automations, drawn as they are read.
+  (drover-automations-refresh t)
   (drover-schedule-redraw)
-  (pop-to-buffer drover-schedule--list-buffer))
+  (pop-to-buffer drover-schedule--list-buffer)
+  (drover-automations-watch (get-buffer drover-schedule--list-buffer)))
+
+(add-hook 'drover-automations-changed-hook #'drover-schedule-redraw)
 
 (defun drover-schedule-unload-function ()
   "Stop the timers of scheduled prompts, which stay in their file."
+  (remove-hook 'drover-automations-changed-hook #'drover-schedule-redraw)
   (remove-hook 'drover-changed-hook #'drover-schedule--turn-check)
   (remove-hook 'drover-sent-text-functions #'drover-schedule-offer)
   (when (drover-schedule--queue-p drover-schedule--queue)

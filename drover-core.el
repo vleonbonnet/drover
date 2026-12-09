@@ -2447,6 +2447,48 @@ goal, where it has one, by the following operations, both optional.
              without a goal, :rounds and :max-rounds, the rounds run
              and their limit, :reason, a line; or (:failure MESSAGE).
 
+A backend's service may run work of its own later, its automations,
+which the list of scheduled prompts shows beside drover's prompts (see
+`drover-automations'), by the following operations, both optional.
+They belong to the service, not to a session, and must never wait.
+
+ :automations
+             Function of THEN and ELSE reading the automations the
+             service keeps: THEN is called with them, a list, or ELSE
+             with a message, at most one of them once.  Each is a plist
+             of :id; :name; :status, `active', `paused' or `done'
+             \(symbols or their names, as every choice below);
+             :trigger, (:type TYPE :value LINE :zone ZONE), TYPE `at',
+             `every', `cron' or `event', LINE the time, the interval,
+             the expression, or the event and what sends it, ZONE the
+             time zone it names, or nil; :zone, the zone its times are
+             read in; :action, (:type TYPE :text TEXT :to LINE :args
+             JSON), TYPE `prompt', `code' or `shell', TEXT the prompt,
+             the program or the command, LINE whom a prompt goes to,
+             JSON what a program is given, as text; :session, the
+             identifier of the session that created it, with :engine
+             and :conversation, the conversation's, when it tells them;
+             :directory; :next, :expires, :last, :created and :updated,
+             float times; :runs, a count; :outcome, how the last run
+             went, `fired', `late', `skipped', `disabled', `failed' or
+             `expired'; :output, what it told; :state, what a program
+             kept, JSON as text.  What it does not know it leaves out.
+             It is called on a timer while a list shows them, so it
+             must not start a service that does not run.
+ :automation-act
+             Function of an automation's ID, an ACTION, ARGUMENTS, THEN
+             and ELSE acting on it: ACTION is `pause', `resume', `run',
+             which runs it once now, `delete', or `replace', which
+             creates the automation ARGUMENTS change it to, then
+             deletes it, for a service updating none.  ARGUMENTS is
+             then a plist of :name, :trigger, as above, :text, and
+             :expires when its end changes, a time as the service reads
+             one, or nil for never.  THEN is called with the automation
+             as it is then, a plist as above, nil once deleted, and a
+             note, a line or nil, telling what did not follow, as a
+             replacement created whose original stays; ELSE with a
+             message; at most one of them once.
+
 A notice tells a session a fact without starting a turn (see
 `drover-notice').  Drover keeps one pending, and adds it to the next
 prompt it sends the session: the :send and :submit registered here

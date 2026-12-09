@@ -187,6 +187,84 @@ A session not told replied \"Reply of ID\".")
 (defvar drover-remote-agent--attaching nil
   "Non-nil while the fake backend takes files as attachments: \"attaching\" sets it.")
 
+(defvar drover-remote-agent--automations nil
+  "The automations the fake backend's service keeps, oldest first: \"automations\" sets them.
+Plists, as a backend's :automations tells them.")
+
+(defvar drover-remote-agent--automations-failure nil
+  "Why the fake backend's service tells no automations, a line: \"automations\" sets it.")
+
+(defvar drover-remote-agent--automations-read 0
+  "How many times the automations of the fake backend's service were read.")
+
+(defvar drover-remote-agent--automations-serial 0
+  "The number of the last automation the fake backend's service created.")
+
+(defun drover-remote-agent--automation (id)
+  "Return an automation ID as the fake backend's service keeps one.
+A program run every 15 minutes, created by the session s0, its text
+longer than what a host tells of one among the others."
+  (list :id id :name (concat "Watch " id) :status "active"
+        :trigger (list :type "every" :value "15 minutes" :zone nil)
+        :zone "Europe/Paris"
+        :action (list :type "code"
+                      :text (concat "// " id "\n" (make-string 3000 ?x) "\nreturn { state: 1 }")
+                      :args "{\"n\":1}")
+        :session "s0" :directory "C:/Users/agent/project/"
+        :next (+ (float-time) 900) :created (- (float-time) 3600) :updated (- (float-time) 60)
+        :runs 3 :last (- (float-time) 60) :outcome "fired" :output "Prompted s0" :state "{\"seen\":3}"))
+
+(defun drover-remote-agent--automations-list (then else)
+  "Tell THEN the automations of the fake service, or ELSE why not.
+The fake backend's :automations."
+  (cl-incf drover-remote-agent--automations-read)
+  (if drover-remote-agent--automations-failure
+      (funcall else drover-remote-agent--automations-failure)
+    (funcall then (copy-sequence drover-remote-agent--automations))))
+
+(defun drover-remote-agent--automation-act (id action arguments then else)
+  "Have the fake service do ACTION on its automation ID with ARGUMENTS.
+THEN and ELSE are as a backend's :automation-act takes them, called a
+moment later, as a service answers.  A replacement at a time of 2020
+is refused, as a time that passed."
+  (push (vector "automation" (symbol-name action) id) drover-remote-agent--calls)
+  (let* ((found (seq-find (lambda (automation) (equal (plist-get automation :id) id))
+                          drover-remote-agent--automations))
+         (put (lambda (new)
+                (setq drover-remote-agent--automations
+                      (mapcar (lambda (other) (if (eq other found) new other))
+                              drover-remote-agent--automations))
+                new))
+         (answer
+          (cond
+           ((not found) (list else (concat "Automation not found: " id)))
+           ((eq action 'pause) (list then (funcall put (plist-put (copy-sequence found) :status "paused"))))
+           ((eq action 'resume) (list then (funcall put (plist-put (copy-sequence found) :status "active"))))
+           ((eq action 'run)
+            (list then (funcall put (plist-put (copy-sequence found) :runs (1+ (plist-get found :runs))))))
+           ((eq action 'delete)
+            (setq drover-remote-agent--automations (delq found drover-remote-agent--automations))
+            (list then nil))
+           ((eq action 'replace)
+            (let ((trigger (plist-get arguments :trigger)))
+              (if (string-prefix-p "2020" (plist-get trigger :value))
+                  (list else (concat "Time is in the past: " (plist-get trigger :value)))
+                (let ((new (append (list :id (format "aut_new%d" (cl-incf drover-remote-agent--automations-serial))
+                                         :name (plist-get arguments :name)
+                                         :trigger (list :type (symbol-name (plist-get trigger :type))
+                                                        :value (plist-get trigger :value)
+                                                        :zone (plist-get trigger :zone))
+                                         :action (plist-put (copy-sequence (plist-get found :action))
+                                                            :text (plist-get arguments :text))
+                                         :expires (and (plist-get arguments :expires) (+ (float-time) 86400))
+                                         :runs 0 :last nil :outcome nil :output nil :state nil)
+                                   found)))
+                  (setq drover-remote-agent--automations
+                        (append (delq found drover-remote-agent--automations) (list new)))
+                  (list then new (and (equal (plist-get arguments :name) "Noted") "its original stays"))))))
+           (t (list else "no such action")))))
+    (run-at-time 0.01 nil (lambda () (apply (car answer) (cdr answer))))))
+
 (defun drover-remote-agent--call (action session text attachments)
   "Return the call of ACTION, a prompt TEXT to SESSION, noted with its ATTACHMENTS.
 Each attachment is noted as the file it names; none, nothing more."
@@ -502,6 +580,9 @@ directory named \"fail\"; in one named \"slow\", a second later."
                   (and drover-remote-agent--attaching (list :file file :name name)))
    ;; A draft in its input, as a front end tells one.
    :blocker (lambda (session) (gethash (drover-session-id session) drover-remote-agent--blockers))
+   ;; The automations its service runs by itself.
+   :automations #'drover-remote-agent--automations-list
+   :automation-act #'drover-remote-agent--automation-act
    ;; Its commands run through a request of their own, as a service's:
    ;; a prompt is text to it.  A moment later, as a service answers.
    :commands (lambda (_session callback)
@@ -843,6 +924,22 @@ noted, and their cancellations."
       ("attaching"
        (setq drover-remote-agent--attaching (plist-get args :on))
        (funcall reply (list :ok t)))
+      ("automations"
+       ;; Its service keeps the automations IDS, each a program run every
+       ;; 15 minutes; or tells none, FAIL saying why.  Without either,
+       ;; answered those it keeps, [ID STATUS NAME] each, and how many
+       ;; times they were read.
+       (when (plist-member args :ids)
+         (setq drover-remote-agent--automations
+               (mapcar #'drover-remote-agent--automation (append (plist-get args :ids) nil))))
+       (when (plist-member args :fail)
+         (setq drover-remote-agent--automations-failure (plist-get args :fail)))
+       (funcall reply (list :read drover-remote-agent--automations-read
+                            :kept (vconcat (mapcar (lambda (automation)
+                                                     (vector (plist-get automation :id)
+                                                             (plist-get automation :status)
+                                                             (plist-get automation :name)))
+                                                   drover-remote-agent--automations)))))
       ("goals"
        ;; Its goals as it keeps them: identifier, state, who set them, the peer's task, its own.
        (require 'drover-goal)

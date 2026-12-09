@@ -118,6 +118,7 @@
 (declare-function drover-remote-schedule-on-message "drover-remote-schedule" (peer message))
 (declare-function drover-remote-schedule-follow "drover-remote-schedule" (peer &optional how))
 (declare-function drover-remote-schedule-stop "drover-remote-schedule" ())
+(declare-function drover-remote-automations-answer "drover-remote-automations" (peer message reply))
 (declare-function drover-review-root "drover-review" (session scope callback))
 (declare-function drover-remote-conversation-insert "drover-remote-conversation" (peer session fallback))
 (declare-function drover-remote-conversation-stop "drover-remote-conversation" ())
@@ -361,7 +362,7 @@ that a peer running an older drover keeps working without it.")
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff")
+    "handoff-lines" "jobs-handoff" "automations")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -507,7 +508,13 @@ each its :key, its :host when another host runs it, and the :piece
 quoted from it), which it tells once the prompt went that their pieces
 were handed over, as it tells those its own user's prompt quotes: one
 of its own in its list and with a notice, one of another host through
-that host's request `handoff' (see `drover-remote-schedule--told').
+that host's request `handoff' (see `drover-remote-schedule--told');
+\"automations\": it tells the automations its agent services run by
+themselves, such as OpenCode's (request `automations', answered that
+nothing changed to a peer telling what it holds), tells one whole,
+pauses, resumes and runs it for its peers of act or full access, and
+deletes it or replaces it with one changed for those of full access
+\(request `automation', see `drover-remote-automations').
 Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
@@ -7569,6 +7576,9 @@ message `chg'."
         ((or "jobs" "triggers" "schedule" "unschedule" "retry" "fire")
          (require 'drover-remote-schedule)
          (drover-remote-schedule-answer state peer connection key message reply))
+        ((or "automations" "automation")
+         (require 'drover-remote-automations)
+         (drover-remote-automations-answer peer message reply))
         ((or "goals" "goal-checks" "goal-set" "goal-act")
          (require 'drover-remote-goal)
          (drover-remote-goal-answer state peer connection message reply))
