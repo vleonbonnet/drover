@@ -2699,6 +2699,75 @@ One the user named keeps its name."
         (drover-agent-shell-test-title default "Release")
         (should (equal (buffer-name default) "Release"))))))
 
+(defun drover-agent-shell-test-names-itself (buffer)
+  "Make the shell of BUFFER rename itself as agent-shell does, as it starts.
+Its agent is Codex, its project drover: it renames itself after its
+title, and takes a name it did not give for the user's.  agent-shell
+tells an event to the subscriber that came last first: subscribed after
+drover, it renames the shell before drover hears of the title."
+  (with-current-buffer buffer
+    (map-put! agent-shell--state :agent-config '((:identifier . codex) (:buffer-name . "Codex")))
+    (map-put! agent-shell--state :base-buffer-name (buffer-name))
+    (add-hook 'buffer-list-update-hook (agent-shell--make-rename-handler buffer) nil t)
+    (agent-shell-subscribe-to :shell-buffer buffer :event 'session-title-changed
+                              :on-event #'agent-shell--refresh-buffer-name)))
+
+(ert-deftest drover-agent-shell-test-named-by-drover-alone ()
+  "A shell drover follows is named after its title by drover alone.
+agent-shell names a shell after its title too, and keeps a name it did
+not give: renaming the shell first, it would keep its name, whichever
+of them hears of the title first.  With
+`drover-name-buffers-after-titles' nil, agent-shell names it."
+  (drover-agent-shell-test-with
+    (cl-letf (((symbol-function 'agent-shell--project-name) (lambda () "drover")))
+      (let ((agent-shell-buffer-name-format #'agent-shell-buffer-name-with-title)
+            (shell (drover-agent-shell-test-shell 'codex "Codex @ drover")))
+        (drover-agent-shell-test-initialize shell)
+        (with-current-buffer shell
+          (drover-agent-shell--setup))
+        (drover-agent-shell-test-names-itself shell)
+        (drover-agent-shell-test-title shell "Fix the build")
+        (should (equal (buffer-name shell) "Fix the build"))
+        (drover-agent-shell-test-title shell "Release")
+        (should (equal (buffer-name shell) "Release"))
+        ;; Followed no longer, while it has drover's name, it keeps it.
+        (with-current-buffer shell
+          (drover-agent-shell--teardown)
+          (should (eq agent-shell-buffer-name-format 'fixed))))
+      (let ((agent-shell-buffer-name-format #'agent-shell-buffer-name-with-title)
+            (drover-name-buffers-after-titles nil)
+            (shell (drover-agent-shell-test-shell 'codex "Codex @ drover")))
+        (drover-agent-shell-test-names-itself shell)
+        (drover-agent-shell-test-initialize shell)
+        (with-current-buffer shell
+          (drover-agent-shell--setup))
+        (drover-agent-shell-test-title shell "Fix the build")
+        (should (equal (buffer-name shell) "Codex @ drover: Fix the build"))))))
+
+(ert-deftest drover-agent-shell-test-named-after-title-late-by-agent-shell ()
+  "A shell agent-shell named after its title before drover followed it is drover's to name.
+Its base name, before it had a title, is too.  Followed no longer before
+drover named it, it is agent-shell's again."
+  (drover-agent-shell-test-with
+    (cl-letf (((symbol-function 'agent-shell--project-name) (lambda () "drover")))
+      (let ((agent-shell-buffer-name-format #'agent-shell-buffer-name-with-title)
+            (titled (drover-agent-shell-test-shell 'codex "Codex @ drover<2>"))
+            (untitled (drover-agent-shell-test-shell 'codex "Codex @ drover<3>")))
+        (dolist (shell (list titled untitled))
+          (drover-agent-shell-test-names-itself shell))
+        (drover-agent-shell-test-title titled "Fix the build")
+        (should (equal (buffer-name titled) "Codex @ drover: Fix the build"))
+        (dolist (shell (list titled untitled))
+          (with-current-buffer shell
+            (drover-agent-shell--setup t)))
+        (should (equal (buffer-name titled) "Fix the build"))
+        (with-current-buffer untitled
+          (should (eq agent-shell-buffer-name-format 'fixed))
+          (drover-agent-shell--teardown)
+          (should-not (local-variable-p 'agent-shell-buffer-name-format)))
+        (drover-agent-shell-test-title untitled "Release")
+        (should (equal (buffer-name untitled) "Codex @ drover: Release"))))))
+
 ;;;; The brief above the prompt
 
 (defun drover-agent-shell-test-prompt (shell)
