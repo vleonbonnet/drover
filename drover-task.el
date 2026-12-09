@@ -121,10 +121,8 @@ remote's name, and works in worktrees under the root."
   :group 'drover)
 
 (defcustom drover-task-worktree-root "~/local/worktrees/"
-  "Where tasks' worktrees go, as REPOSITORY/TOPIC, unless their repository says.
-A directory, or an alist (HOST . DIRECTORY) by `drover-host', such as a
-short root on Windows, whose paths are short."
-  :type '(choice directory (alist :key-type string :value-type directory))
+  "Where tasks' worktrees go, as REPOSITORY/TOPIC, unless their repository says."
+  :type 'directory
   :group 'drover)
 
 (defcustom drover-task-folder-root "~/local/projects/"
@@ -210,9 +208,8 @@ settings but its checkout."
               :checkout (drover-task-canonical main)))))
 
 (defun drover-task--root (setting)
-  "Return the directory SETTING, a directory or an alist by host, names here."
-  (let ((directory (if (consp setting) (cdr (assoc drover-host setting)) setting)))
-    (and (stringp directory) (file-name-as-directory (drover-task-canonical directory)))))
+  "Return the directory SETTING names, canonical, or nil when it names none."
+  (and (stringp setting) (file-name-as-directory (drover-task-canonical setting))))
 
 ;;;; Names
 
