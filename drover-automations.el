@@ -421,10 +421,14 @@ As `drover-automations-view' describes them."
 
 (defun drover-automations--time-text (time &optional format)
   "Return TIME, a float time, as lists tell it, or with FORMAT.
-To the nearest second: a time of another host is moved by how far its
-clock is ahead, and 9:00 there must not read 8:59 here for a fraction
-of a second."
-  (format-time-string (or format "%F %R %Z") (seconds-to-time (fround time))))
+Rounded to what is told, the minute as lists tell it, the second with
+FORMAT, rather than cut: a time of another host is moved by how far its
+clock is ahead, and 9:00 there, a second or two early here, must not
+read 8:59."
+  (format-time-string (or format "%F %R %Z")
+                      (seconds-to-time (if format
+                                           (fround time)
+                                         (* 60 (fround (/ time 60.0)))))))
 
 (defun drover-automations--instant (value)
   "Return the time VALUE names when it is an instant, a float time, or nil.
