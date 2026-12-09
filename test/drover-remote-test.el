@@ -2489,9 +2489,22 @@ leading back to what holds it would print it again from each."
     (should (eql (plist-get (nth 5 fields) :body-cut) 30000))))
 
 (defun drover-remote-test-panel-text ()
-  "Return the text of opencode.el's question panel, or nil when it shows nothing."
+  "Return the text of opencode.el's question panel as it shows, or nil when it shows nothing.
+The panel renders a body's Markdown as the transcript does, hiding the
+markup: it is fontified first, as redisplay would, and invisible text
+and text displayed as nothing are left out."
   (when-let* ((panel (get-buffer "*OpenCode question*")))
-    (with-current-buffer panel (buffer-substring-no-properties (point-min) (point-max)))))
+    (with-current-buffer panel
+      (when (font-lock-specified-p t)
+        (font-lock-ensure))
+      (let ((pieces nil)
+            (position (point-min)))
+        (while (< position (point-max))
+          (let ((next (next-char-property-change position (point-max))))
+            (unless (or (invisible-p position) (equal (get-char-property position 'display) ""))
+              (push (buffer-substring-no-properties position next) pieces))
+            (setq position next)))
+        (apply #'concat (nreverse pieces))))))
 
 (ert-deftest drover-remote-test-question-in-panel ()
   "Another host's question shows in opencode.el's question panel: each field's body, then its question and options."
