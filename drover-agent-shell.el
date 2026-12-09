@@ -106,6 +106,7 @@
 ;; are declared without an arglist, which the byte compiler would check
 ;; as positional.
 (defvar agent-shell--state)
+(defvar agent-shell-buffer-name-format)
 (defvar comint-last-prompt)
 (defvar agent-shell-viewport--compose-snapshot)
 (defvar agent-shell-viewport--suffix)
@@ -117,7 +118,7 @@
 (declare-function agent-shell--current-model-id "ext:agent-shell-config" (state))
 (declare-function agent-shell--current-thought-level-id "ext:agent-shell-config" (state))
 (declare-function agent-shell--display-buffer "ext:agent-shell" (shell-buffer))
-(declare-function agent-shell--format-buffer-name "ext:agent-shell" (agent-name project-name))
+(declare-function agent-shell--format-buffer-name "ext:agent-shell" (agent-name project-name &optional shell-buffer))
 (declare-function agent-shell--get-available-models "ext:agent-shell-config" (state))
 (declare-function agent-shell--get-available-thought-levels "ext:agent-shell-config" (state))
 (declare-function agent-shell--project-name "ext:agent-shell-project" ())
@@ -259,6 +260,10 @@ float time.  Nil once seen.")
 (defvar-local drover-agent-shell--request-times nil
   "When this shell's pending requests arrived.
 An alist (REQUEST-ID . TIME), TIME a float time.")
+
+(defvar-local drover-agent-shell--holds-name nil
+  "Non-nil when drover keeps agent-shell from renaming this shell.
+See `drover-agent-shell--hold-name'.")
 
 (defvar-local drover-agent-shell--subscription nil
   "Token of this shell's subscription to its events.")
@@ -1732,17 +1737,33 @@ stays the shell's."
                                     title (or (and (consp error) (map-elt error 'message)) error))))))))
 
 (defun drover-agent-shell--default-name-p (&optional buffer)
-  "Return non-nil when the shell of BUFFER has the name agent-shell gives shells.
-That is the name `agent-shell--format-buffer-name' makes of its agent
-and its project, made unique as Emacs makes buffer names unique.
+  "Return non-nil when the shell of BUFFER has a name agent-shell gives shells.
+Those are the names `agent-shell--format-buffer-name' makes of its agent
+and its project: in the format the user chose,
+`agent-shell-buffer-name-format', before the session has a title and
+after; in the `default' format, which shells had before agent-shell
+named them after their titles; and the shell's base name, the one it
+started with.  Each is made unique as Emacs makes buffer names unique.
 BUFFER is the current buffer by default.  The backend's
 :default-buffer-name-p."
   (with-current-buffer (or buffer (current-buffer))
     (when-let* ((agent (map-nested-elt agent-shell--state '(:agent-config :buffer-name)))
-                (project (drover-agent-shell--project-name))
-                (name (ignore-errors (agent-shell--format-buffer-name agent project)))
-                ((stringp name)))
-      (string-match-p (concat "\\`" (regexp-quote name) "\\(?:<[0-9]+>\\)?\\'") (buffer-name)))))
+                (project (drover-agent-shell--project-name)))
+      (let* ((chosen (default-value 'agent-shell-buffer-name-format))
+             (names (list (map-elt agent-shell--state :base-buffer-name)
+                          ;; A buffer-local format, as drover holds the name
+                          ;; with, gives way to the user's.
+                          (let ((agent-shell-buffer-name-format chosen))
+                            (ignore-errors (agent-shell--format-buffer-name agent project)))
+                          (let ((agent-shell-buffer-name-format chosen))
+                            (ignore-errors (agent-shell--format-buffer-name agent project (current-buffer))))
+                          (let ((agent-shell-buffer-name-format 'default))
+                            (ignore-errors (agent-shell--format-buffer-name agent project))))))
+        (seq-some (lambda (name)
+                    (and (stringp name)
+                         (string-match-p (concat "\\`" (regexp-quote name) "\\(?:<[0-9]+>\\)?\\'")
+                                         (buffer-name))))
+                  names)))))
 
 (defun drover-agent-shell--rename (session title)
   "Rename the shell of SESSION to TITLE."
@@ -1917,6 +1938,7 @@ agent-shell gives shells (see `drover-follow-title')."
       ;; A new shell has agent-shell's name, drover's to change.
       (unless (or existing drover--given-buffer-name)
         (setq drover--given-buffer-name (buffer-name)))
+      (drover-agent-shell--hold-name)
       (drover-follow-title (drover-agent-shell--buffer-session))
       (when drover-agent-shell--subscription
         (ignore-errors (agent-shell-unsubscribe :subscription drover-agent-shell--subscription)))
@@ -1931,8 +1953,33 @@ agent-shell gives shells (see `drover-follow-title')."
       (when existing
         (drover-agent-shell--models-changed)))))
 
+(defun drover-agent-shell--hold-name ()
+  "Keep agent-shell from renaming the current shell, which drover names.
+agent-shell names a shell after its session's title too, by default,
+and takes a name it did not give for the user's, which then sticks.
+Both would rename the shell as its title changes, and the first to
+would keep it: while `drover-name-buffers-after-titles' is non-nil as
+drover follows the shell, its format is `fixed' in the shell, as
+agent-shell makes it once the user names the shell, and drover names it
+alone (see `drover-follow-title')."
+  (when (and drover-name-buffers-after-titles
+             (functionp agent-shell-buffer-name-format)
+             (fboundp 'agent-shell--refresh-buffer-name))
+    (setq-local agent-shell-buffer-name-format 'fixed)
+    (setq drover-agent-shell--holds-name t)))
+
+(defun drover-agent-shell--release-name ()
+  "Let agent-shell rename the current shell again, if drover kept it from.
+Only while the shell has a name agent-shell gives shells: a name drover
+or the user gave stays, as agent-shell keeps a name it did not give."
+  (when drover-agent-shell--holds-name
+    (setq drover-agent-shell--holds-name nil)
+    (when (drover-agent-shell--default-name-p)
+      (kill-local-variable 'agent-shell-buffer-name-format))))
+
 (defun drover-agent-shell--teardown ()
   "Undo `drover-agent-shell--setup' in the current shell."
+  (drover-agent-shell--release-name)
   (when drover-agent-shell--subscription
     (ignore-errors (agent-shell-unsubscribe :subscription drover-agent-shell--subscription))
     (setq drover-agent-shell--subscription nil))
