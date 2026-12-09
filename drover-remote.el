@@ -84,6 +84,7 @@
 (declare-function drover-summary-refusal "drover-summary" (session &optional now))
 (declare-function drover-summarize "drover-summary" (sessions &optional anew))
 (declare-function drover-prompt-edit-for "drover-prompt" (session text))
+(declare-function drover-prompt-options-for "drover-prompt" (session options &optional _warn))
 (declare-function spyglass-server-start "ext:spyglass-conn" (&rest arguments))
 (declare-function spyglass-server-stop "ext:spyglass-conn" ())
 (declare-function spyglass-connect "ext:spyglass-conn" (transport &rest arguments))

@@ -55,8 +55,19 @@ SELECTOR ?=
 all: compile test
 
 compile:
-	$(BATCH) $(NO_WARNINGS) -f batch-byte-compile $(SOURCES)
+	@$(MAKE) --no-print-directory -j$(JOBS) $(addprefix compile-file/,$(SOURCES))
 	@$(MAKE) --no-print-directory compile-standalone
+
+# Each file compiles in a batch Emacs of its own, as native compilation
+# compiles it: in one Emacs compiling them all, what the files before
+# it loaded would hide a require or a declaration a file lacks.  JOBS
+# of them at once, the output of each shown whole once it ends.
+# COMPILE_PATH is the load path they compile with.
+COMPILE_PATH = $(LOAD_PATH)
+compile-file/%:
+	@out=$$($(EMACS) -Q --batch $(COMPILE_PATH) $(PREFER_NEWER) $(NO_WARNINGS) \
+	  -f batch-byte-compile $* 2>&1); status=$$?; \
+	[ -z "$$out" ] || printf '%s\n' "$$out"; exit $$status
 
 # Every file, the backends of optional front ends included, compiles
 # with the required packages alone, as a package manager compiles it,
@@ -66,8 +77,8 @@ compile:
 compile-standalone:
 	@build=$$(mktemp -d); status=0; \
 	cp $(SOURCES) "$$build" && \
-	(cd "$$build" && $(EMACS) -Q --batch -L . $(REQUIRED_PATH) $(PREFER_NEWER) $(NO_WARNINGS) \
-	   -f batch-byte-compile $(SOURCES)) || status=1; \
+	$(MAKE) --no-print-directory -j$(JOBS) -C "$$build" -f "$(CURDIR)/Makefile" \
+	  COMPILE_PATH='-L . $(REQUIRED_PATH)' $(addprefix compile-file/,$(SOURCES)) || status=1; \
 	if [ $$status -eq 0 ]; then \
 	  $(EMACS) -Q --batch --script test/bytecode-compare.el "$$build" $(SOURCES:.el=.elc) || status=1; \
 	fi; \
