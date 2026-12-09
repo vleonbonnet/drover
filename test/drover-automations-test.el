@@ -243,7 +243,11 @@ backend serving `drover-test-sessions', the list drawn in no window."
                  (drover-automations--time-text
                   (float-time (encode-time (iso8601-parse "2026-11-25T19:50:52Z"))))))
   (should-not (drover-automations--instant "2026-10-27T09:00"))
-  (should-not (drover-automations--instant "in 20 minutes")))
+  (should-not (drover-automations--instant "in 20 minutes"))
+  ;; To the nearest second: 9:00 on a host whose clock is a fraction of a
+  ;; second ahead reads 9:00 here, not 8:59.
+  (should (equal (drover-automations--time-text 1800000899.6) (drover-automations--time-text 1800000900.0)))
+  (should-not (equal (drover-automations--time-text 1800000899.4) (drover-automations--time-text 1800000900.0))))
 
 ;;;; Reading this host's
 
