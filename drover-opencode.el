@@ -1966,6 +1966,13 @@ the prompt then goes as text.  The backend's :commands."
           (lambda (_error) (answer nil))))
        (lambda (_message) (answer nil))))))
 
+(defconst drover-opencode-submitted-metadata '((drover . ((submitted . t))))
+  "Metadata of the prompts `drover-opencode--submit' sends.
+They come from an agent, a schedule or another host, never from the
+user typing in this session, which code deciding on the user's behalf,
+such as a plugin approving what the user's last prompt asked, can tell
+from the stored message: {\"drover\": {\"submitted\": true}}.")
+
 (defun drover-opencode--command (session name arguments options)
   "Run the slash command NAME of SESSION with ARGUMENTS, as its buffer runs one.
 Through opencode.el's `opencode-session-command': the service expands
@@ -2028,13 +2035,6 @@ so the buffer needs only be loaded and connected.  The backend's
         (unless (opencode-session-ready-p)
           "the session is not loaded or not connected to OpenCode"))
     "the session has no buffer"))
-
-(defconst drover-opencode-submitted-metadata '((drover . ((submitted . t))))
-  "Metadata of the prompts `drover-opencode--submit' sends.
-They come from an agent, a schedule or another host, never from the
-user typing in this session, which code deciding on the user's behalf,
-such as a plugin approving what the user's last prompt asked, can tell
-from the stored message: {\"drover\": {\"submitted\": true}}.")
 
 (defun drover-opencode--submit (session text then else &optional attachments)
   "Send TEXT as a prompt of SESSION now, then call THEN, or ELSE with a message.
@@ -2847,6 +2847,10 @@ program's.  None while `drover-items' cannot be loaded."
             (push (cons (plist-get data :key) nil) calls)))))
     (nreverse calls)))
 
+(defconst drover-opencode--items-hint
+  "On a row, `<left>` and `<right>` change where its item goes; `C-c C-c` applies the choices."
+  "The line under the table of a list telling the keys of its rows.")
+
 (defun drover-opencode--items-result (data)
   "Return the table of the list of this buffer's session for the call of DATA.
 DATA is the data of a call's block (see `opencode-tool-result-functions').
@@ -2886,10 +2890,6 @@ of JSON."
 ;; those of a minor mode of the session's buffer, each bound through a
 ;; filter that gives the command on a row of the table alone: anywhere
 ;; else the key is looked up further, and is what it was.
-
-(defconst drover-opencode--items-hint
-  "On a row, `<left>` and `<right>` change where its item goes; `C-c C-c` applies the choices."
-  "The line under the table of a list telling the keys of its rows.")
 
 (defconst drover-opencode--items-row-regexp "^[ \t]*[|│┃][ \t]*\\([0-9]+\\)[ \t]*[|│┃]"
   "Regexp matching the first line of a row of a table of items, its number.

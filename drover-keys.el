@@ -2710,11 +2710,11 @@ key, then h, hands off as \\[universal-argument] after it does."
            ("S" "Search" drover-search)
            ("$" "Usage" drover-usage)
            ;; Only while an action on several sessions runs.
-           ("X" drover--dispatch-stop-description drover-stop-actions :if drover-actions-progress)]
+           ("X" drover-stop-actions :description drover--dispatch-stop-description :if drover-actions-progress)]
           ["Prompt"
            ("\"" "Prompt" drover-prompt-dwim :inapt-if drover-dispatch-in-prompt-p)
            ("N" "Task prompt" drover-prompt-org-task :inapt-if-not drover-dispatch-org-task-p)
-           ("E" drover--dispatch-pending-description drover-edit-pending-prompt
+           ("E" drover-edit-pending-prompt :description drover--dispatch-pending-description
             :advice* drover--dispatch-in-list
             :inapt-if-not drover--dispatch-pending-p)
            ("'" "Show prompt" drover-prompt-toggle)
@@ -2722,12 +2722,12 @@ key, then h, hands off as \\[universal-argument] after it does."
           ;; The settings of the session at point: the menu stays, showing them.
           ["Session settings"
            :advice* drover--dispatch-in-list
-           ("w" drover--dispatch-auto-bury-description drover-toggle-auto-bury :transient t
+           ("w" drover-toggle-auto-bury :description drover--dispatch-auto-bury-description :transient t
             :if (lambda () drover-bury-handed-off)
             :inapt-if-not drover-dispatch-session)
-           ("!" drover--dispatch-notify-description drover-toggle-notify :transient t
+           ("!" drover-toggle-notify :description drover--dispatch-notify-description :transient t
             :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-notify-settable-p)))
-           ("J" drover--dispatch-background-work-description drover-toggle-background-work
+           ("J" drover-toggle-background-work :description drover--dispatch-background-work-description
             :transient t
             :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-background-work-settable-p)))]
           [:description drover--dispatch-task-description
@@ -2748,11 +2748,11 @@ key, then h, hands off as \\[universal-argument] after it does."
                         ("d" "Directory" drover-prompt-directory :class drover--prompt-option :action directory
                          :inapt-if-not (lambda () (drover-dispatch-prompt-p 'directory)))]
           ["Input"
-           ("RET" drover--dispatch-send-description drover-prompt-send
+           ("RET" drover-prompt-send :description drover--dispatch-send-description
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'send))
             :if-not drover-dispatch-list-return-p)
            ;; Where RET opens, Send has a key of its own.
-           ("M-RET" drover--dispatch-send-description drover-prompt-send
+           ("M-RET" drover-prompt-send :description drover--dispatch-send-description
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'send))
             :if drover-dispatch-list-return-p)
            ;; These edit or read what a prompt buffer shows: only there.
@@ -2779,7 +2779,7 @@ key, then h, hands off as \\[universal-argument] after it does."
             :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-clone-p)))
            ("." "Last answer" drover-prompt-last-answer
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'last-answer)))
-           ("*" drover--dispatch-items-description drover-items)
+           ("*" drover-items :description drover--dispatch-items-description)
            ("O" "Open link" drover-prompt-open-link :if drover-dispatch-prompt-buffer-p
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'open-link)))]
           ["Session"
@@ -2810,7 +2810,7 @@ key, then h, hands off as \\[universal-argument] after it does."
                      :inapt-if-not (lambda () (or (drover-dispatch-list-p) (drover-dispatch-session))))
                     ("r" "Rename" drover-rename :inapt-if-not (lambda () (drover-dispatch-session :rename)))
                     ("x" "Delete" drover-delete :inapt-if-not (lambda () (drover-dispatch-selection :delete)))
-                    ("z" drover--dispatch-archive-description drover-archive-toggle
+                    ("z" drover-archive-toggle :description drover--dispatch-archive-description
                      :inapt-if-not (lambda () (drover-dispatch-selection
                                                nil (lambda (session) (or (drover-archivable-p session)
                                                                          (drover-unarchivable-p session))))))

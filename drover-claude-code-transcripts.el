@@ -1276,6 +1276,11 @@ CLI records whole: only the sessions running ask, so few are read so."
       (puthash file (cons from (cons inode tasks)) drover-claude-code-transcripts--task-files)
       tasks)))
 
+(defconst drover-claude-code-transcripts--clock-slack 10
+  "Seconds by which a transcript's times and this Emacs's may differ.
+The CLI dates its records by its own clock, and a busy Emacs reads a
+terminal's output late.")
+
 (defun drover-claude-code-transcripts-background (id &optional since)
   "Return the background tasks of conversation ID not known to have ended, or nil.
 One line each, oldest first, as its transcript tells them (see
@@ -1375,11 +1380,6 @@ conversation told as changed then."
           ((memq (plist-get data :outcome) '(done failed))
            (list :outcome (plist-get data :outcome) :ended (plist-get data :ended)
                  :error (plist-get data :error))))))
-
-(defconst drover-claude-code-transcripts--clock-slack 10
-  "Seconds by which a transcript's times and this Emacs's may differ.
-The CLI dates its records by its own clock, and a busy Emacs reads a
-terminal's output late.")
 
 (defun drover-claude-code-transcripts-work-between (id start end)
   "Return what the transcript of conversation ID tells of work START to END.

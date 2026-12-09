@@ -37,6 +37,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'org)
+(require 'org-element)
 (require 'drover-core)
 (require 'drover-task-git)
 
