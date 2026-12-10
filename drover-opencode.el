@@ -426,8 +426,10 @@ Or with nil when the agent catalog does not arrive, never waiting (see
 (defun drover-opencode--last-model (&optional catalog directory)
   "Return (MODEL . VARIANT), the last model of the OpenCode service in DIRECTORY.
 New opencode.el sessions there start on it (`opencode-last-model'): the
-model chosen last in any client of the service, the TUI as much as
-Emacs, as the service resolves it in DIRECTORY.  It is read live
+model chosen last in DIRECTORY's project, in any client of the
+service, the TUI as much as Emacs, else, for a project that chose
+none, the model chosen last anywhere, as the service resolves it in
+DIRECTORY.  It is read live
 from opencode.el's cache, which `drover-opencode--fetch-defaults' fills
 and a choice or an event makes it fetch again, so that a choice made
 since the defaults were fetched counts once the service told it;
@@ -516,12 +518,13 @@ it is fetched; AGENT, MODEL and VARIANT are the explicit choices, nil
 when not made.  This is what a new opencode.el session does with them:
 the agent chosen, else the default one; the model chosen, else the one
 the agent pins, else the service's last model
-\(`drover-opencode--last-model'), the model chosen last in any client of
-the service, whatever sessions prompts went to since, else the
-service's default model.  The variant chosen wins; else a model chosen
-runs its own default variant, since the variant an agent pins belongs
-to the agent's model; else a pinned model runs its pinned variant, the
-last model its own; else the model's default.  The engine's :resolve."
+\(`drover-opencode--last-model'), the model chosen last in the project
+of the defaults' directory, in any client of the service, whatever
+sessions prompts went to since, else the service's default model.  The
+variant chosen wins; else a model chosen runs its own default variant,
+since the variant an agent pins belongs to the agent's model; else a
+pinned model runs its pinned variant, the last model its own; else the
+model's default.  The engine's :resolve."
   (let* ((agent (or agent (plist-get defaults :agent)))
          (pin (cdr (assoc agent (plist-get defaults :agents))))
          (pin-model (car pin))
