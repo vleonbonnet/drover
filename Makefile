@@ -39,9 +39,15 @@ BATCH = $(EMACS) -Q --batch $(LOAD_PATH) $(PREFER_NEWER)
 # writes to a peer that just closed, as the tests of the remote layer
 # do; ignored signals stay ignored across exec.
 NOPIPE = trap '' PIPE;
-# Tests run below the normal priority, so that what the user does comes
-# first; they still take every processor nothing else wants.
-NICE ?= nice -n 10
+# Tests share the processors with what the user does: PRIORITY nice
+# runs them below the normal priority, utility at macOS's utility class,
+# background at the lowest priority, on Apple silicon's efficiency cores
+# only; JOBS of them at once, leaving cores to the user (see
+# test/cpu-share.sh).  NICE= and JOBS= override either.
+PRIORITY ?= nice
+ifeq ($(origin NICE),undefined)
+NICE := $(shell test/cpu-share.sh command $(PRIORITY))
+endif
 NO_WARNINGS = --eval '(setq byte-compile-error-on-warn t)'
 
 SOURCES = $(filter-out %-pkg.el %-autoloads.el,$(wildcard drover*.el))
@@ -121,7 +127,9 @@ test-compile:
 # SELECTOR, a regexp, runs some tests only.  TEST_CACHE keeps between
 # runs those times and the trampolines native compilation makes for
 # primitives tests redefine (test/batch-tests.el).
-JOBS ?= $(shell n=$$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4); [ "$$n" -gt 8 ] && n=8; echo $$n)
+ifeq ($(origin JOBS),undefined)
+JOBS := $(shell test/cpu-share.sh jobs $(PRIORITY))
+endif
 TIMEOUT ?= 600
 RSS_LIMIT ?= 2097152
 TEST_CACHE ?= $(patsubst %/,%,$(or $(TMPDIR),$(TEMP),/tmp))/drover-tests
