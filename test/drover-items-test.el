@@ -1509,7 +1509,7 @@ One starting, working, ending, and archived."
     (let ((archived nil)
           (fetched 0))
       (cl-letf (((symbol-function 'drover-known-sessions)
-                 (lambda (&rest _) (append drover-test-sessions archived)))
+                 (lambda (&optional live _everything) (append (or live (drover-sessions)) archived)))
                 ((symbol-function 'drover-keep-fetched)
                  (lambda (kinds &optional age)
                    (when (and (equal kinds '(archived)) (null age))

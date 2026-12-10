@@ -502,9 +502,9 @@ i is idle; r, working, is never visited."
   "A session of the queue gone is passed over silently, the place told counting it."
   (drover-attention-test-with (drover-attention-test-sessions)
     (drover-next)
-    (setq drover-test-sessions (seq-remove (lambda (session)
-                                             (equal (drover-session-id session) "f"))
-                                           drover-test-sessions))
+    (drover-test-serve (seq-remove (lambda (session)
+                                     (equal (drover-session-id session) "f"))
+                                   drover-test-sessions))
     (should (equal (drover-attention-test-messages (drover-attention-test-press)) '("3/5")))
     (should (equal (drover-attention-test-opened) '("w" "d1")))
     ;; And as the round comes round again.
@@ -516,8 +516,8 @@ i is idle; r, working, is never visited."
   (drover-attention-test-with (drover-attention-test-sessions)
     (drover-next)
     (let ((opened nil))
-      (setq drover-test-sessions (list (drover-test-session "w" :status 'waiting)
-                                       (drover-attention-test-titled "f" "Renamed" :status 'idle)))
+      (drover-test-serve (list (drover-test-session "w" :status 'waiting)
+                               (drover-attention-test-titled "f" "Renamed" :status 'idle)))
       (cl-letf (((symbol-function 'drover-open) (lambda (session &rest _) (setq opened session))))
         (drover-attention-test-press))
       (should (equal (drover-session-title opened) "Renamed")))))
@@ -528,9 +528,9 @@ i is idle; r, working, is never visited."
     (drover-next)
     (drover-attention-test-press)
     (should (memq #'drover-attention--after-command post-command-hook))
-    (setq drover-test-sessions
-          (list (drover-test-session "d1" :status 'done :since 30.0)
-                (drover-test-session "f" :status 'failed :since 60.0)))
+    (drover-test-serve
+     (list (drover-test-session "d1" :status 'done :since 30.0)
+           (drover-test-session "f" :status 'failed :since 60.0)))
     (drover-attention-test-other-command)
     (should-not drover-attention--queue)
     ;; No round, nothing runs after commands.
@@ -543,7 +543,7 @@ i is idle; r, working, is never visited."
   "Every session of the round gone, the next press lines sessions up anew."
   (drover-attention-test-with (list (drover-test-session "a" :status 'waiting))
     (drover-next)
-    (setq drover-test-sessions (list (drover-test-session "b" :status 'done)))
+    (drover-test-serve (list (drover-test-session "b" :status 'done)))
     (should (equal (drover-attention-test-messages (drover-attention-test-press)) '("1/1")))
     (should (equal (drover-attention-test-opened) '("a" "b")))
     (should (equal drover-attention--queue '((fake . "b"))))))

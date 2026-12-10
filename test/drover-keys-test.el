@@ -2292,7 +2292,7 @@ host standing for none."
       (should (equal drover-filter '(:project "opencode")))
       (should (= listed 1))
       (should (member '(:start nil) drover-test-calls))
-      (setq drover-test-sessions (list (drover-test-session "x")))
+      (drover-test-serve (list (drover-test-session "x")))
       (should-error (call-interactively #'drover-select-project) :type 'user-error))))
 
 (provide 'drover-keys-test)

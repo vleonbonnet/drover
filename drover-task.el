@@ -2696,8 +2696,9 @@ among those known.  The link is kept in `drover-state-directory'."
 
 (defun drover-task--sweep-repositories ()
   "Return the main checkouts of this host whose worktrees a sweep lists.
-By their real names, as Git names their worktrees, so that one named
-through a link and as Git names it is listed once (see
+Those of `drover-task-repositories', and of the 500 sessions active
+last.  By their real names, as Git names their worktrees, so that one
+named through a link and as Git names it is listed once (see
 `drover-task-real-name'): each name resolved once."
   (seq-uniq
    (mapcar #'drover-task-real-name
@@ -2708,7 +2709,10 @@ through a link and as Git names it is listed once (see
                                     (when-let* ((directory (drover-session-local-directory session))
                                                 ((drover-git-directory-cached directory)))
                                       (drover-task-git-main-checkout directory)))
-                                  (seq-take (drover-sessions) 500))))))
+                                  (seq-take (sort (drover-sessions)
+                                                  :key (lambda (session) (or (drover-session-updated session) 0))
+                                                  :reverse t)
+                                            500))))))
    #'drover-task-same-file-p))
 
 (defun drover-task--sweep-candidate (worktree)

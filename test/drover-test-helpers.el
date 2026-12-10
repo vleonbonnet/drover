@@ -190,6 +190,7 @@ The session is served from then on, and given to THEN; with
                                         :directory directory :engine engine
                                         :title (plist-get options :title))))
       (setq drover-test-sessions (append drover-test-sessions (list session)))
+      (drover-backend-changed 'fake (drover-session-id session))
       (funcall then session))))
 
 (defun drover-test--check (session text options)
@@ -249,6 +250,13 @@ PROPERTIES are more properties of `drover-register-backend', such as
          :label (capitalize (symbol-name name))
          :sessions (if (functionp sessions) sessions (lambda () sessions))
          properties))
+
+(defun drover-test-serve (sessions)
+  "Have the fake backend serve SESSIONS, and report that its sessions changed.
+A backend reports what changes, and `drover-sessions' lists the
+sessions as reported."
+  (setq drover-test-sessions sessions)
+  (drover-backend-changed 'fake))
 
 (defmacro drover-test-with-backend (sessions &rest body)
   "Run BODY with the fake backend alone registered, serving SESSIONS."

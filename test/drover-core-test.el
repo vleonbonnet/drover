@@ -873,6 +873,7 @@ holds the identifiers its :session was asked for."
       (should (drover-index-incremental-p))
       ;; Another engine's conversation of the same identifier is another.
       (setq records (list (drover-session-create :backend 'records :id "x" :engine 'other :engine-id "x")))
+      (drover-backend-changed 'records)
       (should (equal (drover-test-index-ids (drover-sessions)) '("terminal" "x"))))))
 
 (ert-deftest drover-test-resumers ()
@@ -1502,7 +1503,7 @@ matching under a listed parent still shows."
     (setq drover-filter '(:search "Wanted deep"))
     (should-not (drover-view-trees))
     (should (equal (drover-view-subagent-counts) '(2 . 2)))
-    (setq drover-test-sessions (drover-test--orphans 'working))
+    (drover-test-serve (drover-test--orphans 'working))
     (should (equal (drover-test-tree-shape (drover-view-trees)) '(("quiet" ("deep")))))
     ;; Under a listed parent, a match shows whatever the mode.
     (let ((drover-show-subagents 'none))
@@ -2898,7 +2899,7 @@ its session showed as working, as chosen with J, its turn done."
     (should (equal (mapcar (lambda (group) (cons (car group) (mapcar #'car (drover-test-tree-shape (cdr group)))))
                            (drover-view-groups))
                    '((nil "w1" "i" "w2"))))
-    (setq drover-test-sessions nil)
+    (drover-test-serve nil)
     (should-not (drover-view-groups))))
 
 ;;;; Older sessions
@@ -3267,7 +3268,8 @@ Its engine is `claude-code', its engine identifier \"conv-ID\"."
             (drover-unarchive (car (drover-archived-sessions)))
             (should-not (drover-archived-sessions))
             (should-not (drover-archived-available-p))
-            (should (equal (mapcar #'drover-session-id (drover-sessions)) '("a" "b" "unknown")))))))))
+            (should (equal (sort (mapcar #'drover-session-id (drover-sessions)) #'string<)
+                           '("a" "b" "unknown")))))))))
 
 (ert-deftest drover-test-unarchive-to-send ()
   "Before a prompt goes, what drover archived is restored; what its backend archived is left to it."

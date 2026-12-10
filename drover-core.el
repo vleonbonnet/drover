@@ -3141,12 +3141,26 @@ lists as its engine records them (see `drover--unshadowed')."
   (drover--unshadowed (mapcan (lambda (entry) (drover--backend-sessions (cdr entry)))
                               drover--backends)))
 
+(defvar drover--index-busy nil
+  "Non-nil while the index of sessions is made or takes changes in.
+`drover-sessions' then lists the backends rather than read the index,
+so that a backend asking for the sessions as drover asks for its own
+neither makes the index again nor reads it half changed.")
+
 (defun drover-sessions ()
-  "Return the sessions of every registered backend, unsorted.
+  "Return the sessions of every registered backend, as they reported them.
 A backend whose :sessions function fails contributes nothing.  These
 are the sessions backends follow live, but those drover archived and
 the subagents going with them (see `drover-archive-session'); see
 `drover-known-sessions' for those lists show.
+
+They come from the index (see `drover-index-sessions'), which takes in
+the changes backends reported, a session at a time, as it is asked:
+listing every backend made a record of each of thousands of sessions,
+and timers ask for the sessions after every change.  What changes
+unreported, such as a branch, shows once `drover-index-refresh' looks.
+While the index is made or takes changes in, the backends are listed
+instead (see `drover--index-busy').
 
 Two front ends may show one conversation of an engine, such as an
 OpenCode session both opencode.el and agent-shell show: records of
@@ -3154,7 +3168,9 @@ different backends with the same engine and engine identifier (see
 `drover-session-engine-key') are one session, listed once.  The record
 kept is that of the backend whose buffer for it the user selected last,
 else that of the backend registered first."
-  (drover--merge-duplicates (drover--unarchived (drover--live-sessions))))
+  (if drover--index-busy
+      (drover--merge-duplicates (drover--unarchived (drover--live-sessions)))
+    (drover-index-sessions)))
 
 (autoload 'drover-changes-prefetch "drover-changes")
 
@@ -3832,12 +3848,14 @@ runs as for a change backends report, KEYS among the sessions changed."
 ;; its backend's :session for it, and tells views which sessions
 ;; changed (`drover-changed-sessions'), so that they draw only those.
 
+(defvar drover-history-days)
+
 (cl-defstruct (drover--index (:constructor drover--index-make)
                              (:copier nil))
   "The live sessions, kept current as backends report changes."
   ;; First, whatever the version: see `drover-layout-current-p'.
   (stamp (drover-layout 'drover--index 'drover-session)
-          :documentation "The layouts of the types it was made of, as `drover-layout' tells them.")
+         :documentation "The layouts of the types it was made of, as `drover-layout' tells them.")
   (records (make-hash-table :test #'equal)
            :documentation "Copies of the records listed, by key: unarchived, not merged.")
   (serials (make-hash-table :test #'equal)
@@ -3859,7 +3877,9 @@ See `drover--index-settle'.")
   (withheld (make-hash-table :test #'equal)
             :documentation "Subagents left out with each conversation drover archived.
 Their keys, by its engine key: see `drover--index-going'.")
-  (cyclic nil :documentation "Non-nil when parents form a cycle."))
+  (cyclic nil :documentation "Non-nil when parents form a cycle.")
+  (history-days drover-history-days
+                :documentation "The `drover-history-days' its records were aged by."))
 
 (drover-note-layout 'drover--index)
 
@@ -3869,16 +3889,21 @@ Their keys, by its engine key: see `drover--index-going'.")
 (defun drover--index-current ()
   "Return the index of the live sessions, or nil when there is none to follow.
 An index made by another version of drover, before its files were
-loaded anew, is dropped: views then draw everything anew, from an index
-made again."
+loaded anew, is dropped, and so is one whose records were aged by
+another `drover-history-days': views then draw everything anew, from an
+index made again."
   (when drover--index
-    (if (drover-layout-current-p drover--index 'drover--index)
-        drover--index
-      (setq drover--index nil
-            drover--changed-all t)
-      (drover-stale-layout "index of sessions")
-      (drover--schedule-changed)
-      nil)))
+    (let ((stale (cond ((not (drover-layout-current-p drover--index 'drover--index)) 'layout)
+                       ((not (eql (drover--index-history-days drover--index) drover-history-days))
+                        'history))))
+      (if (not stale)
+          drover--index
+        (setq drover--index nil
+              drover--changed-all t)
+        (when (eq stale 'layout)
+          (drover-stale-layout "index of sessions"))
+        (drover--schedule-changed)
+        nil))))
 
 (defun drover--index-listed (index record)
   "Return RECORD as `drover-sessions' lists it, a copy, or nil when it does not.
@@ -4096,7 +4121,8 @@ no longer while one does.  Return (CHANGED . MOVED), as
   "Return a new index of the sessions `drover-sessions' lists, before merging.
 The times sessions sort by are noted anew, from those noted before,
 which a session listed again keeps while its activity stays near them."
-  (let ((index (drover--index-make))
+  (let ((drover--index-busy t)
+        (index (drover--index-make))
         (times (make-hash-table :test #'equal))
         (listed nil))
     (dolist (record (drover--unarchived (drover--live-sessions) index))
@@ -4168,7 +4194,8 @@ listed anew when it has none, as BACKENDS are; so are the sessions
 following a conversation of KEYS as recorded (see
 `drover--index-followers').  Return (CHANGED . MOVED), as
 `drover--index-relist' does, CHANGED in the order taken."
-  (let ((relist (delete-dups (copy-sequence backends)))
+  (let ((drover--index-busy t)
+        (relist (delete-dups (copy-sequence backends)))
         (changed nil)
         (moved nil))
     (dolist (key (delete-dups (append keys (drover--index-followers index keys))))
@@ -4230,8 +4257,10 @@ session, to merge, or while parents form a cycle."
 Views use it to draw only what changed, as `drover-changed-sessions'
 tells it while `drover-changed-hook' runs."
   (let ((drover--archive-checking (or drover--archive-checking t)))
-    (if (drover--index-current)
-        (drover--apply-changed)
+    (when (drover--index-current)
+      (drover--apply-changed))
+    ;; Taking changes in drops an index whose parents came to form a cycle.
+    (unless drover--index
       (setq drover--index (drover--index-build))))
   drover--index)
 
@@ -7577,10 +7606,13 @@ own: their turns wait on it."
 ;; table of the conversations it was made for, read from a file of
 ;; `drover-state-directory' the first time, and written whole, the
 ;; newest kept, whenever it changes.  A choice is described by a plist:
-;; :variable, the variable holding its table, nil until read; :file, its
-;; file; :key-p, the predicate its keys satisfy; :what, what its file
-;; holds, for warnings; :description, for the file's comment; :limit,
-;; how many conversations are kept.
+;; :variable, the variable holding its table, nil until read; :file, a
+;; function returning its file; :key-p, the predicate its keys satisfy;
+;; :what, what its file holds, for warnings; :description, for the
+;; file's comment; :limit, how many conversations are kept.  Every
+;; record listed looks its session up in some tables, so describing a
+;; choice must cost nothing: its file, which `expand-file-name' makes,
+;; is made only to be read, written or named in a warning.
 
 (defconst drover--choices-version 1
   "Version of the format of the files of choices kept by conversation.")
@@ -7595,10 +7627,14 @@ closes; a session of another host's is that host's conversation (see
 `drover-session-engine-key')."
   (or (drover-session-engine-key session) (drover-session-key session)))
 
+(defun drover--choice-file (choice)
+  "Return the file of CHOICE, which its :file function makes."
+  (funcall (plist-get choice :file)))
+
 (defun drover--choices-warn (choice format-string &rest args)
   "Report a problem with the file of CHOICE, once per Emacs session.
 FORMAT-STRING and ARGS are as for `format-message'."
-  (let ((file (plist-get choice :file)))
+  (let ((file (drover--choice-file choice)))
     (unless (member file drover--choices-warned)
       (push file drover--choices-warned)
       (apply #'drover-warn format-string args))))
@@ -7609,7 +7645,7 @@ A file that does not read is reported once, and the table starts empty."
   (let ((variable (plist-get choice :variable)))
     (or (symbol-value variable)
         (let ((table (make-hash-table :test #'equal))
-              (file (plist-get choice :file))
+              (file (drover--choice-file choice))
               (key-p (plist-get choice :key-p)))
           (condition-case err
               (dolist (entry (drover-read-data file drover--choices-version :sessions))
@@ -7623,7 +7659,7 @@ A file that does not read is reported once, and the table starts empty."
 
 (defun drover--choices-save (choice)
   "Write the conversations CHOICE was made for, the newest of its limit."
-  (let ((file (plist-get choice :file))
+  (let ((file (drover--choice-file choice))
         (entries nil))
     (maphash (lambda (key time) (push (list key time) entries)) (drover--choices-table choice))
     (setq entries (seq-take (sort entries :key #'cadr :reverse t) (plist-get choice :limit)))
@@ -7676,7 +7712,7 @@ See `drover--conversation-key'."
 
 (defun drover--auto-bury-choice ()
   "Return the description of auto-bury's choices, for `drover--choices-table'."
-  (list :variable 'drover--auto-bury-off :file (drover-auto-bury-file) :key-p #'stringp
+  (list :variable 'drover--auto-bury-off :file #'drover-auto-bury-file :key-p #'stringp
         :what "the sessions kept shown" :description "Sessions whose buffers stay shown"
         :limit drover-auto-bury-limit))
 
@@ -7761,7 +7797,7 @@ again compare alike.")
 
 (defun drover--notify-choice ()
   "Return the description of notifications' choices, see `drover--choices-table'."
-  (list :variable 'drover--notify-on :file (drover-notify-file) :key-p #'drover--notify-key-p
+  (list :variable 'drover--notify-on :file #'drover-notify-file :key-p #'drover--notify-key-p
         :what "the sessions notifying you" :description "Sessions notifying the user as they need the user"
         :limit drover-notify-limit))
 
@@ -8230,7 +8266,7 @@ A hash table of their keys to when the choice was made, read from
 (defun drover--background-work-choice ()
   "Return the description of the choices of work left running.
 For `drover--choices-table'."
-  (list :variable 'drover--background-work-on :file (drover-background-work-file)
+  (list :variable 'drover--background-work-on :file #'drover-background-work-file
         :key-p #'drover--notify-key-p
         :what "the sessions their background work keeps working"
         :description "Sessions their work left running keeps working"

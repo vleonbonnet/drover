@@ -134,6 +134,7 @@ Its conversation has an identifier, as goals need."
                                       :status 'idle :updated (float-time) :since (float-time)
                                       :title (plist-get options :title))))
     (setq drover-test-sessions (append drover-test-sessions (list session)))
+    (drover-backend-changed 'fake (drover-session-id session))
     (funcall then session)))
 
 (defmacro drover-fanout-test-with (&rest body)
