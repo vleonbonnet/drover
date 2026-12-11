@@ -2986,6 +2986,250 @@ waited for in Emacs."
      t)
     (drover-anvil--answer id)))
 
+;;;; Drafts of messages
+
+(declare-function drover-drafts--key "drover-drafts" (session))
+(declare-function drover-drafts--list "drover-drafts" (key))
+(declare-function drover-drafts-get "drover-drafts" (key number))
+(declare-function drover-drafts-check-to "drover-drafts" (kind given))
+(declare-function drover-drafts-check-text "drover-drafts" (kind text))
+(declare-function drover-drafts-create "drover-drafts" (session kind to text))
+(declare-function drover-drafts-revise "drover-drafts" (key number to text))
+(declare-function drover-drafts-seen "drover-drafts" (key numbers))
+(declare-function drover-drafts-discard "drover-drafts" (key number by))
+(declare-function drover-drafts-send "drover-drafts" (key number by callback))
+(declare-function drover-drafts-take-prompts "drover-drafts" (session))
+(declare-function drover-drafts-kind-label "drover-drafts" (kind))
+
+(defun drover-anvil--drafts-session ()
+  "Return the session calling a tool of drafts, which keeps its drafts, or refuse.
+The approvals its user typed where drover was not told yet are read
+first (see `drover-drafts-take-prompts')."
+  (drover-start)
+  (require 'drover-drafts)
+  (let* ((caller (drover-anvil--caller))
+         (session (or (and caller (drover-index-session caller))
+                      (drover-anvil--refuse "Drafts belong to the session that writes them, and your client names no session drover knows"))))
+    (when (drover-session-host session)
+      (drover-anvil--refuse "%s runs on %s, which keeps its drafts" (drover-anvil-key-string session)
+                            (drover-host-label (drover-session-host session))))
+    (drover-drafts-take-prompts session)
+    session))
+
+(defun drover-anvil--draft-number (value)
+  "Return the number of a draft VALUE names, or refuse."
+  (let ((number (cond ((natnump value) value)
+                      ((and (stringp value) (string-match "\\`[ \t]*#?\\([0-9]+\\)[ \t]*\\'" value))
+                       (string-to-number (match-string 1 value))))))
+    (unless (and number (> number 0))
+      (drover-anvil--refuse "number must be the number of a draft, such as 3"))
+    number))
+
+(defun drover-anvil--draft-kind (value)
+  "Return the kind of draft VALUE names, or refuse."
+  (pcase value
+    ((or "slack" 'slack) 'slack)
+    ((or "email" 'email "mail") 'email)
+    (_ (drover-anvil--refuse "kind must be slack or email"))))
+
+(defun drover-anvil--draft-to (kind fields)
+  "Return where a draft of KIND goes, as FIELDS tell, or refuse.
+FIELDS are the tool's arguments, as a plist."
+  (condition-case err
+      (drover-drafts-check-to kind fields)
+    (error (drover-anvil--refuse "%s" (drover-error-message err)))))
+
+(defun drover-anvil--draft-text (kind text)
+  "Return TEXT, the text of a draft of KIND, or refuse."
+  (condition-case err
+      (drover-drafts-check-text kind text)
+    (error (drover-anvil--refuse "%s" (drover-error-message err)))))
+
+(defun drover-anvil--draft-data (draft)
+  "Return DRAFT as data the tools answer with."
+  (let ((to (plist-get draft :to))
+        (outcome (plist-get draft :outcome)))
+    (drover-anvil--compact
+     `((number . ,(plist-get draft :id))
+       (kind . ,(symbol-name (plist-get draft :kind)))
+       (status . ,(symbol-name (plist-get draft :status)))
+       (to . ,(drover-anvil--compact
+               (pcase (plist-get draft :kind)
+                 ('slack `((channel . ,(plist-get to :channel)) (thread_ts . ,(plist-get to :thread))
+                           (link . ,(plist-get to :link))))
+                 (_ `((to . ,(plist-get to :to)) (cc . ,(plist-get to :cc)) (bcc . ,(plist-get to :bcc))
+                      (subject . ,(plist-get to :subject)) (reply_to . ,(plist-get to :reply))
+                      (from . ,(plist-get to :from)))))))
+       (text . ,(plist-get draft :text))
+       (revision . ,(plist-get draft :revision))
+       (edited_by_user . ,(if (eq (plist-get draft :by) 'user) t :json-false))
+       (approved_by . ,(and (eq (plist-get draft :status) 'approved)
+                            (if (eq (plist-get draft :approval) 'prompt) "prompt" "user")))
+       (sent_from . ,(plist-get draft :host))
+       (link . ,(plist-get outcome :link))
+       (sent . ,(and (plist-get draft :sent) (drover-anvil--time (plist-get draft :sent))))
+       (error . ,(plist-get draft :error))))))
+
+(defconst drover-anvil--draft-shown-note
+  "Drover shows this draft to the user, who may edit it, approve it or send it: write nothing of its text in your reply.  Send it only once the user approved it, by drover-draft-send: it refuses a draft not approved."
+  "What the tools creating or changing a draft tell the agent of it.")
+
+(defun drover-anvil--draft-fields (link channel thread-ts to cc bcc subject reply-to from)
+  "Return the tool's arguments of where a draft goes, as a plist.
+LINK, CHANNEL and THREAD-TS for Slack, TO, CC, BCC, SUBJECT, REPLY-TO
+and FROM for an email."
+  (list :link link :channel channel :thread thread-ts :to to :cc cc :bcc bcc
+        :subject subject :reply reply-to :from from))
+
+(defun drover-anvil--draft-session-draft (session number)
+  "Return SESSION's draft NUMBER, as (KEY NUMBER DRAFT), or refuse.
+KEY is the key the drafts of SESSION are kept by."
+  (let* ((key (drover-drafts--key session))
+         (number (drover-anvil--draft-number number)))
+    (list key number (or (drover-drafts-get key number)
+                         (drover-anvil--refuse "No draft #%d in this session" number)))))
+
+(defun drover-anvil--tool-draft-create (kind text &optional link channel thread_ts to cc bcc subject reply_to from)
+  "Write a draft of KIND, a message of TEXT, for the caller's session to send.
+Drover keeps it for the session and numbers it; the user sees it,
+edits it, and approves or sends it.
+
+MCP Parameters:
+  kind - slack or email
+  text - The message, as it goes: Slack's mrkdwn, or an email's body
+  link - Slack: the permalink of the message to reply to in its thread,
+      or the link of the channel, direct message or person to write to
+  channel - Slack, without link: the channel's name or ID, or a
+      person's ID, or IDs joined by commas for a group message
+  thread_ts - Slack, without link: the ts of the thread to reply in
+  to - Email: the recipients, comma-separated; may be left out for a reply
+  cc - Email: the copied recipients
+  bcc - Email: the blind-copied recipients
+  subject - Email: the subject; a reply keeps the original's
+  reply_to - Email: the Message-ID of the message to reply to; the
+      reply goes to all its recipients, in its thread
+  from - Email: the address to send from, when not the one the
+      original was sent to"
+  (let* ((session (drover-anvil--drafts-session))
+         (kind (drover-anvil--draft-kind kind))
+         (to (drover-anvil--draft-to kind (drover-anvil--draft-fields link channel thread_ts to cc bcc
+                                                                      subject reply_to from)))
+         (draft (drover-drafts-create session kind to (drover-anvil--draft-text kind text))))
+    (drover-anvil--log "drover-draft-create" (drover-session-key session) (drover-session-key session) "done"
+                       (format "#%d, %s" (plist-get draft :id) (drover-drafts-kind-label kind)))
+    (drover-anvil--json `((outcome . "created") ,@(drover-anvil--draft-data draft)
+                          (note . ,drover-anvil--draft-shown-note)))))
+
+(defun drover-anvil--draft-new-to (draft fields)
+  "Return where DRAFT goes once FIELDS, the tool's arguments, change it, or nil.
+Nil when FIELDS change nothing of it.  Of an email, what they do not
+give stays as it was.  Of a Slack message, a link or a channel given
+names a new place, with the thread given alone; a thread alone moves
+the message to that thread of its channel."
+  (cl-flet ((given (field) (drover-anvil--given (plist-get fields field))))
+    (when (seq-some (lambda (value) (and (stringp value) (drover-anvil--given value))) fields)
+      (let ((kind (plist-get draft :kind))
+            (old (plist-get draft :to)))
+        (drover-anvil--draft-to
+         kind
+         (if (eq kind 'slack)
+             (if (or (given :link) (given :channel))
+                 (list :link (given :link) :channel (given :channel) :thread (given :thread))
+               (list :channel (plist-get old :channel) :thread (given :thread)))
+           (let ((merged (copy-sequence fields)))
+             (dolist (field '(:to :cc :bcc :subject :reply :from))
+               (unless (given field)
+                 (setq merged (plist-put merged field (plist-get old field)))))
+             merged)))))))
+
+(defun drover-anvil--tool-draft-update (number &optional text link channel thread_ts to cc bcc subject reply_to from)
+  "Change the caller's draft NUMBER: its TEXT, or where it goes, or both.
+A draft the user approved, sent or discarded is locked; one the user is
+editing, or edited since the caller last read it, is refused, the
+refusal telling the text as it is.
+
+MCP Parameters:
+  number - The draft's number
+  text - The new text, whole
+  link - Slack: where it goes, as drover-draft-create takes it
+  channel - Slack: where it goes, as drover-draft-create takes it
+  thread_ts - Slack: where it goes, as drover-draft-create takes it
+  to - Email: where it goes, as drover-draft-create takes it
+  cc - Email: as drover-draft-create takes it
+  bcc - Email: as drover-draft-create takes it
+  subject - Email: as drover-draft-create takes it
+  reply_to - Email: as drover-draft-create takes it
+  from - Email: as drover-draft-create takes it"
+  (pcase-let* ((session (drover-anvil--drafts-session))
+               (`(,key ,number ,draft) (drover-anvil--draft-session-draft session number))
+               (new-to (drover-anvil--draft-new-to
+                        draft (drover-anvil--draft-fields link channel thread_ts to cc bcc subject reply_to from)))
+               (new-text (and (stringp text) (not (string-blank-p text))
+                              (drover-anvil--draft-text (plist-get draft :kind) text))))
+    (unless (or new-to new-text)
+      (drover-anvil--refuse "Give the new text, or where it goes"))
+    (let ((draft (condition-case err (drover-drafts-revise key number new-to new-text)
+                   (drover-drafts-changed-by-user
+                    (drover-anvil--refuse "The user changed draft #%d since you read it.  Change the text as it is now, as JSON: %s"
+                                          (nth 1 err) (json-serialize (nth 2 err))))
+                   (error (drover-anvil--refuse "%s" (drover-error-message err))))))
+      (drover-anvil--log "drover-draft-update" (drover-session-key session) (drover-session-key session) "done"
+                         (format "#%d" number))
+      (drover-anvil--json `((outcome . "updated") ,@(drover-anvil--draft-data draft)
+                            (note . ,drover-anvil--draft-shown-note))))))
+
+(defun drover-anvil--tool-draft-get (number)
+  "Return the caller's draft NUMBER as it stands, the user's edits included.
+
+MCP Parameters:
+  number - The draft's number"
+  (pcase-let* ((session (drover-anvil--drafts-session))
+               (`(,key ,number ,draft) (drover-anvil--draft-session-draft session number)))
+    (drover-drafts-seen key (list number))
+    (drover-anvil--json (drover-anvil--draft-data draft))))
+
+(defun drover-anvil--tool-draft-list ()
+  "Return the drafts of the caller's session, oldest first, as they stand."
+  (let* ((session (drover-anvil--drafts-session))
+         (key (drover-drafts--key session))
+         (drafts (plist-get (drover-drafts--list key) :drafts)))
+    (drover-drafts-seen key (mapcar (lambda (draft) (plist-get draft :id)) drafts))
+    (drover-anvil--json `((count . ,(length drafts))
+                          (drafts . ,(vconcat (mapcar #'drover-anvil--draft-data drafts)))))))
+
+(defun drover-anvil--tool-draft-discard (number)
+  "Discard the caller's draft NUMBER, which no longer goes.
+
+MCP Parameters:
+  number - The draft's number"
+  (pcase-let* ((session (drover-anvil--drafts-session))
+               (`(,key ,number ,_) (drover-anvil--draft-session-draft session number))
+               (draft (condition-case err (drover-drafts-discard key number 'agent)
+                        (error (drover-anvil--refuse "%s" (drover-error-message err))))))
+    (drover-anvil--log "drover-draft-discard" (drover-session-key session) (drover-session-key session) "done"
+                       (format "#%d" number))
+    (drover-anvil--json `((outcome . "discarded") ,@(drover-anvil--draft-data draft)))))
+
+(defun drover-anvil--tool-draft-send (number)
+  "Send the caller's draft NUMBER, which the user approved, as it stands now.
+The text and where it goes are the draft's at this moment, the user's
+edits included.  A draft the user has not approved is refused.
+
+MCP Parameters:
+  number - The draft's number"
+  (pcase-let* ((session (drover-anvil--drafts-session))
+               (source (drover-session-key session))
+               (`(,key ,number ,_) (drover-anvil--draft-session-draft session number))
+               (id (drover-anvil--job "drover-draft-send" source source :seconds 120)))
+    (drover-anvil--call
+     id #'drover-drafts-send key number 'agent
+     (lambda (result)
+       (drover-with-reporting "Anvil draft"
+         (if-let* ((why (plist-get result :failure)))
+             (drover-anvil--refuse-job id why)
+           (drover-anvil--done id `((outcome . "sent") ,@(drover-anvil--draft-data result)))))))
+    (drover-anvil--answer id)))
+
 ;;;; Jobs' answers
 
 (defun drover-anvil--tool-job (job)
@@ -3057,6 +3301,24 @@ MCP Parameters:
     (drover-anvil--tool-items
      :id "drover-session-items" :read-only t
      :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading, ten at most: sessions_left_out then tells how many more), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Every item is returned, however many.  Also table, the list as the Markdown table drover shows the user, cut past a number of characters: table_left_out then tells how many items the table leaves out.")
+    (drover-anvil--tool-draft-create
+     :id "drover-draft-create"
+     :description "Write a draft of a Slack message or an email, for the user to read, edit and approve: messages go through drafts alone, never sent directly.  Drover numbers it (#1, #2, ...) and shows it to the user, who may edit it at any time: write nothing of its text in your reply.  Slack: give link (the permalink of the message to reply to in its thread, or the link of the channel, direct message or person), or channel and thread_ts.  Email: to, cc, bcc and subject, or reply_to (the Message-ID of the message to reply to all, in its thread).  The user approves it in Emacs or by a prompt such as send #3, or sends it from Emacs, which tells you as a notice; send it yourself only once approved, by drover-draft-send.")
+    (drover-anvil--tool-draft-update
+     :id "drover-draft-update"
+     :description "Change a draft of the caller's session: its text, whole, or where it goes.  Drover shows it to the user again.  A draft the user approved, sent or discarded is locked; one the user is editing, or edited since you last read it, is refused, the refusal telling its text as it is: change that text.")
+    (drover-anvil--tool-draft-get
+     :id "drover-draft-get" :read-only t
+     :description "Return a draft of the caller's session as it stands, the user's edits included: its number, kind, status (draft, approved, sending, sent, discarded), where it goes, text, who approved it, and once sent its link.")
+    (drover-anvil--tool-draft-list
+     :id "drover-draft-list" :read-only t
+     :description "Return the drafts of the caller's session, oldest first, as they stand, the user's edits included.")
+    (drover-anvil--tool-draft-send
+     :id "drover-draft-send"
+     :description "Send a draft of the caller's session that the user approved, as it stands now, the user's edits included, and return its link (a Slack permalink, or an email's mu4e:msgid: link).  A draft the user has not approved is refused: the user approves it in Emacs, or by a prompt naming it, such as send #3, or send or go ahead when one draft waits.")
+    (drover-anvil--tool-draft-discard
+     :id "drover-draft-discard"
+     :description "Discard a draft of the caller's session that should not go.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))

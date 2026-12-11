@@ -2805,7 +2805,8 @@ looked at: the backends read what was recorded later, in slices."
   '((drover-goal :file "goals.eld" :restore drover-goal-restore)
     (drover-fanout :file "fanouts.eld" :restore drover-fanout-restore)
     (drover-wrap-up :file "wrap-ups.eld" :restore drover-wrap-up-restore)
-    (drover-items :file "items.eld" :restore drover-items-restore))
+    (drover-items :file "items.eld" :restore drover-items-restore)
+    (drover-drafts :file "drafts.eld" :restore drover-drafts-restore))
   "The modules keeping work across Emacs sessions, by feature, as plists.
 :file is the file of `drover-state-directory' keeping it, and :restore
 the module's function following it again when some is not over.")
@@ -8931,6 +8932,12 @@ answer counts no more."
                                                        (format "its commands were not told within %d s"
                                                                drover-prompt-commands-timeout)))))))))))))
 
+(defvar drover-submitted-text-functions nil
+  "Functions called with (SESSION TEXT) as drover submits TEXT to SESSION.
+Through a backend's :submit: a prompt of an agent, a schedule or
+another host, never one the user typed, as what decides on the user's
+behalf must tell (see `drover-sent-text-functions').")
+
 (defun drover--sending-prompts (properties)
   "Return PROPERTIES, a backend's, its :send and :submit as every prompt goes.
 Each runs the command its prompt begins with, when the backend runs
@@ -8969,6 +8976,7 @@ owner's."
       (when (and (functionp submit) (not (gethash submit drover--notice-carriers)))
         (let ((carrier
                (lambda (session text then else &optional attachments)
+                 (drover-run-hook-reporting 'drover-submitted-text-functions session text)
                  (drover--command-or-text
                   session text
                   (lambda (name arguments)
