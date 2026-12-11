@@ -1009,17 +1009,30 @@ nor known, a note says nobody chose its model."
 
 ;;;; On other hosts
 
+(defvar drover-anvil-test-peer-owned nil
+  "What the peer core tells it holds of the work a check names, entries.
+Or a string, why it told nothing.")
+
 (defmacro drover-anvil-test-with-peer (sessions &rest body)
   "Run BODY with the peer core, its backend remote:core serving SESSIONS.
 SESSIONS is a variable holding the peer's sessions here, which BODY may
 set; `drover-remote-peer-named' knows core by its name or its label,
-Core."
+Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned'."
   (declare (indent 1) (debug t))
   `(progn
      (require 'drover-remote)
+     (require 'drover-remote-owners)
      (drover-test-register-simple 'remote:core (lambda () ,sessions) :remote "core")
      (cl-letf (((symbol-function 'drover-remote-peer-named)
-                (lambda (host) (and (member (downcase host) '("core")) "core"))))
+                (lambda (host) (and (member (downcase host) '("core")) "core")))
+               ((symbol-function 'drover-remote-owners-gather)
+                (lambda (_subject callback)
+                  (funcall callback
+                           (list (append (list :host "core" :label "Core")
+                                         (if (stringp drover-anvil-test-peer-owned)
+                                             (list :failure drover-anvil-test-peer-owned)
+                                           (list :owned drover-anvil-test-peer-owned)))))
+                  #'ignore)))
        ,@body)))
 
 (defun drover-anvil-test-peer-session (id &rest properties)

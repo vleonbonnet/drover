@@ -112,6 +112,7 @@
 (declare-function drover-remote-items-on-message "drover-remote-items" (peer message))
 (declare-function drover-remote-items-follow "drover-remote-items" (peer))
 (declare-function drover-remote-handoff-answer "drover-remote-handoff" (state peer message reply))
+(declare-function drover-remote-owners-answer "drover-remote-owners" (peer message reply))
 (declare-function drover-remote-handoff-expand "drover-remote-handoff" (text))
 (declare-function drover-remote-schedule-answer "drover-remote-schedule"
                   (state peer connection key message reply))
@@ -362,7 +363,7 @@ that a peer running an older drover keeps working without it.")
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff" "automations")
+    "handoff-lines" "jobs-handoff" "automations" "owners")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -514,7 +515,10 @@ themselves, such as OpenCode's (request `automations', answered that
 nothing changed to a peer telling what it holds), tells one whole,
 pauses, resumes and runs it for its peers of act or full access, and
 deletes it or replaces it with one changed for those of full access
-\(request `automation', see `drover-remote-automations').
+\(request `automation', see `drover-remote-automations'); \"owners\":
+it tells who owns the open work it holds that a peer's agent would act
+on (request `owners', see `drover-remote-owners'): the items of its
+lists a session took, the tasks as it knows the sessions serving them.
 Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
@@ -7588,6 +7592,9 @@ message `chg'."
         ("handoff"
          (require 'drover-remote-handoff)
          (drover-remote-handoff-answer state peer message reply))
+        ("owners"
+         (require 'drover-remote-owners)
+         (drover-remote-owners-answer peer message reply))
         ("cv" (drover-remote--on-cv connection key message reply))
         ("cvs" (drover-remote--on-cvs peer connection key message reply))
         ("dirs" (drover-remote--on-dirs peer message reply))

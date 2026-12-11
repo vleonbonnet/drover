@@ -133,18 +133,34 @@ whose facts the user has not accepted yet."
                                                   drover-anvil-task-test-id)
                                           line))
                         (drover-anvil-test-log)))
-      ;; Working somewhere, it continues: another session in its place, nothing made.
-      (let ((again (drover-anvil-task-test-start drover-anvil-task-test-id "nosuch/repo")))
+      ;; Working somewhere, its first session owns it: another session's start is refused, the owner named.
+      (let ((why (drover-anvil-task-test-refusal drover-anvil-task-test-id "nosuch/repo")))
+        (should (string-prefix-p "Refused: another session owns this open work, and only its owner acts on it: " why))
+        (should (string-search (format "Fix the login owns the task [[id:%s][Fix the login]] (open), as the first session serving it"
+                                       drover-anvil-task-test-id)
+                               why))
+        (should (string-suffix-p "call drover-task-start again with override, saying why: the user is asked to allow it" why)))
+      (should-not (drover-find 'fake "new-1"))
+      (should (seq-find (lambda (line) (string-match-p "drover-task-start\tcaller=fake/me\tsession=-\trefused\tRefused: " line))
+                        (drover-anvil-test-log)))
+      ;; With an override, it continues: another session in its place, nothing made.
+      (let ((again (drover-anvil-task-test-start drover-anvil-task-test-id "nosuch/repo" nil nil nil
+                                                 "The user asked for a second session on it")))
         (should (equal (alist-get 'outcome again) "continued"))
         (should (equal (alist-get 'key again) "fake/new-1"))
         (should (equal (alist-get 'directory again) (abbreviate-file-name worktree)))
         (should (equal (alist-get 'branch again) "fix-the-login")))
+      (should (seq-find (lambda (line)
+                          (string-match-p "drover-task-start\tcaller=fake/me\tsession=-\toverride\tThe user asked for a second session on it"
+                                          line))
+                        (drover-anvil-test-log)))
       (should (equal (drover-session-directory (drover-find 'fake "new-1")) worktree))
       (should-not (file-exists-p (expand-file-name "worktrees/test-repo/fix-the-login-2/" root)))
       (should-not (drover-anvil-task-test-property drover-anvil-task-test-id "DROVER_REPO"))
       ;; Its place gone, nothing is made again unasked.
       (drover-task-test-git checkout "worktree" "remove" "--force" "--force" (directory-file-name worktree))
-      (should (string-match-p "is gone" (drover-anvil-task-test-refusal drover-anvil-task-test-id))))))
+      (should (string-match-p "is gone" (drover-anvil-task-test-refusal drover-anvil-task-test-id nil nil nil nil
+                                                                        "The user asked for it"))))))
 
 (ert-deftest drover-anvil-task-test-task-start-repo ()
   "A heading naming no repository is refused with those that work; one given is written first."
@@ -256,26 +272,27 @@ whose facts the user has not accepted yet."
           (should (equal (plist-get options :agent) "plan"))))
       (should (seq-find (lambda (line) (string-match-p "drover-task-start\t.*\tacting\ttask .*, agent plan" line))
                         (drover-anvil-test-log)))
-      ;; Continued, another session in its place, with the agent given.
+      ;; Continued, another session in its place, with the agent given: the
+      ;; task's first session owns it, so the call overrides.
       (setq drover-test-calls nil)
       (should (string-match-p "\\`Fake offers no agent review in .*: it offers build, plan; no session started"
-                              (drover-anvil-task-test-refusal drover-anvil-task-test-id nil nil nil "review")))
+                              (drover-anvil-task-test-refusal drover-anvil-task-test-id nil nil nil "review" "Asked")))
       (should-not (assq :create drover-test-calls))
-      (should (equal (alist-get 'outcome (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil "build"))
+      (should (equal (alist-get 'outcome (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil "build" "Asked"))
                      "continued"))
       (should (equal (plist-get (nth 3 (assq :create drover-test-calls)) :agent) "build"))
       ;; Without one, as before: the harness's default, or the user's for tasks.
       (setq drover-test-calls nil)
-      (drover-anvil-task-test-start drover-anvil-task-test-id)
+      (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil nil "Asked")
       (should-not (plist-get (nth 3 (assq :create drover-test-calls)) :agent))
       (let ((drover-task-agent "plan"))
         (setq drover-test-calls nil)
-        (drover-anvil-task-test-start drover-anvil-task-test-id)
+        (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil nil "Asked")
         (should (equal (plist-get (nth 3 (assq :create drover-test-calls)) :agent) "plan")))
       ;; A harness that cannot tell its agents refuses none: the agent is tried.
       (setq drover-test-engine-agents nil
             drover-test-calls nil)
-      (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil "review")
+      (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil "review" "Asked")
       (should (equal (plist-get (nth 3 (assq :create drover-test-calls)) :agent) "review")))))
 
 (ert-deftest drover-anvil-task-test-task-start-on-another-host ()
@@ -322,9 +339,13 @@ whose facts the user has not accepted yet."
             ;; No agent given: the request names none, which any drover reads.
             (should-not (plist-member (cadr asked) :agent))
             ;; Continued, a session starts in its place there, with the agent given:
-            ;; its host tells whether its harness offers it.
+            ;; its host tells whether its harness offers it.  The session there
+            ;; serves the task first, and owns it: the call overrides.
+            (should (string-search "[[agent-session://core/opencode/ses_far][Core ses_far]] owns the task"
+                                   (cadr (should-error (drover-anvil-task-test-start drover-anvil-task-test-id nil nil nil "plan")))))
             (let ((job (alist-get 'job (drover-anvil-test-json
-                                        (drover-anvil--tool-task-start drover-anvil-task-test-id nil nil nil "plan")))))
+                                        (drover-anvil--tool-task-start drover-anvil-task-test-id nil nil nil "plan"
+                                                                       "The user wants a planner beside it")))))
               (should (equal (plist-get (cadr asked) :kind) "session"))
               (should (equal (plist-get (cadr asked) :worktree) "c:/w/fix-the-login/"))
               (should (equal (plist-get (cadr asked) :agent) "plan"))
@@ -515,7 +536,7 @@ until BODY gives it a :fork-hidden."
 ;;;; Through Anvil
 
 (ert-deftest drover-anvil-task-test-registered ()
-  "Both tools are registered with Anvil, under their names and arguments."
+  "The tools are registered with Anvil, under their names and arguments, override among them."
   (drover-anvil-test-with (list (drover-test-session "a")) nil
     (drover-anvil-test-with-anvil
       (let* ((list (json-parse-string
@@ -525,8 +546,15 @@ until BODY gives it a :fork-hidden."
                     :object-type 'alist :array-type 'list))
              (tools (alist-get 'tools (alist-get 'result list))))
         (pcase-dolist (`(,name ,required . ,arguments)
-                       '(("drover-task-start" ("id") "agent" "directory" "host" "id" "repo")
-                         ("drover-session-fork" nil "agent" "key" "prompt" "task")))
+                       '(("drover-task-start" ("id") "agent" "directory" "host" "id" "override" "repo")
+                         ("drover-session-fork" nil "agent" "key" "override" "prompt" "task")
+                         ("drover-session-create" nil "agent" "directory" "effort" "engine" "harness" "host"
+                          "model" "override" "prompt" "title")
+                         ("drover-session-send" ("key" "prompt") "key" "override" "prompt")
+                         ("drover-session-answer" ("key") "answers" "decision" "dismiss" "key" "override" "request")
+                         ("drover-session-interrupt" ("key") "key" "override")
+                         ("drover-session-archive" ("key") "key" "override")
+                         ("drover-schedule" ("key" "prompt" "when") "argument" "key" "override" "prompt" "when")))
           (let* ((tool (seq-find (lambda (tool) (equal (alist-get 'name tool) name)) tools))
                  (schema (alist-get 'inputSchema tool)))
             (should tool)
