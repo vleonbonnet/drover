@@ -1,3 +1,5 @@
 *.elc
+# Byte compilation writes each .elc to a temporary file first, such as drover.elcfFZTN5.
+*.elc?*
 *-autoloads.el
 *-pkg.el
