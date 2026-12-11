@@ -27,8 +27,12 @@
 ;; `drover-anvil-disable' removes them.
 ;;
 ;; Agents may do everything the tools offer, on every session of every
-;; host: drover refuses only what cannot be done.  What a harness lets
-;; its agents call is the harness's permissions to say.  The caller is
+;; host, but take over work another session owns: drover refuses only
+;; what cannot be done, and a call acting on a session that owns open
+;; work, or starting a session on a task another session owns, unless
+;; its caller is the owner or the call carries an override, which the
+;; harness asks the user for (see `drover-owners').  What a harness
+;; lets its agents call is the harness's permissions to say.  The caller is
 ;; the session whose agent calls, as its client tells it
 ;; (`drover-anvil-callers'): OpenCode names it in each call's `_meta',
 ;; and Claude Code records the conversation of the process that started
@@ -459,15 +463,16 @@ take; see the plist of jobs."
              drover-anvil--jobs)
     id))
 
-(defun drover-anvil--settle (id state value)
+(defun drover-anvil--settle (id state value &optional outcome)
   "Settle the job ID, pending, in STATE, `done' or `failed', with VALUE.
-Its outcome is logged, and its :finally run."
+Its outcome is logged, as OUTCOME, a word, by default STATE's name, and
+its :finally run."
   (when (eq (drover-anvil--job-get id :state) 'pending)
     (drover-anvil--job-put id :state state)
     (drover-anvil--job-put id :value value)
     (drover-anvil--job-put id :settled (float-time))
     (drover-anvil--log (drover-anvil--job-get id :tool) (drover-anvil--job-get id :caller)
-                       (drover-anvil--job-get id :key) (symbol-name state)
+                       (drover-anvil--job-get id :key) (or outcome (symbol-name state))
                        (if (stringp value) value (alist-get 'outcome value)))
     (when-let* ((finally (drover-anvil--job-get id :finally)))
       (drover-with-reporting "Anvil job"
@@ -481,6 +486,10 @@ Its outcome is logged, and its :finally run."
   "Fail the job ID, telling MESSAGE."
   (drover-anvil--settle id 'failed (drover-bound-line (format "%s" (or message "failed"))
                                                        drover-anvil--refusal-length)))
+
+(defun drover-anvil--refuse-job (id message)
+  "Fail the job ID, logged as refused, telling MESSAGE."
+  (drover-anvil--settle id 'failed (drover-bound-line message drover-anvil--refusal-length) "refused"))
 
 (defun drover-anvil--drop (id)
   "Forget the job ID, settling it first if pending: no one waits for it."
@@ -547,6 +556,86 @@ deferral answering once the job did; otherwise the job, for
   (lambda (&optional message &rest _)
     (drover-with-reporting "Anvil job"
       (drover-anvil--fail id (or message "refused")))))
+
+;;;; Owners
+
+;; One owner per item (see `drover-owners'): a call acting on a session
+;; that owns open work, or starting a session on a task another session
+;; owns, is refused unless its caller is the owner, or the call carries
+;; an override, which the harness asks the user for in every mode.
+
+(declare-function drover-owners-check "drover-owners" (subject caller callback))
+(declare-function drover-owners-refusal "drover-owners" (tool entries caller))
+(declare-function drover-owners-of-record "drover-owners" (session))
+(declare-function drover-owners-same-p "drover-owners" (a b))
+(declare-function drover-task--directory-id "drover-task" (directory))
+(declare-function drover-task-prompt-id "drover-task" (text))
+(declare-function drover-task-id-of "drover-task" (session))
+(declare-function drover-task-read "drover-task" (marker &optional id))
+
+(defun drover-anvil--override (value)
+  "Return the reason VALUE, the parameter override, gives, or nil for none.
+A blank one is none.  Refuse one that is no text."
+  (cond
+   ((or (null value) (eq value :json-false) (and (stringp value) (string-blank-p value))) nil)
+   ((stringp value) (drover-bound-text (substring-no-properties value) 20 2000))
+   (t (drover-anvil--refuse "override is the reason the user should let this call act on work another session owns: a text"))))
+
+(defun drover-anvil--subject-session (session)
+  "Return the subject of a check of the work SESSION owns.
+See `drover-owners-check'."
+  (require 'drover-owners)
+  (list :session (drover-owners-of-record session)))
+
+(defun drover-anvil--subject-headings (ids)
+  "Return the subject of a check of the tasks of the headings of IDS, or nil.
+Nil for no ID."
+  (when-let* ((ids (seq-uniq (delq nil ids))))
+    (list :headings ids)))
+
+(defun drover-anvil--owned (id caller subject override then)
+  "Call THEN once the job ID, of CALLER, may act on SUBJECT; else fail the job.
+SUBJECT is as `drover-owners-check' takes it, or nil for no work owned.
+A call carrying OVERRIDE, the reason it gives, which the harness asked
+the user for, acts, the override logged; so does one whose caller is the
+session SUBJECT names.  Otherwise the work is looked for on every host,
+and a call on work open that another session owns is refused, naming
+the owners, the user to be told or the call made again with an
+override.  THEN is called at once when everything is known here."
+  (let ((tool (drover-anvil--job-get id :tool))
+        (key (drover-anvil--job-get id :key)))
+    (cond
+     ((null subject) (funcall then))
+     (override
+      (drover-anvil--log tool caller key "override" override)
+      (funcall then))
+     (t
+      (require 'drover-owners)
+      (let ((calling (and caller
+                          (if-let* ((record (drover-index-session caller)))
+                              (drover-owners-of-record record)
+                            (list :key caller)))))
+        (if (and calling (eq (car subject) :session)
+                 (drover-owners-same-p calling (cadr subject)))
+            (funcall then)
+          (drover-owners-check
+           subject calling
+           (lambda (result)
+             (drover-anvil--call
+              id (lambda ()
+                   (when (eq (drover-anvil--job-get id :state) 'pending)
+                     (when-let* ((unchecked (plist-get result :unchecked)))
+                       (drover-anvil--log tool caller key "unchecked"
+                                          (mapconcat (lambda (entry) (format "%s: %s" (car entry) (cdr entry)))
+                                                     unchecked "; ")))
+                     (cond
+                      ((plist-get result :failure)
+                       (drover-anvil--refuse-job
+                        id (format "Refused: only the owner of open work acts on it, and who owns the work of this call is not known: %s.  Tell the user, or, if the user should let this call through anyway, call %s again with override, saying why: the user is asked to allow it"
+                                   (plist-get result :failure) tool)))
+                      ((plist-get result :owned)
+                       (drover-anvil--refuse-job id (drover-owners-refusal tool (plist-get result :owned) calling)))
+                      (t (funcall then))))))))))))))
 
 ;;;; Sessions as data
 
@@ -922,22 +1011,28 @@ MCP Parameters:
   "Return a note on PROMPT for the log: its length and beginning."
   (format "%d characters: %s" (length prompt) (drover-bound-line prompt 80)))
 
-(defun drover-anvil--tool-send (key prompt)
+(defun drover-anvil--tool-send (key prompt &optional override)
   "Send PROMPT to the session KEY, as its front end delivers prompts.
 OpenCode queues it or steers the running turn with it, as it delivers
 prompts sent while a turn runs; a terminal or a shell takes it only
 with no draft typed and no turn running, and the tool says why not,
 but another host's queues it until it can, which the outcome
-\"queued\" tells, with why.
+\"queued\" tells, with why.  A session that owns open work, an item it
+took or a task it served first, takes a prompt from itself alone, or
+with OVERRIDE (see `drover-anvil--owned').
 
 MCP Parameters:
   key - The session's key, as drover-sessions tells it
-  prompt - The prompt, Markdown"
+  prompt - The prompt, Markdown
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--session key))
          (key (drover-session-key session))
-         (prompt (drover-anvil--prompt prompt)))
+         (prompt (drover-anvil--prompt prompt))
+         (override (drover-anvil--override override)))
     (unless (drover-supports-p session :submit)
       (drover-anvil--refuse "%s takes no prompt from an agent" (drover-anvil-key-string session)))
     (when-let* (((drover-session-buffer session))
@@ -948,24 +1043,27 @@ MCP Parameters:
       (drover-anvil--refuse "%s cannot take a prompt now: %s" (drover-anvil-key-string session) why))
     (drover-anvil--log "drover-session-send" caller key "acting" (drover-anvil--prompt-note prompt))
     (let ((id (drover-anvil--job "drover-session-send" caller key :seconds 60)))
-      (condition-case err
-          (drover-quietly
-            (drover-unarchive-to-send session))
-        (error (drover-anvil--fail id (drover-error-message err))))
-      (when (eq (drover-anvil--job-get id :state) 'pending)
-        (drover-anvil--call
-         id #'drover-backend-call session :submit prompt
-         (lambda (&optional queued &rest _)
-           (drover-with-reporting "Anvil prompt"
-             (let ((now (float-time)))
-               (puthash key now drover-anvil--sent)
-               (drover-anvil--done id `((outcome . ,(if (stringp queued) "queued" "sent"))
-                                        (key . ,(drover-anvil--key-of key))
-                                        (sent_at . ,now)
-                                        (note . ,(if (stringp queued)
-                                                     (format "Its host queued it: %s" queued)
-                                                   "Wait for its turn with drover-session-wait")))))))
-         (drover-anvil--else id)))
+      (drover-anvil--owned
+       id caller (drover-anvil--subject-session session) override
+       (lambda ()
+         (condition-case err
+             (drover-quietly
+               (drover-unarchive-to-send session))
+           (error (drover-anvil--fail id (drover-error-message err))))
+         (when (eq (drover-anvil--job-get id :state) 'pending)
+           (drover-anvil--call
+            id #'drover-backend-call session :submit prompt
+            (lambda (&optional queued &rest _)
+              (drover-with-reporting "Anvil prompt"
+                (let ((now (float-time)))
+                  (puthash key now drover-anvil--sent)
+                  (drover-anvil--done id `((outcome . ,(if (stringp queued) "queued" "sent"))
+                                           (key . ,(drover-anvil--key-of key))
+                                           (sent_at . ,now)
+                                           (note . ,(if (stringp queued)
+                                                        (format "Its host queued it: %s" queued)
+                                                      "Wait for its turn with drover-session-wait")))))))
+            (drover-anvil--else id)))))
       (drover-anvil--answer id))))
 
 ;;;; Starting
@@ -1011,10 +1109,13 @@ See `drover-preferred-backends'."
                       (drover-backend-engines backend)))
                (drover-backends))))
 
-(defun drover-anvil--tool-create (&optional harness directory prompt model effort agent title engine host)
+(defun drover-anvil--tool-create (&optional harness directory prompt model effort agent title engine host override)
   "Start a session, without showing it, and send it PROMPT; return its key.
 HARNESS, DIRECTORY, MODEL, EFFORT, AGENT, TITLE, ENGINE and HOST tell
-what starts where, as the parameters below tell.
+what starts where, as the parameters below tell.  A session that would
+serve the task of a heading another session owns, its first prompt
+linking the heading or its directory a worktree of the task, is started
+by the owner alone, or with OVERRIDE (see `drover-anvil--owned').
 
 MCP Parameters:
   harness - The harness starting it, such as opencode, claude-code-ide
@@ -1030,11 +1131,27 @@ MCP Parameters:
   effort - Its reasoning effort, a variant of the model, such as high
   agent - Its agent, such as build or plan
   title - Its title
-  engine - The engine it runs, for a harness running several"
+  engine - The engine it runs, for a harness running several
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
-  (if-let* ((name (drover-anvil--peer-of host)))
-      (drover-anvil--create-there name harness directory prompt model effort agent title engine)
-    (drover-anvil--create-here harness directory prompt model effort agent title engine)))
+  (let ((override (drover-anvil--override override)))
+    (if-let* ((name (drover-anvil--peer-of host)))
+        (drover-anvil--create-there name harness directory prompt model effort agent title engine override)
+      (drover-anvil--create-here harness directory prompt model effort agent title engine override))))
+
+(defun drover-anvil--start-subject (prompt &optional directory)
+  "Return the subject of a check of the tasks a session started would serve.
+The session's first prompt is PROMPT, a string or nil, its directory
+DIRECTORY, one of this host or nil: it serves the task of the heading
+its first prompt links first, and that of a worktree a task made (see
+`drover-task-id-of').  Nil when it would serve none."
+  (require 'drover-task)
+  (drover-anvil--subject-headings
+   (list (and (stringp prompt) (drover-task-prompt-id prompt))
+         (and (stringp directory) (not (file-remote-p directory)) (file-directory-p directory)
+              (drover-task--directory-id directory)))))
 
 (defun drover-anvil--peer-of (host)
   "Return the name of the peer HOST names, or nil for this host; refuse another.
@@ -1078,10 +1195,10 @@ the caller named one, model_note says it runs its harness's default."
          (model_note . ,(and (not model) (not given)
                              "No model was named, and its harness tells none: it runs the harness's default model, which nobody chose.  Name one with model to choose it")))))))
 
-(defun drover-anvil--create-here (harness directory prompt model effort agent title engine)
+(defun drover-anvil--create-here (harness directory prompt model effort agent title engine override)
   "Start a session on this host, as `drover-anvil--tool-create' tells.
-HARNESS, DIRECTORY, PROMPT, MODEL, EFFORT, AGENT, TITLE and ENGINE are
-its parameters."
+HARNESS, DIRECTORY, PROMPT, MODEL, EFFORT, AGENT, TITLE, ENGINE and
+OVERRIDE are its parameters."
   (let* ((caller (drover-anvil--caller))
          (record (and caller (drover-index-session caller)))
          (directory (cond ((and (stringp directory) (not (string-blank-p directory)))
@@ -1117,29 +1234,32 @@ its parameters."
       (drover-anvil--log "drover-session-create" caller nil "acting"
                          (format "%s in %s%s" backend (abbreviate-file-name directory)
                                  (if prompt (concat ", " (drover-anvil--prompt-note prompt)) "")))
-      (let ((id (drover-anvil--job "drover-session-create" caller nil :seconds 90)))
-        (drover-anvil--call
-         id (drover-backend-property backend :create) directory engine options
-         (lambda (session)
-           (drover-with-reporting "Anvil start"
-             (let ((key (drover-session-key session)))
-               (drover-anvil--job-put id :key key)
-               (when caller
-                 (puthash key caller drover-anvil--started))
-               (when prompt
-                 (drover-quietly
-                   (drover-backend-call session :send prompt nil))
-                 (puthash key (float-time) drover-anvil--sent))
-               (drover-anvil--done id `((outcome . "started")
-                                        (key . ,(drover-anvil-key-string session))
-                                        (link . ,(drover-anvil--link session))
-                                        (directory . ,(abbreviate-file-name directory))
-                                        ,@(drover-anvil--run-data session model)
-                                        (sent . ,(if prompt t :json-false))
-                                        (note . ,(if prompt
-                                                     "Wait for its first turn with drover-session-wait"
-                                                   "Send it a prompt with drover-session-send")))))))
-         (drover-anvil--else id))
+      (let ((id (drover-anvil--job "drover-session-create" caller nil :seconds 120)))
+        (drover-anvil--owned
+         id caller (drover-anvil--start-subject prompt directory) override
+         (lambda ()
+           (drover-anvil--call
+            id (drover-backend-property backend :create) directory engine options
+            (lambda (session)
+              (drover-with-reporting "Anvil start"
+                (let ((key (drover-session-key session)))
+                  (drover-anvil--job-put id :key key)
+                  (when caller
+                    (puthash key caller drover-anvil--started))
+                  (when prompt
+                    (drover-quietly
+                      (drover-backend-call session :send prompt nil))
+                    (puthash key (float-time) drover-anvil--sent))
+                  (drover-anvil--done id `((outcome . "started")
+                                           (key . ,(drover-anvil-key-string session))
+                                           (link . ,(drover-anvil--link session))
+                                           (directory . ,(abbreviate-file-name directory))
+                                           ,@(drover-anvil--run-data session model)
+                                           (sent . ,(if prompt t :json-false))
+                                           (note . ,(if prompt
+                                                        "Wait for its first turn with drover-session-wait"
+                                                      "Send it a prompt with drover-session-send")))))))
+            (drover-anvil--else id))))
         (drover-anvil--answer id)))))
 
 ;; On another host, nothing is waited for in the call: the remote layer
@@ -1175,10 +1295,12 @@ Its :answer, telling so; signal an error when HOST never answered."
                        (listed_note . ,(format "%s started it, but it is not listed here yet" host))))
     (error "%s did not answer in time" host)))
 
-(defun drover-anvil--create-there (name harness directory prompt model effort agent title engine)
+(defun drover-anvil--create-there (name harness directory prompt model effort agent title engine override)
   "Have the peer NAME start a session, as `drover-anvil--tool-create' tells.
-HARNESS, DIRECTORY, PROMPT, MODEL, EFFORT, AGENT, TITLE and ENGINE are
-its parameters, DIRECTORY one of NAME's."
+HARNESS, DIRECTORY, PROMPT, MODEL, EFFORT, AGENT, TITLE, ENGINE and
+OVERRIDE are its parameters, DIRECTORY one of NAME's.  The task a
+worktree there makes its session serve is that host's to tell: the
+heading its first prompt links is checked here, on every host."
   (let* ((caller (drover-anvil--caller))
          (record (and caller (drover-index-session caller)))
          (local (and record (null (drover-session-host record)) (drover-session-directory record)))
@@ -1210,45 +1332,47 @@ its parameters, DIRECTORY one of NAME's."
                        (format "%s on %s in %s%s" (or harness "default harness") name (or directory "default directory")
                                (if prompt (concat ", " (drover-anvil--prompt-note prompt)) "")))
     (setq id (drover-anvil--job
-              "drover-session-create" caller nil :seconds 120
+              "drover-session-create" caller nil :seconds 150
               :poll #'drover-anvil--listed-poll
               :timeout (lambda (id) (drover-anvil--unlisted-answer id name))))
     (drover-anvil--job-put id :model-given (and model t))
-    (drover-remote-start-later
-     name directory local harness engine choose prompt
-     (lambda (result)
-       (drover-with-reporting "Anvil start"
-         (if-let* ((why (plist-get result :failure)))
-             (drover-anvil--fail id why)
-           (let* ((key (drover-remote-session-key name (plist-get result :key)))
-                  (unsent (plist-get result :unsent))
-                  (sent (and prompt (not unsent))))
-             (drover-anvil--job-put id :key key)
-             (when caller
-               (puthash key caller drover-anvil--started))
-             (when sent
-               (puthash key (float-time) drover-anvil--sent))
-             (drover-anvil--job-put
-              id :answer
-              `((outcome . "started")
-                (key . ,(drover-anvil--key-of key))
-                (link . ,(drover-anvil--told-link name (plist-get result :engine) (plist-get result :eid)))
-                (host . ,name)
-                (directory . ,(plist-get result :directory))
-                (harness . ,(symbol-name (plist-get result :backend)))
-                (title . ,(plist-get result :title))
-                (sent . ,(if sent t :json-false))
-                (note . ,(cond (unsent (format "Its harness did not take the prompt: %s; send it with drover-session-send"
-                                               unsent))
-                               (prompt "Wait for its first turn with drover-session-wait")
-                               (t "Send it a prompt with drover-session-send")))))
-             (drover-anvil--job-put id :started key)
-             (drover-anvil--advance id))))))
+    (drover-anvil--owned
+     id caller (drover-anvil--start-subject prompt) override
+     (lambda ()
+       (drover-remote-start-later
+        name directory local harness engine choose prompt
+        (lambda (result)
+          (drover-with-reporting "Anvil start"
+            (if-let* ((why (plist-get result :failure)))
+                (drover-anvil--fail id why)
+              (let* ((key (drover-remote-session-key name (plist-get result :key)))
+                     (unsent (plist-get result :unsent))
+                     (sent (and prompt (not unsent))))
+                (drover-anvil--job-put id :key key)
+                (when caller
+                  (puthash key caller drover-anvil--started))
+                (when sent
+                  (puthash key (float-time) drover-anvil--sent))
+                (drover-anvil--job-put
+                 id :answer
+                 `((outcome . "started")
+                   (key . ,(drover-anvil--key-of key))
+                   (link . ,(drover-anvil--told-link name (plist-get result :engine) (plist-get result :eid)))
+                   (host . ,name)
+                   (directory . ,(plist-get result :directory))
+                   (harness . ,(symbol-name (plist-get result :backend)))
+                   (title . ,(plist-get result :title))
+                   (sent . ,(if sent t :json-false))
+                   (note . ,(cond (unsent (format "Its harness did not take the prompt: %s; send it with drover-session-send"
+                                                  unsent))
+                                  (prompt "Wait for its first turn with drover-session-wait")
+                                  (t "Send it a prompt with drover-session-send")))))
+                (drover-anvil--job-put id :started key)
+                (drover-anvil--advance id))))))))
     (drover-anvil--answer id)))
 
 ;;;; Tasks
 
-(declare-function drover-task-prompt-id "drover-task" (text))
 (declare-function drover-task-org-find "drover-task-org" (id callback))
 (declare-function drover-task-start-quietly "drover-task" (marker choices callback))
 (declare-function drover-task-link "drover-task" (session id))
@@ -1328,7 +1452,7 @@ that its key is of use (see `drover-anvil--listed-poll')."
   (when-let* ((agent (drover-anvil--given value 200)))
     (drover-bound-line agent 60)))
 
-(defun drover-anvil--tool-task-start (id &optional repo directory host agent)
+(defun drover-anvil--tool-task-start (id &optional repo directory host agent override)
   "Start the task of the Org heading ID, as `drover-task-start' does on it.
 In no window, asking nothing: its place is made, a worktree of its
 repository, its main checkout or a folder, and a session started there,
@@ -1337,7 +1461,10 @@ DIRECTORY and HOST choose what the heading leaves open, and AGENT the
 agent the session runs, as the parameters below tell; a choice still
 open is refused, naming what is missing and the values that work, never
 asked, and so is an agent its harness does not offer.  A task working
-somewhere already continues: another session starts in its place.
+somewhere already continues: another session starts in its place.  A
+task another session owns, serving it first, or that owns an open item
+of the heading, is started by its owner alone, or with OVERRIDE (see
+`drover-anvil--owned').
 
 MCP Parameters:
   id - The heading's Org ID, or a link to it, [[id:ID]]
@@ -1351,7 +1478,10 @@ MCP Parameters:
       default
   agent - The agent its session runs, such as build or plan; the
       harness's default otherwise.  One the harness does not offer is
-      refused, those it offers named"
+      refused, those it offers named
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
   (require 'drover-task)
   (let* ((caller (drover-anvil--caller))
@@ -1360,6 +1490,7 @@ MCP Parameters:
          (directory (drover-anvil--task-directory directory))
          (peer (drover-anvil--peer-of host))
          (agent (drover-anvil--agent agent))
+         (override (drover-anvil--override override))
          (job nil))
     (drover-anvil--log "drover-task-start" caller nil "acting"
                        (concat "task " id
@@ -1369,8 +1500,8 @@ MCP Parameters:
                                (if agent (concat ", agent " agent) "")))
     (setq job (drover-anvil--job
                "drover-task-start" caller nil
-               ;; Its place is made, then set up, before its session starts.
-               :seconds (+ drover-task-setup-timeout 180)
+               ;; Its owners are asked of every host, its place is made, then set up, before its session starts.
+               :seconds (+ drover-task-setup-timeout 240)
                :poll #'drover-anvil--listed-poll
                :timeout (lambda (job)
                           (if (drover-anvil--job-get job :answer)
@@ -1384,10 +1515,15 @@ MCP Parameters:
               (if (null marker)
                   (drover-anvil--fail job (format "No heading of ID %s in the Org files drover reads: those visited, and those the ID locations and the agenda name"
                                                   id))
-                (drover-task-start-quietly
-                 marker (list :repo repo :directory directory :host peer :agent agent)
-                 (lambda (result)
-                   (drover-anvil--call job #'drover-anvil--task-started job caller result))))))))
+                ;; Read now, so that its owners are told from its heading as found.
+                (drover-task-read marker id)
+                (drover-anvil--owned
+                 job caller (drover-anvil--subject-headings (list id (org-entry-get marker "ID"))) override
+                 (lambda ()
+                   (drover-task-start-quietly
+                    marker (list :repo repo :directory directory :host peer :agent agent)
+                    (lambda (result)
+                      (drover-anvil--call job #'drover-anvil--task-started job caller result))))))))))
     (drover-anvil--answer job)))
 
 ;;;; Forking
@@ -1497,14 +1633,16 @@ tried."
                    (drover-anvil--fail id (concat why ": nothing was forked"))
                  (drover-anvil--fork id caller session task prompt agent)))))))))
 
-(defun drover-anvil--tool-fork (&optional key task prompt agent)
+(defun drover-anvil--tool-fork (&optional key task prompt agent override)
   "Fork the session KEY whole into a new session, in no window; return its key.
 The fork holds the conversation so far, and goes its own way from
 there.  TASK links it to an Org heading, AGENT is the agent it runs,
 PROMPT is sent to it, as the parameters below tell.  A session whose
 harness cannot fork is refused, its harness named: nothing else is
 started in its place.  So is an agent its harness does not offer, or
-cannot set.
+cannot set.  A fork serves the task it is linked to, else its
+original's: one of a task another session owns is made by the owner
+alone, or with OVERRIDE (see `drover-anvil--owned').
 
 MCP Parameters:
   key - The session to fork, as drover-sessions tells it; the caller's
@@ -1516,18 +1654,22 @@ MCP Parameters:
       the item of the conversation it takes on
   agent - The agent the fork runs, such as build or plan, set before
       the prompt goes; the agent the session runs otherwise.  One the
-      harness does not offer is refused, those it offers named"
+      harness does not offer is refused, those it offers named
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
+  (require 'drover-task)
   (let* ((caller (drover-anvil--caller))
          (session (if (drover-anvil--given key)
                       (drover-anvil--session key)
                     (or (and caller (drover-index-session caller))
                         (drover-anvil--refuse "Name the session to fork: the caller is unknown, its client naming no session drover knows"))))
          (source (drover-session-key session))
-         (task (and (drover-anvil--given task)
-                    (progn (require 'drover-task) (drover-anvil--task-id task))))
+         (task (and (drover-anvil--given task) (drover-anvil--task-id task)))
          (prompt (and prompt (not (equal prompt "")) (drover-anvil--prompt prompt)))
-         (agent (drover-anvil--agent agent)))
+         (agent (drover-anvil--agent agent))
+         (override (drover-anvil--override override)))
     (when-let* ((why (or (drover-fork-refusal session)
                          (and agent (drover-anvil--fork-agent-refusal session)))))
       (drover-anvil--log "drover-session-fork" caller source "refused" why)
@@ -1539,9 +1681,11 @@ MCP Parameters:
                        (concat (if task (concat "task " task) "no task")
                                (if agent (concat ", agent " agent) "")
                                (if prompt (concat ", " (drover-anvil--prompt-note prompt)) "")))
-    (let ((id (drover-anvil--job "drover-session-fork" caller source :seconds 90)))
+    (let ((id (drover-anvil--job "drover-session-fork" caller source :seconds 120)))
       (if (null task)
-          (drover-anvil--fork-checked id caller session nil prompt agent)
+          (drover-anvil--owned
+           id caller (drover-anvil--subject-headings (list (drover-task-id-of session))) override
+           (lambda () (drover-anvil--fork-checked id caller session nil prompt agent)))
         ;; The heading first: a fork linked to no heading would be lost to its task.
         (drover-anvil--call
          id #'drover-task-org-find task
@@ -1551,8 +1695,11 @@ MCP Parameters:
                  (if (null marker)
                      (drover-anvil--fail id (format "No heading of ID %s in the Org files drover reads: nothing was forked"
                                                     task))
-                   (drover-anvil--fork-checked id caller session (or (org-entry-get marker "ID") task)
-                                               prompt agent)))))))
+                   (let ((found (or (org-entry-get marker "ID") task)))
+                     (drover-task-read marker task)
+                     (drover-anvil--owned
+                      id caller (drover-anvil--subject-headings (list task found)) override
+                      (lambda () (drover-anvil--fork-checked id caller session found prompt agent))))))))))
       (drover-anvil--answer id))))
 
 ;;;; Answering
@@ -1608,11 +1755,13 @@ the answer."
                                       (kind . ,(symbol-name (plist-get chosen :kind)))))))
          (drover-anvil--else id))))))
 
-(defun drover-anvil--tool-answer (key &optional request decision answers dismiss)
+(defun drover-anvil--tool-answer (key &optional request decision answers dismiss override)
   "Answer a pending request of the session KEY: a permission or a question.
 REQUEST names it, the oldest by default; DECISION answers a permission,
 ANSWERS a question, DISMISS dismisses it.  drover-session tells what
-pending requests ask, their identifiers, choices and fields.
+pending requests ask, their identifiers, choices and fields.  A session
+that owns open work is answered by itself alone, or with OVERRIDE (see
+`drover-anvil--owned').
 
 MCP Parameters:
   key - The session's key, as drover-sessions tells it
@@ -1621,11 +1770,15 @@ MCP Parameters:
   answers - (object) For a question: each field's key to its answer, a
       string, an array of strings for a multiselect, a number or a
       boolean
-  dismiss - (boolean) true to dismiss the request instead"
+  dismiss - (boolean) true to dismiss the request instead
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--session key))
-         (key (drover-session-key session)))
+         (key (drover-session-key session))
+         (override (drover-anvil--override override)))
     (unless (and (drover-supports-p session :requests) (drover-supports-p session :answer))
       (drover-anvil--refuse "%s's requests are answered in its own buffer" (drover-anvil-key-string session)))
     (drover-anvil--log "drover-session-answer" caller key "acting"
@@ -1634,25 +1787,34 @@ MCP Parameters:
                                      ((stringp decision) (drover-bound-line decision 20))
                                      (t "answers"))))
     (let ((id (drover-anvil--job "drover-session-answer" caller key :seconds 30)))
-      (drover-anvil--call
-       id #'drover-backend-call session :requests
-       (lambda (requests)
-         (drover-with-reporting "Anvil answer"
-           (drover-quietly
-             (drover-anvil--answer-requests id key requests request decision answers dismiss)))))
+      (drover-anvil--owned
+       id caller (drover-anvil--subject-session session) override
+       (lambda ()
+         (drover-anvil--call
+          id #'drover-backend-call session :requests
+          (lambda (requests)
+            (drover-with-reporting "Anvil answer"
+              (drover-quietly
+                (drover-anvil--answer-requests id key requests request decision answers dismiss)))))))
       (drover-anvil--answer id))))
 
 ;;;; Interrupting and archiving
 
-(defun drover-anvil--tool-interrupt (key)
+(defun drover-anvil--tool-interrupt (key &optional override)
   "Stop the running turn of the session KEY.
+A session that owns open work is interrupted by itself alone, or with
+OVERRIDE (see `drover-anvil--owned').
 
 MCP Parameters:
-  key - The session's key, as drover-sessions tells it"
+  key - The session's key, as drover-sessions tells it
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--session key))
-         (key (drover-session-key session)))
+         (key (drover-session-key session))
+         (override (drover-anvil--override override)))
     (if (not (drover-session-turn-active-p session))
         (drover-anvil--json `((outcome . "idle") (key . ,(drover-anvil-key-string session))
                               (note . "No turn runs")))
@@ -1660,36 +1822,48 @@ MCP Parameters:
         (drover-anvil--refuse "%s cannot be interrupted from here" (drover-anvil-key-string session)))
       (drover-anvil--log "drover-session-interrupt" caller key "acting" nil)
       (let ((id (drover-anvil--job "drover-session-interrupt" caller key :seconds 30)))
-        (drover-anvil--call id #'drover--call-confirming session :interrupt
-                            (lambda ()
-                              (drover-with-reporting "Anvil interrupt"
-                                (drover-anvil--done id `((outcome . "interrupted")
-                                                         (key . ,(drover-anvil--key-of key))))))
-                            (drover-anvil--else id))
+        (drover-anvil--owned
+         id caller (drover-anvil--subject-session session) override
+         (lambda ()
+           (drover-anvil--call id #'drover--call-confirming session :interrupt
+                               (lambda ()
+                                 (drover-with-reporting "Anvil interrupt"
+                                   (drover-anvil--done id `((outcome . "interrupted")
+                                                            (key . ,(drover-anvil--key-of key))))))
+                               (drover-anvil--else id))))
         (drover-anvil--answer id)))))
 
-(defun drover-anvil--tool-archive (key)
+(defun drover-anvil--tool-archive (key &optional override)
   "Archive the session KEY, and close its buffer, its conversation kept.
+A session that owns open work is archived by itself alone, or with
+OVERRIDE (see `drover-anvil--owned').
 
 MCP Parameters:
-  key - The session's key, as drover-sessions tells it"
+  key - The session's key, as drover-sessions tells it
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--session key))
-         (key (drover-session-key session)))
+         (key (drover-session-key session))
+         (override (drover-anvil--override override)))
     (unless (drover-archivable-p session)
       (drover-anvil--refuse "%s cannot be archived" (drover-anvil-key-string session)))
     (drover-anvil--log "drover-session-archive" caller key "acting" nil)
     (let ((id (drover-anvil--job "drover-session-archive" caller key :seconds 30)))
-      (drover-anvil--call id #'drover--archive-step session
-                          (lambda (ok &optional value)
-                            (drover-with-reporting "Anvil archive"
-                              (if (not ok)
-                                  (drover-anvil--fail id value)
-                                (drover-quietly
-                                  (drover--archive-finish session value))
-                                (drover-anvil--done id `((outcome . "archived")
-                                                         (key . ,(drover-anvil--key-of key))))))))
+      (drover-anvil--owned
+       id caller (drover-anvil--subject-session session) override
+       (lambda ()
+         (drover-anvil--call id #'drover--archive-step session
+                             (lambda (ok &optional value)
+                               (drover-with-reporting "Anvil archive"
+                                 (if (not ok)
+                                     (drover-anvil--fail id value)
+                                   (drover-quietly
+                                     (drover--archive-finish session value))
+                                   (drover-anvil--done id `((outcome . "archived")
+                                                            (key . ,(drover-anvil--key-of key))))))))))
       (drover-anvil--answer id))))
 
 ;;;; Prompts
@@ -1908,14 +2082,16 @@ events, the text is left for it to read."
   "Return how a prompt the session CALLER schedules names who scheduled it."
   (if caller (concat "agent " (drover-anvil--key-of caller)) "agent"))
 
-(defun drover-anvil--tool-schedule (key prompt when &optional argument)
+(defun drover-anvil--tool-schedule (key prompt when &optional argument override)
   "Have drover send PROMPT to the session KEY later.
 Once, recurring, or after an event: WHEN tells when, as the user's own
 scheduling reads it; ARGUMENT is what an event taking one concerns.
 The prompt joins the user's scheduled prompts, who sees and may cancel
 it, survives restarts, and is delivered out of every window.  For a
 session of another host, it joins that host's, which reads WHEN with
-its own clock, time zone and events; the caller may name its own.
+its own clock, time zone and events; the caller may name its own.  A
+session that owns open work has prompts scheduled by itself alone, or
+with OVERRIDE (see `drover-anvil--owned').
 
 MCP Parameters:
   key - The session's key, as drover-sessions tells it
@@ -1924,17 +2100,22 @@ MCP Parameters:
       \"every day 7:00\", \"every weekday 9am Europe/Paris\", \"every
       mon,wed,fri 18:00\", \"every 30m\", \"when turn ends\", \"after
       LABEL\" of an event drover knows, or an ISO 8601 time
-  argument - What the event concerns, for an event that takes one"
+  argument - What the event concerns, for an event that takes one
+  override - Why this call should act though another session owns the
+      work, after drover refused it naming the owner: the user is
+      asked to allow it, and drover logs it.  Never without a refusal"
   (drover-start)
   (require 'drover-schedule)
-  (let ((session (drover-anvil--session key)))
+  (let ((session (drover-anvil--session key))
+        (override (drover-anvil--override override)))
     (if (drover-session-host session)
-        (drover-anvil--schedule-there session prompt when argument)
-      (drover-anvil--schedule-here session prompt when argument))))
+        (drover-anvil--schedule-there session prompt when argument override)
+      (drover-anvil--schedule-here session prompt when argument override))))
 
-(defun drover-anvil--schedule-there (session prompt when argument)
+(defun drover-anvil--schedule-there (session prompt when argument override)
   "Have the host of SESSION, a peer's, schedule PROMPT for it, WHEN tells.
-ARGUMENT is what an event taking one concerns.  See
+ARGUMENT is what an event taking one concerns, OVERRIDE the reason the
+call gives to act on work another session owns.  See
 `drover-anvil--tool-schedule'."
   (unless (featurep 'drover-remote)
     (drover-anvil--refuse "%s runs on %s, and drover-remote-mode is off"
@@ -1951,27 +2132,31 @@ ARGUMENT is what an event taking one concerns.  See
                        (format "on %s, %s, %s" host
                                (if (stringp when) (drover-bound-line when 80) (drover-anvil--time (float-time when)))
                                (drover-anvil--prompt-note prompt)))
-    (setq id (drover-anvil--job "drover-schedule" caller key :seconds 60))
-    (drover-anvil--call
-     id #'drover-remote-schedule-later session when prompt argument (drover-anvil--by caller)
-     (lambda (result)
-       (drover-with-reporting "Anvil schedule"
-         (if-let* ((why (plist-get result :failure)))
-             (drover-anvil--fail id why)
-           (drover-anvil--done
-            id `((outcome . "scheduled")
-                 (id . ,(plist-get result :id))
-                 (key . ,(drover-anvil--key-of key))
-                 (host . ,host)
-                 (when . ,(plist-get result :when))
-                 (next . ,(drover-anvil--time (plist-get result :next)))
-                 (note . ,(format "The user sees it among %s's scheduled prompts, and may cancel it"
-                                  host))))))))
+    (setq id (drover-anvil--job "drover-schedule" caller key :seconds 90))
+    (drover-anvil--owned
+     id caller (drover-anvil--subject-session session) override
+     (lambda ()
+       (drover-anvil--call
+        id #'drover-remote-schedule-later session when prompt argument (drover-anvil--by caller)
+        (lambda (result)
+          (drover-with-reporting "Anvil schedule"
+            (if-let* ((why (plist-get result :failure)))
+                (drover-anvil--fail id why)
+              (drover-anvil--done
+               id `((outcome . "scheduled")
+                    (id . ,(plist-get result :id))
+                    (key . ,(drover-anvil--key-of key))
+                    (host . ,host)
+                    (when . ,(plist-get result :when))
+                    (next . ,(drover-anvil--time (plist-get result :next)))
+                    (note . ,(format "The user sees it among %s's scheduled prompts, and may cancel it"
+                                     host))))))))))
     (drover-anvil--answer id)))
 
-(defun drover-anvil--schedule-here (session prompt when argument)
+(defun drover-anvil--schedule-here (session prompt when argument override)
   "Schedule PROMPT for SESSION, of this host, when WHEN tells.
-ARGUMENT is what an event taking one concerns.  See
+ARGUMENT is what an event taking one concerns, OVERRIDE the reason the
+call gives to act on work another session owns.  See
 `drover-anvil--tool-schedule'."
   (let* ((caller (drover-anvil--caller))
          (key (drover-session-key session))
@@ -1982,22 +2167,26 @@ ARGUMENT is what an event taking one concerns.  See
                          (format "%s, %s" (if (stringp when) (drover-bound-line when 80)
                                             (drover-anvil--time (float-time when)))
                                  (drover-anvil--prompt-note prompt)))
-      (let ((job (condition-case err
-                     (drover-quietly
-                       (drover-schedule-for-session session when prompt
-                                                    (list :hidden t :by (drover-anvil--by caller))
-                                                    argument))
-                   (error
-                    (drover-anvil--log "drover-schedule" caller key "refused" (drover-error-message err))
-                    (drover-anvil--refuse "%s" (drover-error-message err))))))
-        (drover-anvil--log "drover-schedule" caller key "done" (plist-get job :id))
-        (drover-anvil--json
-         `((outcome . "scheduled")
-           (id . ,(plist-get job :id))
-           (key . ,(drover-anvil--key-of key))
-           (when . ,(drover-anvil--line (drover-schedule--when job) 200))
-           (next . ,(drover-anvil--time (plist-get job :due)))
-           (note . "The user sees it among the scheduled prompts, and may cancel it")))))))
+      (let ((id (drover-anvil--job "drover-schedule" caller key :seconds 60)))
+        (drover-anvil--owned
+         id caller (drover-anvil--subject-session session) override
+         (lambda ()
+           (let ((job (condition-case err
+                          (drover-quietly
+                            (drover-schedule-for-session session when prompt
+                                                         (list :hidden t :by (drover-anvil--by caller))
+                                                         argument))
+                        (error (drover-anvil--refuse-job id (drover-error-message err))
+                               nil))))
+             (when job
+               (drover-anvil--done
+                id `((outcome . "scheduled")
+                     (id . ,(plist-get job :id))
+                     (key . ,(drover-anvil--key-of key))
+                     (when . ,(drover-anvil--line (drover-schedule--when job) 200))
+                     (next . ,(drover-anvil--time (plist-get job :due)))
+                     (note . "The user sees it among the scheduled prompts, and may cancel it")))))))
+        (drover-anvil--answer id)))))
 
 (defun drover-anvil--tool-fire (event &optional text cancelled argument)
   "Tell drover the event EVENT happened, releasing the prompts waiting for it.
@@ -2787,34 +2976,34 @@ MCP Parameters:
      :description "Read one session by key: its link, status, model, what it waits for, the work its ended turn left running in the background, and the recap of its last turn (the user's last prompt, the agent's reply, the files it changed) and the pending requests' identifiers, choices and fields.  A question's field tells its header (title), its question (description) and the Markdown that comes before the question (body), with the whole body's length in body_cut when body is cut.")
     (drover-anvil--tool-create
      :id "drover-session-create"
-     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Returns its key, its link and what it runs (model, effort, provider); follow its turn with drover-session-wait.")
+     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Start one only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  Returns its key, its link and what it runs (model, effort, provider); follow its turn with drover-session-wait.  A session that would serve a task another session owns (its first prompt links the heading, or it works in the task's worktree) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-fork
      :id "drover-session-fork"
-     :description "Fork a session whole into a new session, unseen: the caller's own by default.  The fork holds the conversation so far.  Link it to an Org heading as its task (task), choose the agent it runs (agent, such as build or plan), and send it a prompt (prompt).  Returns its key and its link.  A harness that cannot fork is refused, and named; so is an agent it does not offer.")
+     :description "Fork a session whole into a new session, unseen: the caller's own by default.  Fork only when the user asks for a fork, or chose a fork in drover's list of items.  For other work you delegate, use a subagent.  The fork holds the conversation so far.  Link it to an Org heading as its task (task), choose the agent it runs (agent, such as build or plan), and send it a prompt (prompt).  Returns its key and its link.  A harness that cannot fork is refused, and named; so is an agent it does not offer.  A fork of a task another session owns (the task given, else its original's) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-task-start
      :id "drover-task-start"
-     :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory, branch and what it runs (model, effort, provider).  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.")
+     :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  Start a task only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory, branch and what it runs (model, effort, provider).  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.  A task another session owns (it served the task first, or took an open item of the heading) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-send
      :id "drover-session-send"
-     :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  Then wait for its turn with drover-session-wait.")
+     :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  Then wait for its turn with drover-session-wait.  A session that owns open work (an item it took, a task it served first) takes prompts from itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-wait
      :id "drover-session-wait" :read-only t
      :description "Wait until a session's turn ends or it needs the user (a permission or a question), with a timeout; answers the outcome, its status and the recap of the turn.  A turn that ended with work left running in the background (background, such as a subagent) ends once the session went on with that work's report.  Emacs never waits: the call does.  Never on the caller itself nor a session waiting on it.")
     (drover-anvil--tool-answer
      :id "drover-session-answer"
-     :description "Answer a session's pending question (answers by field key) or permission (decision once, always or reject), or dismiss it.")
+     :description "Answer a session's pending question (answers by field key) or permission (decision once, always or reject), or dismiss it.  A session that owns open work (an item it took, a task it served first) is answered by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-interrupt
      :id "drover-session-interrupt"
-     :description "Stop a session's running turn.")
+     :description "Stop a session's running turn.  A session that owns open work (an item it took, a task it served first) is interrupted by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-archive
      :id "drover-session-archive"
-     :description "Archive a session, closing its buffer; its conversation stays.")
+     :description "Archive a session, closing its buffer; its conversation stays.  A session that owns open work (an item it took, a task it served first) is archived by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-after
      :id "drover-session-after"
      :description "Have drover send a prompt to your own session after the next event it knows, such as opencode-restart or emacs-restart.  Use it when a step needs that event, such as tools that load only once the service restarts, then end your turn: the session carries on once it happened.  It asks for the event, as a prompt the user schedules does, and the user can cancel it.")
     (drover-anvil--tool-schedule
      :id "drover-schedule"
-     :description "Have drover send a session a prompt later: once (in 90m, tomorrow 7:00, an ISO 8601 time), recurring (every weekday 9am Europe/Paris, every 30m), when its running turn ends, or after an event drover knows.  A session of another host is scheduled there, which reads the time with its own clock and events.  It survives restarts, and the user may cancel it.")
+     :description "Have drover send a session a prompt later: once (in 90m, tomorrow 7:00, an ISO 8601 time), recurring (every weekday 9am Europe/Paris, every 30m), when its running turn ends, or after an event drover knows.  A session of another host is scheduled there, which reads the time with its own clock and events.  It survives restarts, and the user may cancel it.  A session that owns open work (an item it took, a task it served first) has prompts scheduled by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-fire
      :id "drover-schedule-fire"
      :description "Tell drover an event happened, by name, releasing the prompts waiting for it, with what happened; or that it will not happen, cancelling them.")

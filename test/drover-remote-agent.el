@@ -1003,6 +1003,17 @@ noted, and their cancellations."
                           (and (length> item 3) (natnump (aref item 3)) (list :id (aref item 3)))))
                 (plist-get args :items)))
        (funcall reply (list :ok t)))
+      ("item-take"
+       ;; Item N of the list of session ID was taken by the session the
+       ;; link TO names, as a piece handed over records it.
+       (require 'drover-items)
+       (require 'drover-remote-handoff)
+       (drover-changed-now)
+       (drover-items-set
+        (drover-index-session (cons 'fake (plist-get args :id)))
+        (list (list :id (plist-get args :n)
+                    :session (drover-remote-handoff--named (plist-get args :to) (plist-get args :title)))))
+       (funcall reply (list :ok t)))
       ("items"
        ;; The list of session ID as it keeps it: each item as
        ;; [NUMBER TITLE STATUS GOES PLACE SENT].

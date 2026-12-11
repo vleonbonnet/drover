@@ -1,0 +1,274 @@
+;;; drover-owners-test.el --- Tests for the owners of items and tasks  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Valentin Leon
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; One owner per item, on one host, through the tools of drover-anvil
+;; on the fake backend and the Org fixture of drover-items-test: each
+;; tool acting on a session that owns open work refused, the owner
+;; named, and acting with an override, logged; an item done, and the
+;; owner itself, acting; the first session serving a task owning it,
+;; and a start of the task, a session linking it and a fork of it
+;; refused.  test/drover-remote-owners-test.el checks the work other
+;; hosts hold.
+
+;;; Code:
+
+(require 'ert)
+(require 'drover-test-helpers)
+;; Their fixtures: the caller of the tools, an Org file of headings, a
+;; queue, the tool starting tasks waited for.
+(require 'drover-anvil-test)
+(require 'drover-anvil-task-test)
+(require 'drover-items-test)
+(require 'drover-owners)
+
+(defmacro drover-owners-test-with (sessions &rest body)
+  "Run BODY with the tools called by the fake session me, and SESSIONS more.
+me runs in `directory', its conversation conv-me, and was created
+first; links name the conversations of the fake engine.  The Org file
+of `drover-items-test-org' is visited, the prompt queue empty."
+  (declare (indent 1) (debug t))
+  `(drover-test-with-engines
+     (drover-test-register-engine 'fake :directory #'ignore)
+     (drover-items-test-with-org
+       (drover-anvil-test-with (cons (drover-test-session "me" :engine 'fake :engine-id "conv-me"
+                                                          :directory directory :status 'working :created 1.0)
+                                     ,sessions)
+                               "me"
+                               ,@body))))
+
+(defun drover-owners-test-other (&rest properties)
+  "Return the fake session other, of conversation conv-other, with PROPERTIES."
+  (apply #'drover-test-session "other" :engine 'fake :engine-id "conv-other" :status 'working :created 2.0
+         properties))
+
+(defun drover-owners-test-take ()
+  "Have the list of me hold item 1, open, which other took, and item 2, done, also its."
+  (drover-items-test-set '(((title . "Fix the cache key") (status . "open") (session . "fake/other"))
+                           ((title . "Old fix") (status . "done") (session . "fake/other")))))
+
+(defmacro drover-owners-test-as (caller &rest body)
+  "Run BODY with the tools called by the fake session CALLER, nil for none named."
+  (declare (indent 1) (debug t))
+  `(let ((anvil-server-request-meta (and ,caller (list (cons 'fake.session ,caller)))))
+     ,@body))
+
+(defun drover-owners-test-refusal (function &rest arguments)
+  "Return why the tool FUNCTION called with ARGUMENTS is refused."
+  (cadr (should-error (apply function arguments))))
+
+(defconst drover-owners-test-item
+  "[[agent-session:fake/conv-other][Session other]] owns item 1, “Fix the cache key” (open), of the list of [[agent-session:fake/conv-me][Session me]], as the session that took it"
+  "How a refusal names item 1 of the list of me, which other took.")
+
+(defun drover-owners-test-refused-p (why tool &rest owned)
+  "Return non-nil when WHY is the refusal of TOOL naming OWNED, in order."
+  (equal why (format "Refused: another session owns this open work, and only its owner acts on it: %s.  Tell the user which session owns it, or, if the user should let this call act on it anyway, call %s again with override, saying why: the user is asked to allow it"
+                     (string-join owned "; ") tool)))
+
+(defun drover-owners-test-logged (regexp)
+  "Return the line of the tools' log REGEXP matches, or nil."
+  (seq-find (lambda (line) (string-match-p regexp line)) (drover-anvil-test-log)))
+
+;;;; Items
+
+(ert-deftest drover-owners-test-send ()
+  "A prompt to a session owning an open item is refused, the owner named; its owner and an override send it."
+  (drover-owners-test-with (list (drover-owners-test-other))
+    (drover-owners-test-take)
+    (should (drover-owners-test-refused-p
+             (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on")
+             "drover-session-send" drover-owners-test-item))
+    ;; Nothing went, and the refusal is logged; item 2 is done, and owned no more.
+    (should-not (assq :submit drover-test-calls))
+    (should (drover-owners-test-logged "\tdrover-session-send\tcaller=fake/me\tsession=fake/other\trefused\tRefused: "))
+    ;; The owner prompts itself.
+    (drover-owners-test-as "other"
+      (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/other" "Note this")))
+                     "sent")))
+    ;; An override sends it, logged with its reason.
+    (should (equal (alist-get 'outcome (drover-anvil-test-json
+                                        (drover-anvil--tool-send "fake/other" "Go on" "The user asked me to")))
+                   "sent"))
+    (should (equal (seq-filter (lambda (call) (eq (car call) :submit)) (reverse drover-test-calls))
+                   '((:submit "other" "Note this") (:submit "other" "Go on"))))
+    (should (drover-owners-test-logged "\tdrover-session-send\tcaller=fake/me\tsession=fake/other\toverride\tThe user asked me to\\'"))
+    ;; A blank override is none; one that is no text is refused.
+    (should (drover-owners-test-refused-p
+             (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on" " ")
+             "drover-session-send" drover-owners-test-item))
+    (should (string-match-p "\\`override is the reason"
+                            (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on" t)))
+    ;; Its item done, it owns no open work: anyone prompts it.
+    (drover-items-test-set '(((id . 1) (title . "Fix the cache key") (status . "done"))))
+    (setq drover-test-calls nil)
+    (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/other" "Thanks")))
+                   "sent"))))
+
+(ert-deftest drover-owners-test-each-tool ()
+  "Answering, interrupting, archiving and scheduling for an owner are refused, and done with an override."
+  (drover-owners-test-with (list (drover-owners-test-other :directory directory))
+    (drover-anvil-test-with-schedule
+      ;; The queue's fixture names the engines anew: links name the fake one's.
+      (drover-test-register-engine 'fake :directory #'ignore)
+      (setq drover-anvil-test-requests '(("other" (:id "p" :kind permission :choices ("once" "always" "reject")))))
+      (drover-owners-test-take)
+      (dolist (call `((drover-session-answer ,#'drover-anvil--tool-answer "fake/other" "p" "once" nil nil)
+                      (drover-session-interrupt ,#'drover-anvil--tool-interrupt "fake/other")
+                      (drover-schedule ,#'drover-anvil--tool-schedule "fake/other" "Later." "in 1h" nil)
+                      (drover-session-archive ,#'drover-anvil--tool-archive "fake/other")))
+        (pcase-let ((`(,tool ,function . ,arguments) call))
+          (should (drover-owners-test-refused-p (apply #'drover-owners-test-refusal function arguments)
+                                                (symbol-name tool) drover-owners-test-item))))
+      ;; Nothing was done.
+      (should-not (seq-filter (lambda (call) (memq (car call) '(:answer :interrupt :archive))) drover-test-calls))
+      (should-not (drover-schedule--jobs))
+      ;; With an override, each acts.
+      (should (equal (alist-get 'outcome (drover-anvil-test-json
+                                          (drover-anvil--tool-answer "fake/other" "p" "once" nil nil "Approved by the user")))
+                     "answered"))
+      (should (equal (alist-get 'outcome (drover-anvil-test-json
+                                          (drover-anvil--tool-interrupt "fake/other" "The user said stop")))
+                     "interrupted"))
+      (should (equal (alist-get 'outcome (drover-anvil-test-json
+                                          (drover-anvil--tool-schedule "fake/other" "Later." "in 1h" nil "The user wants it")))
+                     "scheduled"))
+      (should (length= (drover-schedule--jobs) 1))
+      (should (equal (alist-get 'outcome (drover-anvil-test-json
+                                          (drover-anvil--tool-archive "fake/other" "The user is done with it")))
+                     "archived"))
+      (dolist (tool '("drover-session-answer" "drover-session-interrupt" "drover-schedule" "drover-session-archive"))
+        (should (drover-owners-test-logged (format "\t%s\tcaller=fake/me\tsession=fake/other\toverride\t" tool)))))))
+
+(ert-deftest drover-owners-test-unknown-caller ()
+  "A caller its client names not owns nothing: refused, told so."
+  (drover-owners-test-with (list (drover-owners-test-other))
+    (drover-owners-test-take)
+    (drover-owners-test-as nil
+      (should (string-search "only its owner acts on it (the caller is unknown: its client names no session, which owns nothing): "
+                             (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on"))))
+    (should-not (assq :submit drover-test-calls))))
+
+;;;; Tasks
+
+(ert-deftest drover-owners-test-task ()
+  "The first session serving a task owns it while it is open: driving it, or starting the task, is refused."
+  (drover-owners-test-with (list (drover-test-session "early" :engine 'fake :engine-id "conv-early" :created 10.0
+                                                      :updated 50.0 :status 'working)
+                                 (drover-test-session "late" :engine 'fake :engine-id "conv-late" :created 20.0
+                                                      :updated 90.0 :status 'working)
+                                 (drover-test-session "done" :engine 'fake :engine-id "conv-done" :created 5.0
+                                                      :status 'working))
+    (drover-task-note-session '(fake . "early") "H-TODO")
+    (drover-task-note-session '(fake . "late") "H-TODO")
+    (drover-task-note-session '(fake . "done") "H-DONE")
+    (let ((task "[[agent-session:fake/conv-early][Session early]] owns the task [[id:H-TODO][Fix the cache key]] (open), as the first session serving it"))
+      ;; Created first, whatever was active last.
+      (should (drover-owners-test-refused-p (drover-owners-test-refusal #'drover-anvil--tool-send "fake/early" "Go on")
+                                            "drover-session-send" task))
+      (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/late" "Go on")))
+                     "sent"))
+      ;; A task done is owned no more.
+      (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/done" "Go on")))
+                     "sent"))
+      ;; Starting the task again starts a session in its owner's place.
+      (should (drover-owners-test-refused-p
+               (cadr (should-error (drover-anvil-task-test-start "H-TODO")))
+               "drover-task-start" task))
+      (should (drover-owners-test-logged "\tdrover-task-start\tcaller=fake/me\tsession=-\trefused\tRefused: "))
+      ;; An override, or the owner, passes, and meets what the heading leaves open.
+      (should (string-match-p "neither a repository nor a folder"
+                              (cadr (should-error (drover-anvil-task-test-start "H-TODO" nil nil nil nil "Asked")))))
+      (drover-owners-test-as "early"
+        (should (string-match-p "neither a repository nor a folder"
+                                (cadr (should-error (drover-anvil-task-test-start "H-TODO"))))))
+      ;; A task nobody serves has no owner.
+      (should (string-match-p "neither a repository nor a folder"
+                              (cadr (should-error (drover-anvil-task-test-start "H-STARTED"))))))))
+
+(ert-deftest drover-owners-test-item-of-a-heading ()
+  "Starting the task of a heading an open item of which another session took is refused, that session named."
+  (drover-owners-test-with (list (drover-owners-test-other))
+    (drover-items-test-set '(((title . "Port it") (status . "open") (heading . "H-STARTED") (session . "fake/other"))))
+    (should (drover-owners-test-refused-p
+             (cadr (should-error (drover-anvil-task-test-start "H-STARTED")))
+             "drover-task-start"
+             "[[agent-session:fake/conv-other][Session other]] owns item 1, “Port it” (open), of the list of [[agent-session:fake/conv-me][Session me]], as the session that took it"))))
+
+(ert-deftest drover-owners-test-start-on-a-task ()
+  "A session whose first prompt links an owned task, and a fork of one, are refused; others start."
+  (drover-owners-test-with (list (drover-owners-test-other))
+    (drover-task-note-session '(fake . "other") "H-TODO")
+    (let ((task "[[agent-session:fake/conv-other][Session other]] owns the task [[id:H-TODO][Fix the cache key]] (open), as the first session serving it")
+          (forks nil))
+      (should (drover-owners-test-refused-p
+               (drover-owners-test-refusal #'drover-anvil--tool-create nil nil "Take [[id:H-TODO][the cache key]] on.")
+               "drover-session-create" task))
+      (should-not (assq :create drover-test-calls))
+      (should (equal (alist-get 'outcome (drover-anvil-test-json
+                                          (drover-anvil--tool-create nil nil "Take [[id:H-TODO][the cache key]] on."
+                                                                     nil nil nil nil nil nil "The user asked for it")))
+                     "started"))
+      (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-create nil nil "Look around.")))
+                     "started"))
+      (setf (alist-get 'fake drover--backends)
+            (append (list :fork-hidden (lambda (session then _else)
+                                         (push (drover-session-id session) forks)
+                                         (let ((fork (drover-test-session (format "fork-%d" (length forks))
+                                                                          :engine 'fake
+                                                                          :engine-id (format "conv-fork-%d" (length forks)))))
+                                           (setq drover-test-sessions (append drover-test-sessions (list fork)))
+                                           (drover-backend-changed 'fake)
+                                           (funcall then fork))))
+                    (alist-get 'fake drover--backends)))
+      ;; A fork linked to the task; the fork of the owner, whose task the fork serves.
+      (should (drover-owners-test-refused-p
+               (cadr (should-error (drover-anvil-task-test-answer (drover-anvil--tool-fork "fake/me" "H-TODO"))))
+               "drover-session-fork" task))
+      (should (drover-owners-test-refused-p
+               (cadr (should-error (drover-anvil-task-test-answer (drover-anvil--tool-fork "fake/other"))))
+               "drover-session-fork" task))
+      (should-not forks)
+      ;; The owner forks itself; an override forks.
+      (drover-owners-test-as "other"
+        (should (equal (alist-get 'outcome (drover-anvil-task-test-answer (drover-anvil--tool-fork))) "forked")))
+      (should (equal (alist-get 'outcome (drover-anvil-task-test-answer
+                                          (drover-anvil--tool-fork "fake/me" "H-TODO" nil nil "The user asked")))
+                     "forked"))
+      (should (equal forks '("me" "other"))))))
+
+(ert-deftest drover-owners-test-held ()
+  "What this host holds of a session's work, and of a heading's, as other hosts are told it."
+  (drover-owners-test-with (list (drover-owners-test-other))
+    (drover-owners-test-take)
+    (drover-task-note-session '(fake . "other") "H-TODO")
+    (let ((other (drover-owners-of-record (drover-find 'fake "other")))
+          (held nil))
+      (drover-owners-held (list :session other) (lambda (entries) (setq held entries)))
+      (should (equal (mapcar (lambda (entry) (list (plist-get entry :kind) (plist-get entry :number)
+                                                   (plist-get entry :heading) (plist-get entry :status)))
+                             held)
+                     '((item 1 nil open) (task nil "H-TODO" open))))
+      (should (seq-every-p (lambda (entry) (drover-owners-same-p (plist-get entry :owner) other)) held))
+      (drover-owners-held (list :headings '("H-TODO")) (lambda (entries) (setq held entries)))
+      (should (equal (mapcar (lambda (entry) (plist-get entry :kind)) held) '(task)))
+      (drover-owners-held (list :headings '("H-NONE-SUCH")) (lambda (entries) (setq held entries)))
+      (should-not held))))
+
+(provide 'drover-owners-test)
+;;; drover-owners-test.el ends here
