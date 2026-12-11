@@ -536,7 +536,7 @@ until BODY gives it a :fork-hidden."
 ;;;; Through Anvil
 
 (ert-deftest drover-anvil-task-test-registered ()
-  "The tools are registered with Anvil, under their names and arguments, override among them."
+  "The tools are registered with Anvil, under their names, arguments and descriptions."
   (drover-anvil-test-with (list (drover-test-session "a")) nil
     (drover-anvil-test-with-anvil
       (let* ((list (json-parse-string
@@ -562,7 +562,14 @@ until BODY gives it a :fork-hidden."
                                          (alist-get 'properties schema))
                                  #'string<)
                            arguments))
-            (should (equal (alist-get 'required schema) required)))))
+            (should (equal (alist-get 'required schema) required))))
+        ;; The tools starting a session say when to start one, and to delegate other work to a subagent.
+        (pcase-dolist (`(,name . ,when)
+                       '(("drover-session-create" . "Start one only when the user asks for a new session, or chose a new session in drover's list of items.")
+                         ("drover-task-start" . "Start a task only when the user asks for a new session, or chose a new session in drover's list of items.")
+                         ("drover-session-fork" . "Fork only when the user asks for a fork, or chose a fork in drover's list of items.")))
+          (let ((description (alist-get 'description (seq-find (lambda (tool) (equal (alist-get 'name tool) name)) tools))))
+            (should (string-search (concat when "  For other work you delegate, use a subagent.") description)))))
       ;; A refusal reads as the tool's error, the harness named.
       (should (string-match-p "fake/a cannot be forked: its harness, Fake, forks no session"
                               (drover-anvil-test-tool-text
