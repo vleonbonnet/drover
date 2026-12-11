@@ -1029,24 +1029,6 @@ or a change told that was lost."
                    15))
           (should (eq (drover-remote--peer-state peer) 'open)))))))
 
-(ert-deftest drover-remote-items-test-capability-told-later ()
-  "A side list drawn before its session's host told that it keeps lists shows the list once it does.
-As a host running an older drover, updated while the list shows."
-  (drover-remote-items-test-with
-      '("DROVER_AGENT_CAPS=actions,bye,grant,mirror,unsent,search,clone,new,task,jobs,opts")
-    (drover-remote-items-test-give)
-    (drover-remote-items-test-with-view
-      (drover-items)
-      (should (string-prefix-p "agent runs an older drover" (car (drover-items-test-lines))))
-      ;; Updated, it greets again, and tells the capability.
-      (drover-remote-test-command "caps" :caps (vconcat drover-remote-capabilities))
-      (drover-remote-test-command "restart")
-      (should (drover-remote-test-wait
-               (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "items"))))
-      (should (drover-remote-test-wait
-               (lambda () (equal (nth 0 (drover-items-test-lines)) "o   1 Cache key"))
-               15)))))
-
 (ert-deftest drover-remote-items-test-older-side-list ()
   "A side list an older drover made of another host's session shows its list.
 That drover kept no key of the list of such a session: the buffer,
@@ -1448,35 +1430,6 @@ told again, the user asking nothing."
                                                  #'drover-anvil--tool-items-set [] "remote:agent/fake/s2")))))))
 
 ;;;; An older peer
-
-(ert-deftest drover-remote-items-test-older-peer ()
-  "A host whose drover keeps no list for others is asked nothing, and named, with what to do."
-  (drover-remote-items-test-with
-      '("DROVER_AGENT_CAPS=actions,bye,grant,mirror,unsent,search,clone,new,task,jobs,opts")
-    (should-not (drover-remote--capable-p (drover-remote--peer "agent") "items"))
-    (let ((session (drover-remote-items-test-session))
-          (why "agent runs an older drover, which keeps no list of items for other hosts: update it there"))
-      ;; Its sessions are listed and acted on as before; nothing of their lists is asked.
-      (should (equal (drover-remote-items-refusal session) why))
-      (let ((answer nil))
-        (drover-remote-items-read session (lambda (result) (setq answer result)))
-        (should (equal answer (list :failure why))))
-      ;; The side list says so.
-      (drover-remote-items-test-with-view
-        (drover-items)
-        ;; On as many lines as it takes: nothing of the advice is cut.
-        (should (equal (drover-items-test-shown) "· Session s0"))
-        (should (length> (drover-items-test-lines) 2))
-        (should (equal (string-join (drover-items-test-lines) " ") why))
-        (with-current-buffer (drover-items-test-view)
-          (should (equal (cadr (should-error (drover-items-apply) :type 'user-error)) why))))
-      (should (equal (cadr (should-error (drover-remote-items-set-goes session 1 'fork) :type 'user-error)) why))
-      ;; Both tools refuse it by name.
-      (dolist (refusal (list (cadr (should-error (drover-anvil--tool-items "remote:agent/fake/s0")))
-                             (cadr (should-error (drover-anvil--tool-items-set
-                                                  (vector '((title . "A") (status . "open")))
-                                                  "remote:agent/fake/s0")))))
-        (should (equal refusal (concat "remote:agent/fake/s0 runs on agent, which keeps its list: " why)))))))
 
 (provide 'drover-remote-items-test)
 ;;; drover-remote-items-test.el ends here

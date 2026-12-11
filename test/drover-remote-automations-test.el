@@ -101,7 +101,7 @@ PREDICATE is called with the views told; by default, some are."
   (drover-remote-automations-test-with "read"
     (let ((changes 0)
           (peer (drover-remote--peer "agent")))
-      (should (drover-remote--capable-p peer "automations"))
+      (should (member "automations" (drover-remote--peer-caps peer)))
       (should-not (drover-remote-automations-views))
       (let ((drover-automations-changed-hook (list (lambda () (cl-incf changes)))))
         (drover-remote-automations-test-read)
@@ -334,7 +334,7 @@ PREDICATE is called with the views told; by default, some are."
         (should (equal (drover-remote-automations-test-kept) '(("aut_new1" "active" "Watch the build"))))))))
 
 (ert-deftest drover-remote-automations-test-later ()
-  "Every peer's automations are gathered once, a peer away or an older one told so."
+  "Every peer's automations are gathered once."
   (drover-remote-automations-test-with "read"
     (let ((answer nil))
       (drover-remote-automations-later (lambda (hosts) (setq answer hosts)))
@@ -342,18 +342,7 @@ PREDICATE is called with the views told; by default, some are."
       (should (length= answer 1))
       (should (equal (plist-get (car answer) :host) "agent"))
       (should (equal (mapcar (lambda (view) (plist-get view :id)) (plist-get (car answer) :automations))
-                     '("aut_a" "aut_b")))
-      ;; An older drover tells none.
-      (setq answer nil)
-      (cl-letf* ((tells (symbol-function 'drover-remote--capable-p))
-                 ((symbol-function 'drover-remote--capable-p)
-                  (lambda (peer capability)
-                    (and (not (equal capability "automations")) (funcall tells peer capability)))))
-        (drover-remote-automations-later (lambda (hosts) (setq answer hosts)))
-        (should (string-match-p "older drover" (plist-get (car answer) :failure)))
-        ;; Nor is it asked as the list reads them.
-        (drover-remote-automations-refresh)
-        (should-not (plist-get (gethash "agent" drover-remote-automations--peers) :asked))))))
+                     '("aut_a" "aut_b"))))))
 
 (provide 'drover-remote-automations-test)
 ;;; drover-remote-automations-test.el ends here

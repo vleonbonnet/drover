@@ -298,7 +298,6 @@ it told is no longer what is held."
   "Return non-nil when PEER tells this host its automations now."
   (and (eq (drover-remote--peer-state peer) 'open)
        (not (drover-remote--viewer-p peer))
-       (drover-remote--capable-p peer "automations")
        (not (eq (drover-remote--peer-granted peer) 'none))))
 
 ;;;###autoload
@@ -395,8 +394,7 @@ deleting and replacing full access."
      ((not peer) (format "%s is not a peer" name))
      ((not (eq (drover-remote--peer-state peer) 'open))
       (format "%s is not connected" (drover-remote--label peer)))
-     ((not (drover-remote--capable-p peer "automations"))
-      (format "%s runs an older drover, which tells no automations: update it" (drover-remote--label peer)))
+     ((drover-remote--viewer-p peer) (format "%s owns no sessions" (drover-remote--label peer)))
      ((and level (not (drover-remote--allows-p (or (drover-remote--peer-granted peer) 'read) level)))
       (format "%s grants this host %s access" (drover-remote--label peer)
               (or (drover-remote--peer-granted peer) "read"))))))
@@ -467,7 +465,7 @@ none.  A peer has SECONDS, by default `drover-remote-request-timeout',
 to answer.  Return a function stopping the asking, after which CALLBACK
 is not called."
   (drover-remote-schedule-gather
-   (list :op "automations") "automations" "it runs an older drover, which tells no automations"
+   (list :op "automations")
    :automations
    (lambda (name reply offset)
      (if (vectorp (plist-get reply :au))

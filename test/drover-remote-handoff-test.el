@@ -465,7 +465,7 @@ its lines go as written, as before."
                    (mapcar (lambda (job) (list (plist-get job :p) (plist-get job :st)))
                            (plist-get (car (drover-remote--wait peer (list :op "jobs") 10)) :jobs)))))
       ;; The host tells that it does so.
-      (should (drover-remote--capable-p peer "handoff-lines"))
+      (should (member "handoff-lines" (drover-remote--peer-caps peer)))
       (should (string-prefix-p "Hand the piece quoted above off to a fresh session:\n" (drover-remote-handoff-test-instruction)))
       ;; A session started with a prompt: its lines replaced before it takes the prompt.
       (pcase-let ((`(,reply ,error) (drover-remote--wait peer (list :op "new" :id "phone-n1" :b "fake" :e "fake"
@@ -547,7 +547,7 @@ first copy; a request naming no session works as before."
     (let ((peer (drover-remote--peer "agent"))
           (s1 ["fake" "s1"])
           (sent (lambda () (mapcar (lambda (call) (nth 2 call)) (drover-remote-test-calls "send")))))
-      (should (drover-remote--capable-p peer "jobs-handoff"))
+      (should (member "jobs-handoff" (drover-remote--peer-caps peer)))
       ;; A session of the host keeping the queue, quoted in a prompt for another of its sessions.
       (drover-remote-handoff-test-model "1")
       (pcase-let ((`(,reply ,error)
@@ -724,28 +724,6 @@ the third, its peer, the request `handoff', once the prompt went."
       (should (string-match-p "has read access" told))
       (should-not (drover-remote-handoff-test-notices))
       (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil))))))
-
-(ert-deftest drover-remote-handoff-test-older-peer ()
-  "A host whose drover notes no piece handed over is asked nothing, and named, with what to do."
-  (drover-remote-handoff-test-with
-      '("DROVER_AGENT_CAPS=actions,bye,grant,mirror,unsent,search,clone,new,task,jobs,opts,items")
-    (let ((s0 (drover-remote-items-test-session))
-          (why "agent runs an older drover, which notes no piece handed over for other hosts: update it there"))
-      (should-not (drover-remote--capable-p (drover-remote--peer "agent") "handoff"))
-      (should (equal (drover-remote-handoff-refusal s0) why))
-      (drover-handoff-over (list (cons s0 "A piece.")) (drover-find 'fake "t") "Session t")
-      (should (equal (drover-remote-items-test-told "is not told")
-                     (concat "Session s0 is not told its piece went to Session t: " why)))
-      ;; An agent giving an item its session is refused too, rather than have it dropped unsaid.
-      (let ((refusal (cadr (should-error
-                            (drover-anvil--tool-items-set
-                             (vector '((title . "With a session") (status . "open") (session . "fake/t")))
-                             "remote:agent/fake/s0" :json-false)))))
-        (should (equal refusal (concat "remote:agent/fake/s0 runs on agent, which keeps its list: " why))))
-      ;; Without one, its items go as before.
-      (should (drover-remote-items-test-tool #'drover-anvil--tool-items-set
-                                             (vector '((title . "Plain") (status . "open")))
-                                             "remote:agent/fake/s0" :json-false)))))
 
 (ert-deftest drover-remote-handoff-test-session-of-an-item-given ()
   "An agent here gives an item of another host's list its session: named there by its link, its host told."

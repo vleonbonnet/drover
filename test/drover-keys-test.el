@@ -620,20 +620,20 @@ those of its sessions needing you are spared."
       (should (= asked 1)))))
 
 (ert-deftest drover-keys-test-goal-of-other-hosts ()
-  "G applies to a session of another host running goals for this one, connected.
+  "G applies to a session of another host, connected.
 That host runs the session's goal, as `drover-goal' asks it."
   (drover-keys-test-with (list (drover-test-session "here")
                                (drover-test-session "there" :host "core"))
     (let ((capable nil)
           (asked nil))
-      (cl-letf (((symbol-function 'drover-remote-host-capable-p)
-                 (lambda (name capability) (push (list name capability) asked) capable)))
+      (cl-letf (((symbol-function 'drover-remote-host-open-p)
+                 (lambda (name) (push name asked) capable)))
         (drover-keys-test-in 'view "here"
           (should (member "G" (drover-keys-test-apt 'drover-dispatch))))
         (should-not asked)
         (drover-keys-test-in 'view "there"
           (should-not (member "G" (drover-keys-test-apt 'drover-dispatch))))
-        (should (member '("core" "goals") asked))
+        (should (member "core" asked))
         (setq capable t)
         (drover-keys-test-in 'view "there"
           (should (member "G" (drover-keys-test-apt 'drover-dispatch))))))))

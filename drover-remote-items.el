@@ -981,8 +981,6 @@ A line.  With ACTION, why it cannot be changed so.  See
         (label (drover-remote-items--key-label key)))
     (cond
      ((not peer) (format "%s is not a peer of this host" label))
-     ((not (drover-remote--capable-p peer "items"))
-      (format "%s runs an older drover, which keeps no list of items for other hosts: update it there" label))
      ((not (eq (drover-remote--peer-state peer) 'open)) (format "%s is not connected" label))
      ((and action (not (drover-remote--allows-p (or (drover-remote--peer-granted peer) 'read) "send")))
       (format "%s grants this host %s access" label (or (drover-remote--peer-granted peer) "read"))))))

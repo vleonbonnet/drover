@@ -1046,11 +1046,7 @@ restart of the host's remote layer, its counters rising."
     (drover-remote--note-ops peer '(fake . "a") '(:ops ["send"]))
     (should (equal (drover-remote--refusal peer session "fork") "core does not fork it"))
     (should (equal (drover-remote--refusal peer session "withdraw") "core does not take back the prompts it holds unsent"))
-    (should (equal (drover-remote--refusal peer session "summarize") "core does not summarize it anew"))
-    ;; An owner of an older drover is told to update.
-    (setf (drover-remote--peer-caps peer) '("actions"))
-    (should (equal (drover-remote--refusal peer session "compact")
-                   "core runs an older drover, which does not compact its sessions for other hosts: update it"))))
+    (should (equal (drover-remote--refusal peer session "summarize") "core does not summarize it anew"))))
 
 (ert-deftest drover-remote-test-await-record ()
   "A record awaited is given once it arrives, or fails in time or as its peer closes."
@@ -1123,24 +1119,6 @@ restart of the host's remote layer, its counters rising."
       (drover-remote-test-wait (lambda () (drover-session-brief (drover-remote-test-session "s0"))))
       (should (equal (drover-session-brief (drover-remote-test-session "s0")) "Done: summarized on the agent")))))
 
-(ert-deftest drover-remote-test-session-ops-older-owner ()
-  "An owner of an older drover forks, compacts, gives back and summarizes nothing for a peer, which says to update it."
-  (drover-remote-test-with nil
-    (drover-remote-test-start-full dir "DROVER_AGENT_CAPS=actions,bye,grant")
-    (drover-remote-test-command "sessions" :n 1)
-    (drover-remote-test-command "pending" :id "s0" :texts ["Held"])
-    (drover-remote-test-synced 1)
-    (let ((session (drover-remote-test-session "s0")))
-      (should (drover-supports-p session :send))
-      (should (string-match-p "runs on agent: agent runs an older drover, which does not fork its sessions"
-                              (drover-fork-refusal session)))
-      (should (string-match-p "older drover, which does not compact"
-                              (cadr (should-error (drover-compact session) :type 'user-error))))
-      (should (zerop (drover-pending-prompts session)))
-      (should (string-match-p "older drover, which does not summarize"
-                              (drover-unsupported-reason session :summarize)))
-      (should (zerop (drover-summarize (list session)))))))
-
 (ert-deftest drover-remote-test-opts-and-dirs ()
   "A peer reads a session's options and this host's directories, and applies options."
   (drover-remote-test-with nil
@@ -1194,7 +1172,7 @@ restart of the host's remote layer, its counters rising."
           (peer nil))
       (drover-remote-test-connect registration)
       (setq peer (drover-remote--peer "agent"))
-      (should (drover-remote--capable-p peer "jobs"))
+      (should (member "jobs" (drover-remote--peer-caps peer)))
       (drover-remote-test-command "sessions" :n 2)
       (drover-remote-test-synced 2)
       (pcase-let ((`(,reply ,error) (drover-remote--wait peer (list :op "jobs" :follow t) 10)))
@@ -1247,7 +1225,7 @@ restart of the host's remote layer, its counters rising."
           (outcome nil))
       (drover-remote-test-connect registration)
       (setq peer (drover-remote--peer "agent"))
-      (should (drover-remote--capable-p peer "jobs-when"))
+      (should (member "jobs-when" (drover-remote--peer-caps peer)))
       (drover-remote-test-command "sessions" :n 2)
       (drover-remote-test-synced 2)
       (setq session (drover-remote--peer-session peer '(fake . "s1")))
@@ -1602,7 +1580,7 @@ work is read once its turn ends."
       (should (equal (drover-session-changes (of "s1")) '(4 1 2))))))
 
 (ert-deftest drover-remote-test-review ()
-  "The changes of another host's session come from it, bounded; an older one says it tells none."
+  "The changes of another host's session come from it, bounded."
   (drover-remote-test-with nil
     (drover-remote-test-connect (drover-remote-test-start-agent dir))
     (drover-remote-test-command "sessions" :n 2)
@@ -1659,23 +1637,13 @@ work is read once its turn ends."
                                                                             :scope "turn" :path path)
                                                                  10)))
                 (should-not reply)
-                (should (member error '("not a file of its directory" "no such file there now")))))
-            ;; A host whose drover sends no file: said so.
-            (setf (drover-remote--peer-caps peer) (remove "file" (drover-remote--peer-caps peer)))
-            (should (string-match-p "older drover"
-                                    (plist-get (drover-backend-call session :read-file 'turn "src/a.el")
-                                               :failure)))
-            (setf (drover-remote--peer-caps peer) (cons "file" (drover-remote--peer-caps peer)))))
+                (should (member error '("not a file of its directory" "no such file there now")))))))
         ;; Past the limit, the owner sends the counts alone, and says so.
         (drover-remote-test-command "review-set" :lines 250000)
         (fetch 'turn)
         (should-not (plist-get (car (plist-get review :files)) :patch))
         (should (equal (plist-get (car (plist-get review :files)) :additions) 250000))
-        (should (seq-some (lambda (note) (string-match-p "cut past" note)) (plist-get review :notes)))
-        ;; A host whose drover tells no changes: said so, on one line.
-        (let ((peer (drover-remote--peer "agent")))
-          (setf (drover-remote--peer-caps peer) (remove "review" (drover-remote--peer-caps peer))))
-        (should (string-match-p "older drover" (plist-get (fetch 'turn) :failure)))))))
+        (should (seq-some (lambda (note) (string-match-p "cut past" note)) (plist-get review :notes)))))))
 
 (ert-deftest drover-remote-test-aged-sessions ()
   "A session another host aged past its `drover-history-days' comes as an older one.
@@ -2350,18 +2318,6 @@ leading back to what holds it would print it again from each."
       (drover-remote-test-wait (lambda () (drover-remote-test-calls "send")))
       (should (equal (car (drover-remote-test-calls "send")) '("send" "gone1" "Back to it"))))))
 
-(ert-deftest drover-remote-test-send-to-archived-older-owner ()
-  "Another host's archived sessions take no prompt from here when its drover does not take one for them."
-  (drover-remote-test-with nil
-    (drover-remote-test-start-full dir "DROVER_AGENT_CAPS=actions,bye,grant")
-    (drover-remote-test-command "sessions" :n 1)
-    (drover-remote-test-synced 1)
-    (let ((gone (drover-remote-test-archived "gone1")))
-      (should (drover-supports-p (drover-remote-test-session "s0") :send))
-      (should-not (drover-archived-takes-prompt-p gone))
-      (should (string-match-p "older drover" (drover-remote--refusal (drover-remote--peer "agent") gone "send")))
-      (should-not (drover-prompt--archived-targets (drover-prompt--target-sessions))))))
-
 (ert-deftest drover-remote-test-build-and-go-there ()
   "Build switches another host's session to its build agent there, then sends Go ahead."
   (drover-remote-test-with nil
@@ -2735,18 +2691,6 @@ The choices offered go to `offered', as their names."
                                                                (plist-get (drover-remote-test-command "history" :peer "viewer")
                                                                           :events)))))))
 
-(ert-deftest drover-remote-test-older-peer-read-only ()
-  "A peer running an older drover keeps listing its sessions here, actions disabled with a note."
-  (drover-remote-test-with nil
-                           (let ((process-environment (append '("DROVER_AGENT_ACCESS=full" "DROVER_AGENT_OLD=1") process-environment)))
-                             (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-                           (drover-remote-test-command "sessions" :n 3)
-                           (drover-remote-test-synced 3)
-                           (let ((session (drover-remote-test-session "s2")))
-                             (should-not (drover-supports-p session :mark-seen))
-                             (should (string-match-p "older drover" (cadr (should-error (drover-mark-seen session) :type 'user-error))))
-                             (should (string-match-p "older drover" (drover-remote--refusal (drover-remote--peer "agent")))))))
-
 (ert-deftest drover-remote-test-action-survives-a-drop ()
   "An action whose stream breaks before its answer is asked again, and performed once."
   (drover-remote-test-with nil
@@ -2995,12 +2939,30 @@ open.  Batch Emacs reads processes anyway, so the test counts the runs."
     (cl-letf (((symbol-function 'drover-remote--send) (lambda (_connection message) (push message sent))))
       (drover-remote--greeted peer nil (list :caps (vconcat drover-remote-capabilities)))
       (should (equal (drover-remote--peer-caps peer) drover-remote-capabilities))
-      (should (drover-remote--capable-p peer "queued"))
+      (should (member "queued" (drover-remote--peer-caps peer)))
       (drover-remote--greeted peer nil (list :caps (vconcat (list 1 (make-string 500000 ?x) "actions")
                                                             (make-list 1000 "more"))))
       (should (equal (car (drover-remote--peer-caps peer)) "actions"))
       (should (= (length (drover-remote--peer-caps peer)) (- drover-remote-capabilities-limit 2))))
     (should (equal (plist-get (car sent) :t) "grant"))))
+
+(ert-deftest drover-remote-test-older-host-refused ()
+  "A host whose drover tells fewer capabilities than this one is refused until updated.
+Every host updates from the same drover, so nothing is asked of a host
+running an older one, and its error names what it lacks.  A viewer
+telling fewer, as a phone does, is kept (see
+`drover-task-remote-test-headings-third-peer')."
+  (with-environment-variables (("DROVER_AGENT_ACCESS" "full") ("DROVER_AGENT_CAPS" "actions,bye,grant"))
+    (drover-remote-test-with nil
+      (setopt drover-remote-peers `(("agent" :dial t :local ,(drover-remote-test-start-agent dir))))
+      (drover-remote-mode 1)
+      (let ((peer (drover-remote--peer "agent")))
+        (should (drover-remote-test-wait (lambda () (drover-remote--peer-error peer)) 20))
+        (should (string-match-p "\\`agent runs an older drover, without .* more: update it there\\'"
+                                (drover-remote--peer-error peer)))
+        (drover-remote-test-settle 0.5)
+        (should-not (eq (drover-remote--peer-state peer) 'open))
+        (should-not (drover-remote-test-remote))))))
 
 (ert-deftest drover-remote-test-restart-keeps-rows ()
   "A peer restarting its remote layer says so: its rows stay, it greets again, and a snapshot of its new epoch comes."
@@ -3633,15 +3595,7 @@ said so, and files of no proper name are refused there."
         (drover-remote--act "agent" "send" session (list :text "Bad" :files [["../up.txt" "eA=="]])
                             (lambda (&rest _) (setq outcome t)) (lambda (why) (setq outcome why)))
         (drover-remote-test-wait (lambda () outcome))
-        (should (equal outcome "agent: a file of no name, or of a name taken")))
-      ;; A host whose drover takes no file: all go as text, said so.
-      (let ((peer (drover-remote--peer "agent"))
-            (warned nil))
-        (setf (drover-remote--peer-caps peer) (remove "attach" (drover-remote--peer-caps peer)))
-        (cl-letf (((symbol-function 'drover-warn)
-                   (lambda (format-string &rest args) (push (apply #'format format-string args) warned))))
-          (drover-prompt--deliver session nil "Older" nil (list (car attachments))))
-        (should (equal warned '("1 attachment went to Session s1 as text only: agent runs an older drover, which takes no file")))))))
+        (should (equal outcome "agent: a file of no name, or of a name taken"))))))
 
 (ert-deftest drover-remote-test-startable ()
   "A host offers its peers the new sessions it can start: its backends' own, its user's choices.
@@ -3769,30 +3723,6 @@ It goes once the buffer can take it: never lost, said so once."
         (drover-remote-test-command "blocker" :id "s1")
         (drover-remote-test-wait (lambda () (drover-remote-test-calls "send")) 20)
         (should (equal (nth 2 (car (drover-remote-test-calls "send"))) "after the draft, please"))))))
-
-(ert-deftest drover-remote-test-send-to-a-draft-older-viewer ()
-  "A viewer of an older drover, told nothing queued in the answer, gets a note saying the prompt waits."
-  (skip-unless (drover-remote-test--ptys-p))
-  (let ((drover-remote-capabilities (remove "queued" drover-remote-capabilities)))
-    (drover-remote-test-with nil
-      (drover-remote-test-start-full dir "DROVER_AGENT_LINKABLE=1")
-      (drover-remote-test-command "sessions" :n 2)
-      (drover-remote-test-command "terminal" :id "s1")
-      (drover-remote-test-command "blocker" :id "s1" :why "a draft is in its input")
-      (drover-remote-test-synced 2)
-      (let ((session (drover-remote-test-session "s1"))
-            (messages nil))
-        (cl-letf (((symbol-function 'message)
-                   (lambda (format-string &rest args)
-                     (when format-string (push (apply #'format format-string args) messages)))))
-          (funcall (drover-backend-property 'remote:agent :send) session "after the draft, please" nil)
-          (drover-remote-test-wait (lambda () (seq-some (lambda (text) (string-match-p "queued there" text)) messages)))
-          (should (seq-some (lambda (text)
-                              (string-search "Session s1 on agent cannot take a prompt now (a draft is in its input): it goes once it can, queued there"
-                                             text))
-                            messages))
-          (drover-remote-test-settle 0.5)
-          (should-not (drover-remote-test-calls "send")))))))
 
 (ert-deftest drover-remote-test-send-to-a-draft-unlinked ()
   "A prompt for another host's session that cannot take it, its conversation not known yet, is refused.
@@ -4088,27 +4018,6 @@ from: its silence counted the time this Emacs could not hear it."
         (should (eq (buffer-local-value 'major-mode view) 'drover-remote-session-mode))
         (should (string-match-p "read access" (buffer-local-value 'drover-remote--note view)))
         (should-not (drover-remote-test-calls "open"))
-        (kill-buffer view)))))
-
-(ert-deftest drover-remote-test-mirror-older-peer ()
-  "A peer whose drover shares no terminal shows its sessions as it tells them, saying why."
-  (drover-remote-test-with nil
-    (let ((process-environment (append '("DROVER_AGENT_ACCESS=full" "DROVER_AGENT_CAPS=actions,bye,grant")
-                                       process-environment)))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (drover-remote-test-command "sessions" :n 2)
-    (drover-remote-test-command "terminal" :id "s1")
-    (drover-remote-test-synced 2)
-    (drover-remote-test-wait (lambda () (drover-remote--peer-granted (drover-remote--peer "agent"))))
-    (save-window-excursion
-      (let ((view (drover-remote-test-open "s1")))
-        (should (eq (buffer-local-value 'major-mode view) 'drover-remote-session-mode))
-        (should (string-match-p "older drover" (buffer-local-value 'drover-remote--note view)))
-        (with-current-buffer view
-          (should (search-forward "Terminal" nil t)))
-        (should-not (drover-remote-test-shares))
-        ;; Its actions still work.
-        (should (drover-supports-p (drover-remote-test-session "s1") :rename))
         (kill-buffer view)))))
 
 (ert-deftest drover-remote-test-mirror-fast-output ()
@@ -4614,16 +4523,38 @@ The directories are its host's, which its service lists through the relay."
           (drover-remote-test-shows buffer "Echo: reopened")
           (kill-buffer buffer))))))
 
-(ert-deftest drover-remote-test-oc-older-peer ()
-  "A peer whose drover relays no OpenCode service shows its OpenCode sessions as it tells them, saying why."
+(ert-deftest drover-remote-test-mirror-not-offered ()
+  "A host not set up to share its terminals shows its sessions as it tells them, saying why."
+  (drover-remote-test-with nil
+    (with-environment-variables (("DROVER_AGENT_ACCESS" "full")
+                                 ("DROVER_AGENT_CAPS" (string-join (remove "mirror" drover-remote-capabilities) ",")))
+      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-command "terminal" :id "s1")
+    (drover-remote-test-synced 2)
+    (drover-remote-test-wait (lambda () (drover-remote--peer-granted (drover-remote--peer "agent"))))
+    (save-window-excursion
+      (let ((view (drover-remote-test-open "s1")))
+        (should (eq (buffer-local-value 'major-mode view) 'drover-remote-session-mode))
+        (should (equal (buffer-local-value 'drover-remote--note view) "agent shares no terminal"))
+        (with-current-buffer view
+          (should (search-forward "Terminal" nil t)))
+        (should-not (drover-remote-test-shares))
+        ;; Its actions still work.
+        (should (drover-supports-p (drover-remote-test-session "s1") :rename))
+        (kill-buffer view)))))
+
+(ert-deftest drover-remote-test-oc-not-offered ()
+  "A host not relaying an OpenCode service shows its OpenCode sessions as it tells them, saying why."
   (drover-remote-test-with nil
     (drover-remote-test-with-oc
-      (drover-remote-test-start-oc dir "full" "DROVER_AGENT_CAPS=actions,bye,grant,mirror")
+      (drover-remote-test-start-oc dir "full" (concat "DROVER_AGENT_CAPS="
+                                                      (string-join (remove "opencode" drover-remote-capabilities) ",")))
       (save-window-excursion
         (drover-open (drover-remote-test-oc-session "ses_a"))
         (let ((view (window-buffer (selected-window))))
           (should (eq (buffer-local-value 'major-mode view) 'drover-remote-session-mode))
-          (should (string-match-p "older drover" (buffer-local-value 'drover-remote--note view)))
+          (should (string-match-p "agent relays no OpenCode service" (buffer-local-value 'drover-remote--note view)))
           (should-not (opencode-service-get "agent"))
           (should-not (drover-remote-test-oc-requests))
           (kill-buffer view))))))
@@ -4767,28 +4698,6 @@ too, are listed here once it is connected."
       (should (equal (cdr (assq 'remote:agent (plist-get result :failed)))
                      "OpenCode: its index is broken")))))
 
-(ert-deftest drover-remote-test-search-older-peer ()
-  "A peer whose drover searches nothing for others is left out of the search, silently."
-  (drover-remote-test-with nil
-    (drover-remote-test-start-searching dir "DROVER_AGENT_CAPS=actions,bye,grant,mirror,opencode")
-    (let ((result (drover-remote-test-search "capybara")))
-      (should-not (plist-get result :sessions))
-      (should-not (plist-get result :failed))
-      (should-not (drover-remote-test-calls "search")))))
-
-(ert-deftest drover-remote-test-search-phrase-peer ()
-  "A peer whose drover searches a phrase is sent a query of one term, and no other, saying why."
-  (skip-unless (executable-find "rg"))
-  (drover-remote-test-with nil
-    (drover-remote-test-start-searching dir "DROVER_AGENT_CAPS=actions,bye,grant,mirror,opencode,search")
-    (let ((result (drover-remote-test-search "\"the capybara\"")))
-      (should (member "ses_a" (mapcar #'cadr (drover-remote-test-found result))))
-      (should (member '("search" "the capybara" :false) (drover-remote-test-calls "search"))))
-    (let ((result (drover-remote-test-search "capybara -swims")))
-      (should-not (plist-get result :sessions))
-      (should (string-match-p "older drover" (alist-get 'remote:agent (plist-get result :failed))))
-      (should (length= (drover-remote-test-calls "search") 1)))))
-
 ;;;; Cloning a conversation to another host
 
 (ert-deftest drover-remote-test-clone-rewrite ()
@@ -4902,7 +4811,7 @@ too, are listed here once it is connected."
                                      process-environment)))
     (drover-remote-test-connect (drover-remote-test-start-agent dir)))
   (drover-remote-test-wait (lambda () (eq (drover-remote--peer-granted (drover-remote--peer "agent")) (intern access))))
-  (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "clone"))))
+  (drover-remote-test-wait (lambda () (member "clone" (drover-remote--peer-caps (drover-remote--peer "agent"))))))
 
 (defun drover-remote-test-engine-session (engine id)
   "Return this host's record of the agent's conversation ID of ENGINE, once listed."
@@ -4942,7 +4851,7 @@ too, are listed here once it is connected."
            (drover-remote-conversation-functions
             (list (lambda (_peer message) (push message messages)))))
       (drover-remote-test-clone-start dir "read" (concat "DROVER_AGENT_CLAUDE=" agent-claude))
-      (should (drover-remote--capable-p (drover-remote--peer "agent") "conv"))
+      (should (member "conv" (drover-remote--peer-caps (drover-remote--peer "agent"))))
       (let* ((session (drover-remote-test-engine-session 'claude-code id))
              (key (drover-remote--wire-key session))
              (peer (drover-remote--peer "agent")))
@@ -5051,20 +4960,22 @@ Conversation
 One it answered, written or refused, goes; one whose request failed
 stays, first, and goes again after a while; past the limit, the oldest
 go.  Those an older drover kept by peer are read by task.  The peer
-here is an older drover of a desktop that asked the fan-out: it takes
-the writes unasked."
+holds the heading once it is connected."
   (require 'drover-remote-writes)
   (drover-test-with-state
     (let ((drover-remote-writes--writes 'unread)
           (drover-remote-writes--sending nil)
           (drover-remote-writes--retries nil)
           (drover-remote-writes-backoff '(0.05))
-          (peer (drover-remote--peer-make :name "viewer" :state 'reconnecting :caps '("task" "fanout")))
+          (peer (drover-remote--peer-make :name "viewer" :state 'reconnecting :caps '("headings")))
           (asked nil))
       (cl-letf (((symbol-function 'drover-remote--peer) (lambda (name) (and (equal name "viewer") peer)))
                 ((symbol-function 'drover-remote--peers) (lambda () (list peer)))
-                ;; This host holds no heading.
+                ;; This host holds no heading; the peer holds it while connected.
                 ((symbol-function 'drover-remote-writes--write-here) #'ignore)
+                ((symbol-function 'drover-remote-writes--holder)
+                 (lambda (_task _for callback)
+                   (funcall callback (and (eq (drover-remote--peer-state peer) 'open) "viewer") nil)))
                 ((symbol-function 'drover-remote--request)
                  (lambda (_peer message callback &rest _) (push (cons message callback) asked))))
         (drover-remote-writes-tell "T1" "viewer" '(("DROVER_WORKTREE_2" . "/w/2")) "Attempt 2")
@@ -5634,24 +5545,6 @@ holding the heading later, those after."
       (should (member "refused" (mapcar (lambda (event) (aref event 0))
                                         (plist-get (drover-remote-test-command "history" :peer "viewer") :events)))))))
 
-(ert-deftest drover-remote-test-new-older-peer ()
-  "A host whose drover starts no session for others is not offered, and says why."
-  (drover-remote-test-with nil
-    (let ((process-environment (append '("DROVER_AGENT_ACCESS=full"
-                                         "DROVER_AGENT_CAPS=actions,bye,grant,mirror,unsent,search,clone")
-                                       process-environment)))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (drover-remote-test-wait (lambda () (drover-remote--peer-granted (drover-remote--peer "agent"))))
-    (should (string-match-p "older drover" (drover-remote--new-refusal (drover-remote--peer "agent"))))
-    (should-not (drover-remote--prompt-targets 1))
-    (should-not (drover-remote--prompt-hosts))
-    (let ((buffer (drover-prompt-buffer t)))
-      (unwind-protect
-          (with-current-buffer buffer
-            (should-not (seq-find (lambda (candidate) (string-search " on " (car candidate)))
-                                  (drover-prompt--candidates nil (drover-prompt--remote :targets)))))
-        (kill-buffer buffer)))))
-
 (ert-deftest drover-remote-test-catalog-told-to-prompt ()
   "Another host answering what it starts in a directory has the prompt's pickers show it anew."
   (drover-remote-test-with nil
@@ -5874,7 +5767,7 @@ holding the heading later, those after."
           (drover-fixture-claude-append file (drover-fixture-claude-user id directory (- now 50) "Now add a test"))))
       (with-environment-variables (("DROVER_AGENT_CLAUDE" claude))
         (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-      (should (equal (drover-remote-prompts-hosts) '(("agent" "agent" ready))))
+      (should (equal (drover-remote-hosts) '(("agent" "agent" ready))))
       (drover-prompts-gather (- now 3600) (+ now 60) (lambda (value) (setq result value)) 30)
       (drover-remote-test-wait (lambda () result) 40)
       (should result)
@@ -5887,14 +5780,6 @@ holding the heading later, those after."
       (should (equal (mapcar (lambda (host) (list (plist-get host :host) (plist-get host :status) (plist-get host :count)))
                              (plist-get result :hosts))
                      '((nil ok 0) ("agent" ok 2)))))))
-
-(ert-deftest drover-remote-test-prompts-old-peer ()
-  "A peer whose drover reads no prompts is told so, and not asked."
-  (require 'drover-prompts)
-  (drover-remote-test-with nil
-    (with-environment-variables (("DROVER_AGENT_OLD" "1"))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (should (equal (drover-remote-prompts-hosts) '(("agent" "agent" old))))))
 
 (defmacro drover-remote-test-with-long-prompts (count &rest body)
   "Run BODY connected to an agent whose transcript holds COUNT prompts of the last hour.
@@ -5965,7 +5850,7 @@ from reading its connection, which its heartbeat dropped."
     (let ((peer (drover-remote--peer "agent"))
           (result nil)
           (calls nil))
-      (should (drover-remote--capable-p peer "unask"))
+      (should (member "unask" (drover-remote--peer-caps peer)))
       ;; Stopped here: the peer is told, and stops.
       (let ((stop (drover-prompts-gather (- now 7200) (+ now 60) (lambda (value) (setq result value)) 90)))
         (drover-remote-test-wait (lambda () (> (plist-get (drover-remote-test--slowed) :calls) 20)) 30)
@@ -6015,7 +5900,7 @@ from reading its connection, which its heartbeat dropped."
                 "\n"))
       (with-environment-variables (("DROVER_AGENT_PERMISSIONS" ledger))
         (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-      (should (equal (drover-remote-capable-hosts "permissions") '(("agent" "agent" ready))))
+      (should (equal (drover-remote-hosts) '(("agent" "agent" ready))))
       (drover-permissions-gather (- now 3600) (+ now 60) (lambda (value) (setq result value)) 30)
       (drover-remote-test-wait (lambda () result) 40)
       (should (equal (mapcar (lambda (prompt) (list (plist-get prompt :host) (plist-get prompt :id)
@@ -6026,15 +5911,6 @@ from reading its connection, which its heartbeat dropped."
       (should (equal (mapcar (lambda (host) (list (plist-get host :host) (plist-get host :status) (plist-get host :count)))
                              (plist-get result :hosts))
                      '((nil ok 0) ("agent" ok 1)))))))
-
-(ert-deftest drover-remote-test-permissions-old-peer ()
-  "A peer whose drover reads no permission prompts is told so, and not asked."
-  (require 'drover-permissions)
-  (drover-remote-test-with nil
-    (with-environment-variables (("DROVER_AGENT_CAPS" "prompts"))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (should (equal (drover-remote-capable-hosts "permissions") '(("agent" "agent" old))))
-    (should (equal (drover-remote-prompts-hosts) '(("agent" "agent" ready))))))
 
 (ert-deftest drover-remote-test-record-task ()
   "A record tells the task its session serves, as its owner finds it, bounded where it arrives.

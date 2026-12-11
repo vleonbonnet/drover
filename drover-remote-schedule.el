@@ -576,12 +576,11 @@ told again as it changes: one nobody here shows costs both hosts."
 
 ;;;###autoload
 (defun drover-remote-schedule-follow-all (&optional again)
-  "Follow the queue of every connected peer telling `jobs'.
+  "Follow the queue of every connected peer owning sessions.
 With AGAIN, each is asked anew; otherwise once a connection."
   (dolist (peer (drover-remote--peers))
     (when (and (eq (drover-remote--peer-state peer) 'open)
                (not (drover-remote--viewer-p peer))
-               (drover-remote--capable-p peer "jobs")
                (not (eq (drover-remote--peer-granted peer) 'none)))
       (drover-remote-schedule-follow peer (if again 'again 'once)))))
 
@@ -619,10 +618,7 @@ last heard from."
 NAME is the peer's name, told when it is not one."
   (cond
    ((not peer) (format "%s is not a peer" (or name "its host")))
-   ((drover-remote--refusal peer session "send"))
-   ((not (drover-remote--capable-p peer "jobs"))
-    (format "%s runs an older drover, which schedules no prompt for other hosts: update it"
-            (drover-remote--label peer)))))
+   ((drover-remote--refusal peer session "send"))))
 
 ;;;###autoload
 (defun drover-remote-schedule-target (session)
@@ -630,7 +626,7 @@ NAME is the peer's name, told when it is not one."
 A plist of :host, the peer's name, :session, SESSION, :link, its
 conversation, and :title, as `drover-schedule-session-target' returns
 it.  Signal a `user-error' when its host schedules no prompt for it
-now: not connected, of an older drover or granting too little access."
+now: not connected, or granting too little access."
   (let* ((name (drover-session-host session))
          (title (drover-session-display-title session)))
     (when-let* ((why (drover-remote-schedule--refusal (drover-remote--peer name) session name)))
@@ -672,24 +668,19 @@ WHEN, ARGUMENT, BY and OPTIONS are as `drover-remote-schedule-later'
 takes them.  A line telling why it cannot be asked, instead."
   (let* ((name (drover-session-host session))
          (peer (drover-remote--peer name))
-         (text-when (and (stringp when) (string-trim when)))
-         (turn (and text-when (string-equal-ignore-case text-when "when turn ends")))
-         (full (and peer (drover-remote--capable-p peer "jobs-when"))))
+         (text-when (and (stringp when) (string-trim when))))
     (cond
      ((drover-remote-schedule--refusal peer session name))
-     ((and (or (and text-when (not turn)) argument) (not full))
-      (format "%s runs an older drover, which takes only a time or the end of a turn: update it"
-              (drover-remote--label peer)))
      (t
       (list peer
             (append (list :op "schedule" :id (drover-remote--action-id peer)
                           :key (drover-remote--wire-key session)
                           :text (substring-no-properties text))
-                    (cond ((consp when) (list :at (+ (float-time when) (drover-remote-schedule--offset peer))))
-                          ((and turn (not full)) (list :turn t))
-                          (t (list :w text-when)))
-                    (and full argument (list :ar argument))
-                    (and full by (list :by by))
+                    (if (consp when)
+                        (list :at (+ (float-time when) (drover-remote-schedule--offset peer)))
+                      (list :w text-when))
+                    (and argument (list :ar argument))
+                    (and by (list :by by))
                     (and options (list :o (drover-remote-schedule--wire-options options)))))))))
 
 ;;;###autoload
@@ -775,10 +766,7 @@ turn or its next run now.  Waited for in the command: signal a
     (cond
      ((not peer) (user-error "%s is not a peer" name))
      ((not (eq (drover-remote--peer-state peer) 'open))
-      (user-error "%s is not connected" (drover-remote--label peer)))
-     ((not (drover-remote--capable-p peer "jobs"))
-      (user-error "%s runs an older drover, which acts on no scheduled prompt for other hosts: update it"
-                  (drover-remote--label peer))))
+      (user-error "%s is not connected" (drover-remote--label peer))))
     (pcase-let ((`(,_reply ,error)
                  (drover-remote--wait peer (append (list :op (if (eq action 'cancel) "unschedule" "retry")
                                                          :job (plist-get view :id))
@@ -797,7 +785,7 @@ peer, of :host, its name, :label, and :jobs, the prompts as
 `drover-remote-request-timeout', to answer.  Return a function
 stopping the asking, after which CALLBACK is not called."
   (drover-remote-schedule-gather
-   (list :op "jobs") "jobs" "it runs an older drover, which tells no scheduled prompt"
+   (list :op "jobs")
    :jobs
    (lambda (name reply offset)
      (if (vectorp (plist-get reply :jobs))
@@ -807,7 +795,7 @@ stopping the asking, after which CALLBACK is not called."
    callback seconds))
 
 ;;;###autoload
-(defun drover-remote-schedule-gather (message capability older key read callback &optional seconds)
+(defun drover-remote-schedule-gather (message key read callback &optional seconds)
   "Ask every peer MESSAGE, a request, and call CALLBACK once all answered.
 For what gathers of every host what each keeps, as its scheduled
 prompts.  Nothing is waited for: CALLBACK gets, once, a list of
@@ -815,10 +803,10 @@ plists, one by peer, of :host, its name, :label, and KEY, a keyword,
 with what READ made of its answer, or :failure, why it told nothing.
 READ is called with the peer's name, its answer and how far its clock
 is ahead, in seconds, and returns a list, or a line telling why the
-answer does not read.  A peer not telling CAPABILITY fails with OLDER,
-a line; one not connected, saying so.  A peer has SECONDS, by default
-`drover-remote-request-timeout', to answer.  Return a function
-stopping the asking, after which CALLBACK is not called."
+answer does not read.  A peer not connected fails, saying so.  A peer
+has SECONDS, by default `drover-remote-request-timeout', to answer.
+Return a function stopping the asking, after which CALLBACK is not
+called."
   (let* ((peers (seq-remove #'drover-remote--viewer-p (drover-remote--peers)))
          (seconds (or seconds drover-remote-request-timeout))
          (entries (mapcar (lambda (peer)
@@ -853,8 +841,6 @@ stopping the asking, after which CALLBACK is not called."
             (cond
              ((not (eq (drover-remote--peer-state peer) 'open))
               (settle name :failure "not connected"))
-             ((not (drover-remote--capable-p peer capability))
-              (settle name :failure older))
              (t
               (let ((offset (drover-remote-schedule--offset peer)))
                 (drover-remote--request
@@ -895,12 +881,10 @@ See `drover-schedule-hold-for-peers'."
 (defun drover-remote-schedule--relay (trigger argument cancelled text)
   "Tell the peers whose prompts wait for TRIGGER on ARGUMENT that it happened.
 For `drover-schedule-relay-functions': CANCELLED and TEXT are as
-`drover-schedule-fire' takes them.  Only peers telling `jobs-fire' are
-told, and a peer not connected misses it."
+`drover-schedule-fire' takes them.  A peer not connected misses it."
   (let ((name (symbol-name trigger)))
     (dolist (peer (drover-remote--peers))
       (when (and (eq (drover-remote--peer-state peer) 'open)
-                 (drover-remote--capable-p peer "jobs-fire")
                  (seq-some (lambda (view) (drover-remote-schedule--waits-for-p view name argument))
                            (gethash (drover-remote--peer-name peer) drover-remote-schedule--peers)))
         (drover-remote--request

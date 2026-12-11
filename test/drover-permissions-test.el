@@ -240,10 +240,8 @@
     (let ((base drover-permissions-test--base)
           (asked nil)
           (result nil))
-      (cl-letf (((symbol-function 'drover-remote-capable-hosts)
-                 (lambda (capability)
-                   (should (equal capability "permissions"))
-                   '(("core" "Core" ready) ("older" "Older" old))))
+      (cl-letf (((symbol-function 'drover-remote-hosts)
+                 (lambda () '(("core" "Core" ready) ("away" "Away" offline))))
                 ((symbol-function 'drover-remote-ask)
                  (lambda (name op request callback _seconds)
                    (push (list name op request) asked)
@@ -260,7 +258,7 @@
                      '(("core" "Bash"))))
       (should (equal (mapcar (lambda (host) (list (plist-get host :host) (plist-get host :status)))
                              (plist-get result :hosts))
-                     '((nil ok) ("core" ok) ("older" old)))))))
+                     '((nil ok) ("core" ok) ("away" offline)))))))
 
 (provide 'drover-permissions-test)
 ;;; drover-permissions-test.el ends here

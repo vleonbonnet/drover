@@ -1477,8 +1477,7 @@ under that goal, which the host runs (see `drover-remote-goal')."
 
 (defun drover-task--request-agent (plan)
   "Return the agent PLAN's session runs, as a request carries it, or nil.
-Only a plan naming one carries it: a peer of an older drover is then
-told nothing it does not read (see `drover-remote-ask-task')."
+Only a plan naming one carries it."
   (when-let* ((agent (plist-get plan :agent)))
     (list :agent agent)))
 
@@ -2876,15 +2875,14 @@ as `drover-task-sweep-list' tells it, :failure, why it told none, or
   (setq-local revert-buffer-function
               (lambda (&rest _) (drover-task--sweep-start (current-buffer)))))
 
-(declare-function drover-remote-capable-hosts "drover-remote" (capability))
+(declare-function drover-remote-hosts "drover-remote" ())
 
 (defun drover-task--sweep-peers ()
   "Return the peers a sweep asks, as (NAME LABEL STATE), in order.
-As `drover-remote-capable-hosts' tells them for \"sweep\", while
-`drover-remote-mode' runs."
+As `drover-remote-hosts' tells them, while `drover-remote-mode' runs."
   (and (bound-and-true-p drover-remote-mode)
-       (fboundp 'drover-remote-capable-hosts)
-       (drover-remote-capable-hosts "sweep")))
+       (fboundp 'drover-remote-hosts)
+       (drover-remote-hosts)))
 
 ;;;###autoload
 (defun drover-task-sweep ()
@@ -2918,8 +2916,6 @@ locked.  \\<drover-task-sweep-mode-map>\\[drover-task-sweep-remove-at-point] on 
                             (cons name
                                   (pcase state
                                     ('ready (list :label label :waiting t))
-                                    ('old (list :label label
-                                                :failure "it runs an older drover, which sweeps nothing for other hosts"))
                                     (_ (list :label label :failure "not connected")))))
                           (drover-task--sweep-peers))))
       (drover-task--sweep-draw)

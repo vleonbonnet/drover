@@ -526,8 +526,8 @@ reading lasted, its peers unheard."
     (let ((base drover-prompts-test--base)
           (asked nil)
           (result nil))
-      (cl-letf (((symbol-function 'drover-remote-prompts-hosts)
-                 (lambda () '(("core" "Core" ready) ("away" "Away" offline) ("older" "Older" old)
+      (cl-letf (((symbol-function 'drover-remote-hosts)
+                 (lambda () '(("core" "Core" ready) ("away" "Away" offline)
                               ("broken" "Broken" ready) ("slow" "Slow" ready))))
                 ((symbol-function 'drover-remote-ask-prompts)
                  (lambda (name request callback _seconds)
@@ -550,9 +550,9 @@ reading lasted, its peers unheard."
                                                   (plist-get host :status)))
                              (plist-get result :hosts))
                      `((nil ,(drover-host-label nil) ok) ("core" "Core" ok) ("away" "Away" offline)
-                       ("older" "Older" old) ("broken" "Broken" failed) ("slow" "Slow" failed))))
-      (should (equal (plist-get (nth 4 (plist-get result :hosts)) :message) "it failed there"))
-      (should (string-match-p "did not answer" (plist-get (nth 5 (plist-get result :hosts)) :message))))))
+                       ("broken" "Broken" failed) ("slow" "Slow" failed))))
+      (should (equal (plist-get (nth 3 (plist-get result :hosts)) :message) "it failed there"))
+      (should (string-match-p "did not answer" (plist-get (nth 4 (plist-get result :hosts)) :message))))))
 
 (provide 'drover-prompts-test)
 ;;; drover-prompts-test.el ends here

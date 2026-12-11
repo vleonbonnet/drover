@@ -205,7 +205,7 @@ process still uses."
       (with-environment-variables (("DROVER_AGENT_ACCESS" "act") ("DROVER_AGENT_TASKS" checkout))
         (drover-remote-test-connect (drover-remote-test-start-agent dir)))
       (drover-remote-test-wait (lambda () (eq (drover-remote--peer-granted (drover-remote--peer "agent")) 'act)))
-      (should (drover-remote--capable-p (drover-remote--peer "agent") "task-agent"))
+      (should (member "task-agent" (drover-remote--peer-caps (drover-remote--peer "agent"))))
       (cl-flet ((start (slug agent)
                   (drover-task-remote-test-ask (list :kind "start" :task (upcase slug) :title (concat "Task " slug)
                                                      :repo "test/repo" :mode "worktree" :slug slug :jira :false
@@ -243,27 +243,6 @@ process still uses."
               (should (seq-find (lambda (call) (and (equal (car call) worktree)
                                                     (string-prefix-p "fake build " (cadr call))))
                                 (created))))))))))
-
-(ert-deftest drover-task-remote-test-agent-older-peer ()
-  "A peer whose drover reads no agent of a task is not asked for one, and says why."
-  (drover-remote-test-with nil
-    (with-environment-variables (("DROVER_AGENT_ACCESS" "full")
-                                 ("DROVER_AGENT_CAPS" "actions,bye,grant,mirror,unsent,search,clone,new,task"))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (pcase-let ((`(,reply ,error) (drover-task-remote-test-ask (list :kind "start" :agent "plan"))))
-      (should-not reply)
-      (should (string-match-p "older drover, whose tasks run its own agent: leave agent out" error)))))
-
-(ert-deftest drover-task-remote-test-older-peer ()
-  "A peer whose drover has no tasks is not asked, and says why."
-  (drover-remote-test-with nil
-    (let ((process-environment (append '("DROVER_AGENT_ACCESS=full"
-                                         "DROVER_AGENT_CAPS=actions,bye,grant,mirror,unsent,search,clone,new")
-                                       process-environment)))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (pcase-let ((`(,reply ,error) (drover-task-remote-test-ask (list :kind "start"))))
-      (should-not reply)
-      (should (string-match-p "older drover, which has no tasks" error)))))
 
 (ert-deftest drover-task-remote-test-sweep ()
   "Another host lists its worktrees that may go, and removes one as this one asks, of full access.
@@ -367,7 +346,7 @@ nothing else; a goal takes full access."
       (drover-task-remote-test-with-repo
         (with-environment-variables (("DROVER_AGENT_ACCESS" "act") ("DROVER_AGENT_TASKS" checkout))
           (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-        (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "fanout"))))
+        (should (drover-remote-test-wait (lambda () (member "fanout" (drover-remote--peer-caps (drover-remote--peer "agent"))))))
         (let* ((worktree (plist-get (drover-task-remote-test-start "t6-fan") :worktree))
                (second (expand-file-name "agent/worktrees/test-repo/t6-fan-2/" dir))
                (drover-fanout--table (drover-fanout--table-make))
@@ -436,7 +415,7 @@ attempts, and keeps one, the others going, telling the heading here."
       (drover-task-remote-test-with-repo
         (with-environment-variables (("DROVER_AGENT_ACCESS" "full") ("DROVER_AGENT_TASKS" checkout))
           (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-        (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "fanout"))))
+        (should (drover-remote-test-wait (lambda () (member "fanout" (drover-remote--peer-caps (drover-remote--peer "agent"))))))
         (should (drover-remote-test-wait (lambda () (drover-prompt--host-targets "agent"))))
         (let ((drover-fanout--table (drover-fanout--table-make))
               (drover-fanout-mode t)
@@ -612,7 +591,7 @@ holds the heading first; a heading held nowhere waits."
   (drover-task-remote-test-writing
     (with-environment-variables (("DROVER_AGENT_HEADINGS" "1"))
       (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "headings"))))
+    (should (drover-remote-test-wait (lambda () (member "headings" (drover-remote--peer-caps (drover-remote--peer "agent"))))))
     (let ((file (plist-get (drover-remote-test-command
                             "org" :name "tasks.org"
                             :text (concat (drover-task-remote-test-heading "T-ASK" "viewer")
@@ -677,30 +656,13 @@ access for another host."
       (should (equal (reverse asked) '(("holder" . "heading") ("holder" . "task-write"))))
       ;; Owning no sessions: told, not subscribed to, nothing of a desktop loaded.
       (let ((holder (drover-remote--peer "holder")))
-        (should (drover-remote--capable-p holder "viewer"))
+        (should (member "viewer" (drover-remote--peer-caps holder)))
         (should (seq-some (lambda (event) (string-match-p "a viewer, owning no sessions" (nth 2 event)))
                           (drover-remote--peer-history holder)))
         (should-not (drover-remote--peer-epoch holder)))
       (let ((drover-remote-test-agent-name "holder"))
         (dolist (feature '("drover-list" "drover-notify" "drover-fanout"))
           (should-not (eq (plist-get (drover-remote-test-command "feature" :name feature) :loaded) t)))))))
-
-(ert-deftest drover-task-remote-test-headings-older-peer ()
-  "An older drover of a desktop that asked a fan-out gets the writes on its heading unasked, as before."
-  (require 'drover-remote-writes)
-  (drover-task-remote-test-writing
-    (with-environment-variables (("DROVER_AGENT_CAPS" (string-join (remove "headings" drover-remote-capabilities) ","))
-                                 ("DROVER_AGENT_HEADINGS" "1"))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (should (drover-remote-test-wait (lambda () (drover-remote--capable-p (drover-remote--peer "agent") "fanout"))))
-    (should-not (drover-remote--capable-p (drover-remote--peer "agent") "headings"))
-    (let ((file (plist-get (drover-remote-test-command "org" :name "tasks.org"
-                                                       :text (drover-task-remote-test-heading "T-OLD" "viewer"))
-                           :file)))
-      (drover-task-remote-test-write "T-OLD" "agent")
-      (should (drover-remote-test-wait
-                 (lambda () (drover-task-remote-test-delivered-p file "T-OLD" "Attempt 2 of T-OLD")) 30))
-      (should (equal asked '(("agent" . "task-write")))))))
 
 (provide 'drover-task-remote-test)
 ;;; drover-task-remote-test.el ends here

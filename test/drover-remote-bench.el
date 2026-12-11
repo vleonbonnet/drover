@@ -683,7 +683,7 @@ records' directory rewritten."
            (there (drover-remote-test-command "claude-file" :id id :directory target))
            (opened nil))
       (drover-remote-test-wait (lambda () (and (eq (drover-remote--peer-granted peer) 'full)
-                                               (drover-remote--capable-p peer "clone")))
+                                               (member "clone" (drover-remote--peer-caps peer))))
                                20)
       ;; To the agent.
       (drover-remote-bench--reset)

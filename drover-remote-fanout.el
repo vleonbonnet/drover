@@ -48,14 +48,13 @@
 ;;;; Asking the owner
 
 (defun drover-remote-fanout--peer (host)
-  "Return the peer HOST, connected and fanning out tasks, or signal why not."
+  "Return the peer HOST, connected and owning sessions, or signal why not."
   (let ((peer (or (drover-remote--peer host) (user-error "%s is not a peer" host))))
     (cond
      ((not (eq (drover-remote--peer-state peer) 'open))
       (user-error "%s is not connected" (drover-remote--label peer)))
-     ((not (drover-remote--capable-p peer "fanout"))
-      (user-error "%s runs an older drover, which fans out no task: update it there"
-                  (drover-remote--label peer))))
+     ((drover-remote--viewer-p peer)
+      (user-error "%s owns no sessions" (drover-remote--label peer))))
     peer))
 
 (defun drover-remote-fanout--ask (host task act more callback &optional seconds)

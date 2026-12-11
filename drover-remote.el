@@ -351,9 +351,10 @@ A peer opening it again meanwhile mirrors it at once."
 
 (defconst drover-remote-protocol 1
   "The version of drover's protocol between hosts.
-Peers of the same version understand each other; what a version adds is
-told in the greeting's capabilities (`drover-remote-capabilities'), so
-that a peer running an older drover keeps working without it.")
+Peers of the same version understand each other; what a drover adds is
+told in the greeting's capabilities (`drover-remote-capabilities'), and
+a host telling fewer runs an older drover, refused until it is updated
+\(see `drover-remote--on-hello').")
 
 (defvar drover-remote--acting-peer nil
   "The name of the peer whose action this host performs, while it does.")
@@ -618,7 +619,7 @@ TABLE holds, by source, the records each of the owner's backends answered.")
   (asks nil :documentation "Requests whose stream ended before their answer, to ask again.
 Each is (MESSAGE CALLBACK DEADLINE), oldest first.")
   (stats nil :documentation "Counters and measures, a plist.")
-  (caps nil :documentation "The capabilities its drover told, strings, or nil for an older one.")
+  (caps nil :documentation "The capabilities its drover told, strings, or nil until it greets.")
   (granted nil :documentation "The access it grants this host, a symbol, or nil when untold.")
   (history nil :documentation "Events of its link, newest first (see `drover-remote--history-add').")
   (error-time nil :documentation "When the last error happened, a float time.")
@@ -784,7 +785,7 @@ names none of them."
 So its configuration says (:viewer), or its drover told it (the
 capability \"viewer\"): this host never subscribes to it, nor lists it."
   (or (and (plist-get (drover-remote--peer-properties peer) :viewer) t)
-      (and (drover-remote--capable-p peer "viewer") t)))
+      (and (member "viewer" (drover-remote--peer-caps peer)) t)))
 
 (defun drover-remote--heartbeat (peer)
   "Return PEER's heartbeats, (INTERVAL . TIMEOUT) in seconds.
@@ -923,10 +924,6 @@ Nothing is noted when every session was acted on."
                                    (length failed) (length names) (if (length= names 1) "" "s")
                                    (string-join failed "; "))
                            drover-remote-history-action-line))))
-
-(defun drover-remote--capable-p (peer capability)
-  "Return non-nil when PEER's drover told CAPABILITY, a string."
-  (member capability (drover-remote--peer-caps peer)))
 
 ;;;; Records on the wire
 
@@ -1679,14 +1676,8 @@ session up (see `drover-wrap-up')."
   "Tell CONNECTION's peer that this host goes, of KIND, because of WHY.
 KIND is \"restart\" (the remote layer starts anew, greeting again),
 \"quit\" (Emacs exits), \"off\" (the mode is turned off) or \"dropped\"
-\(this host's configuration dropped the peer).  A peer running an older
-drover closes this host for good on any farewell: it is told only of
-the last two, and of a restart, after which it greets again."
-  (let* ((state (drover-remote--current))
-         (peer (and state (drover-remote--peer-of state connection))))
-    (when (or (member kind '("off" "dropped" "restart"))
-              (and peer (drover-remote--capable-p peer "bye")))
-      (drover-remote--send connection (list :t "bye" :kind kind :why why)))))
+\(this host's configuration dropped the peer)."
+  (drover-remote--send connection (list :t "bye" :kind kind :why why)))
 
 (defun drover-remote--refuse (connection why &optional close)
   "Tell CONNECTION's peer that this host refuses it, because of WHY.
@@ -1709,19 +1700,56 @@ the peer writing meanwhile would lose what it had not read, the reason."
   (seq-find (lambda (peer) (eq (drover-remote--peer-dialed peer) connection))
             (hash-table-values (drover-remote--state-peers state))))
 
+(defconst drover-remote--setup-capabilities '("mirror" "opencode" "push")
+  "The capabilities a drover tells only as its host is set up for them.
+Whatever its version, a host tells \"mirror\" only while its spyglass
+shares terminals, \"opencode\" while it relays an OpenCode service and
+\"push\" while it pushes to phones (see `drover-remote--capabilities'):
+a peer lacking one is told so, as using it, rather than taken to run an
+older drover.")
+
+(defun drover-remote--missing-capabilities (message peer)
+  "Return the capabilities of this drover the greeting MESSAGE does not tell.
+PEER is the peer it greets as, or nil.  Those of
+`drover-remote--setup-capabilities' are not counted.  Nil for a viewer,
+a peer owning no sessions, of which this host asks nothing: it tells
+only what it reads, as a phone does (see `drover-remote--viewer-p')."
+  (let ((caps (and (vectorp (plist-get message :caps)) (append (plist-get message :caps) nil))))
+    (unless (or (member "viewer" caps)
+                (and peer (plist-get (drover-remote--peer-properties peer) :viewer)))
+      (seq-remove (lambda (cap) (or (member cap caps) (member cap drover-remote--setup-capabilities)))
+                  drover-remote-capabilities))))
+
+(defun drover-remote--offers-p (peer capability)
+  "Return non-nil when PEER's host is set up for CAPABILITY, and says so.
+CAPABILITY is one of `drover-remote--setup-capabilities'."
+  (and (member capability (drover-remote--peer-caps peer)) t))
+
 (defun drover-remote--on-hello (state connection message)
-  "Take the greeting MESSAGE of CONNECTION's peer, in STATE."
+  "Take the greeting MESSAGE of CONNECTION's peer, in STATE.
+A peer owning sessions whose drover tells fewer capabilities than this
+one runs an older drover, refused until it is updated: every host
+updates from the same drover, so this one asks every capability of the
+peers it follows, rather than make do without one."
   (let* ((host (plist-get message :host))
          (version (plist-get message :v))
          (asked (gethash connection (drover-remote--state-asked state) 0))
          (answer (and (> asked 0) (not (eq (plist-get message :ask) t))))
          (dialer (drover-remote--dialer-of state connection))
-         (peer (and (stringp host) (drover-remote--find-peer host))))
+         (peer (and (stringp host) (drover-remote--find-peer host)))
+         (missing (drover-remote--missing-capabilities message peer)))
     (when answer
       (if (> asked 1)
           (puthash connection (1- asked) (drover-remote--state-asked state))
         (remhash connection (drover-remote--state-asked state))))
     (cond
+     ((and missing (integerp version) (= version drover-remote-protocol)
+           (stringp host) (string-match-p drover-remote--name-regexp host))
+      (drover-remote--fail (or dialer peer)
+                           (format "%s runs an older drover, without %s%s: update it there"
+                                   host (string-join (seq-take missing 3) ", ")
+                                   (if (length> missing 3) (format " and %d more" (- (length missing) 3)) "")))
+      (drover-remote--refuse connection (format "%s runs a newer drover: update this one" drover-host) t))
      ((and peer (or (null dialer) (eq dialer peer)) (eq connection (drover-remote--peer-connection peer))
            (stringp host) (string-equal-ignore-case host (drover-remote--peer-name peer))
            (integerp version) (= version drover-remote-protocol)
@@ -1764,11 +1792,10 @@ the peer writing meanwhile would lose what it had not read, the reason."
       (when (eq (plist-get message :ask) t)
         (drover-remote--hello connection))
       (drover-remote--greeted peer connection message)
-      (drover-remote--event peer 'hello "greeted on a connection %s, instance %s, epoch %s%s"
+      (drover-remote--event peer 'hello "greeted on a connection %s, instance %s, epoch %s"
                             (if dialer "this host dialed" "it dialed")
                             (drover-bound-line (format "%s" (plist-get message :inst)) 16)
-                            (drover-remote--hello-epoch message)
-                            (if (drover-remote--peer-caps peer) "" ", an older drover: read only"))
+                            (drover-remote--hello-epoch message))
       (puthash connection (list :peer (drover-remote--peer-name peer)
                                 :inst (plist-get message :inst)
                                 :ours (and (spyglass-connection-transport connection) t)
@@ -1891,17 +1918,14 @@ granted access on before comes to be the one kept: PEER tells changes
 on the connection it was asked on, and what was asked on another is
 lost with it."
   (unless (drover-remote--viewer-p peer)
-    (when (and (bound-and-true-p drover-goal-mode)
-               (drover-remote--capable-p peer "goals"))
+    (when (bound-and-true-p drover-goal-mode)
       (require 'drover-remote-goal)
       (drover-remote-goal-follow peer))
-    (when (and (drover-remote--capable-p peer "items")
-               (not (eq (drover-remote--peer-granted peer) 'none)))
+    (unless (eq (drover-remote--peer-granted peer) 'none)
       (require 'drover-remote-items)
       (drover-remote-items-follow peer))
     ;; Its queue, while this host's scheduling has a use for it.
     (when (and (featurep 'drover-schedule)
-               (drover-remote--capable-p peer "jobs")
                (not (eq (drover-remote--peer-granted peer) 'none)))
       (require 'drover-remote-schedule)
       (drover-remote-schedule-follow peer))))
@@ -2566,29 +2590,20 @@ it, here, where they are: the peer names them as received."
   "Seconds a peer's review of a session waits for the owner's answer.
 The owner may read a long conversation whole first.")
 
-(defun drover-remote--review-older (label)
-  "Return why the peer LABEL names tells no changes: it runs an older drover."
-  (format "%s runs an older drover, which tells no changes: update it there" label))
-
 (defun drover-remote--review (peer session scope callback)
   "Fetch the changes SESSION made in SCOPE through PEER, for CALLBACK.
 CALLBACK gets them as `drover-review-fetch' tells them, the owner
-computing them with its own backends; a peer running an older drover
-tells none, which the failure says."
+computing them with its own backends."
   (let ((label (drover-remote--label peer)))
-    (if (and (drover-remote--peer-caps peer) (not (drover-remote--capable-p peer "review")))
-        (funcall callback (list :failure (drover-remote--review-older label)))
-      (drover-remote--request
-       peer (list :op "review" :key (drover-remote--wire-key session) :scope (symbol-name scope))
-       (lambda (reply error)
-         (let ((review (and (null error) (plist-get reply :review))))
-           (funcall callback
-                    (cond ((and (consp review) (keywordp (car review)))
-                           (drover-remote--decode-review review))
-                          ((and error (string-match-p "unknown request" error))
-                           (list :failure (drover-remote--review-older label)))
-                          (t (list :failure (or error (format "%s told no changes" label))))))))
-       (+ (float-time) drover-remote--review-timeout)))))
+    (drover-remote--request
+     peer (list :op "review" :key (drover-remote--wire-key session) :scope (symbol-name scope))
+     (lambda (reply error)
+       (let ((review (and (null error) (plist-get reply :review))))
+         (funcall callback
+                  (if (and (consp review) (keywordp (car review)))
+                      (drover-remote--decode-review review)
+                    (list :failure (or error (format "%s told no changes" label)))))))
+     (+ (float-time) drover-remote--review-timeout))))
 
 (defun drover-remote--encode-review (review)
   "Return REVIEW, as `drover-review-fetch' tells it, as it travels.
@@ -2722,14 +2737,12 @@ holding no null byte, decoded as Emacs decodes files."
   "Return FILE, as a review of SESSION in SCOPE names it, as the peer NAME has it.
 For the proxy's :read-file: (:text TEXT), or (:failure MESSAGE).  The
 command asking waits for it, `drover-remote--file-timeout' seconds at
-most; a peer of an older drover is told to update."
+most."
   (let* ((peer (drover-remote--peer name))
          (label (if peer (drover-remote--label peer) name)))
     (cond
      ((not peer) (list :failure (format "%s is not a peer" name)))
      ((not (eq (drover-remote--peer-state peer) 'open)) (list :failure (format "%s is not connected" label)))
-     ((not (drover-remote--capable-p peer "file"))
-      (list :failure (format "%s runs an older drover, which sends no file: update it there" label)))
      (t
       (pcase-let ((`(,reply ,error)
                    (drover-remote--wait peer (list :op "file" :key (drover-remote--wire-key session)
@@ -2789,15 +2802,14 @@ The keys pending are sent together once the second passed."
                                            ;; Asked once connected anew.
                                            (setf (drover-remote--peer-prefetch peer) (cons pending nil))
                                          (setf (drover-remote--peer-prefetch peer) nil)
-                                         (drover-remote--send-prefetch peer connection pending))))))))))
+                                         (drover-remote--send-prefetch connection pending))))))))))
     (setcar (drover-remote--peer-prefetch peer) pending)))
 
-(defun drover-remote--send-prefetch (peer connection pending)
-  "Send PEER, on CONNECTION, the keys of PENDING to fetch, by kind.
+(defun drover-remote--send-prefetch (connection pending)
+  "Send CONNECTION's peer the keys of PENDING to fetch, by kind.
 PENDING maps the owner's keys to the kinds asked, as
 `drover-remote--prefetch' notes them: message `pre' for the details,
-`chg' for the changes, which only a peer telling the capability
-\"changes\" is sent; 500 keys at most each."
+`chg' for the changes; 500 keys at most each."
   (let ((details nil)
         (changes nil))
     (maphash (lambda (key kinds)
@@ -2813,8 +2825,7 @@ PENDING maps the owner's keys to the kinds asked, as
                          :keys (vconcat (mapcar (lambda (key) (vector (symbol-name (car key)) (cdr key)))
                                                 (seq-take keys 500))))))))
       (send "pre" details)
-      (when (drover-remote--capable-p peer "changes")
-        (send "chg" changes)))))
+      (send "chg" changes))))
 
 ;;;; Acting on a peer's sessions
 
@@ -2850,24 +2861,11 @@ OBJECT is \"it\" or \"its sessions\", which the phrase ends with."
   "Return why PEER takes no ACTION on SESSION now, a line, or nil when it does.
 Without SESSION and ACTION, why it takes no action at all."
   (cond
-   ((not (drover-remote--capable-p peer "actions"))
-    (format "%s runs an older drover, which takes no action from other hosts: update it"
-            (drover-remote--label peer)))
    ((not (eq (drover-remote--peer-state peer) 'open))
     (format "%s is not connected" (drover-remote--label peer)))
-   ((and (equal action "options") (not (drover-remote--capable-p peer "opts")))
-    (format "%s runs an older drover, which sets no options for other hosts: update it"
-            (drover-remote--label peer)))
-   ((and (member action drover-remote--session-ops) (not (drover-remote--capable-p peer "session-ops")))
-    (format "%s runs an older drover, which does not %s for other hosts: update it"
-            (drover-remote--label peer) (drover-remote--action-phrase action "its sessions")))
    ((and action (not (drover-remote--allows-p (or (drover-remote--peer-granted peer) 'read) action)))
     (format "%s grants this host %s access" (drover-remote--label peer)
             (or (drover-remote--peer-granted peer) "read")))
-   ((and session (member action '("send" "options")) (drover-session-archived session)
-         (not (drover-remote--capable-p peer "send-archived")))
-    (format "%s runs an older drover, which sends no prompt to its archived sessions: update it"
-            (drover-remote--label peer)))
    ((and session action
          (let ((ops (gethash (drover-session-id session) (drover-remote--peer-ops peer) 'unknown)))
            (and (listp ops) (not (member action ops)))))
@@ -3119,22 +3117,15 @@ ATTACHMENTS could not go so, attaching no such file or past the limits."
   "Return the arguments carrying the files of ATTACHMENTS to the peer NAME.
 \(:files FILES), as `drover-remote--encode-attachments' makes FILES, or
 nil.  Those that cannot go are told, as going to TITLE, a session's
-title or what starts, as their labels in the text alone: all of them,
-to a peer whose drover takes no file (capability \"attach\")."
-  (when attachments
-    (let* ((peer (drover-remote--peer name))
-           (label (if peer (drover-remote--label peer) name))
-           (capable (and peer (drover-remote--capable-p peer "attach")))
-           (encoded (and capable (drover-remote--encode-attachments attachments)))
-           (left (if capable (cdr encoded) (length attachments))))
+title or what starts, as their labels in the text alone."
+  (when (and attachments (drover-remote--peer name))
+    (let* ((encoded (drover-remote--encode-attachments attachments))
+           (left (cdr encoded)))
       (when (> left 0)
-        (drover-warn "%d attachment%s went to %s as text only: %s"
+        (drover-warn "%d attachment%s went to %s as text only: no file of this host, or past %d files or %d MB"
                      left (if (= left 1) "" "s") title
-                     (if capable
-                         (format "no file of this host, or past %d files or %d MB"
-                                 drover-remote-attachment-count (/ drover-remote-attachment-limit 1024 1024))
-                       (format "%s runs an older drover, which takes no file" label))))
-      (and encoded (length> (car encoded) 0)
+                     drover-remote-attachment-count (/ drover-remote-attachment-limit 1024 1024)))
+      (and (length> (car encoded) 0)
            (list :files (car encoded))))))
 
 (defun drover-remote--check-files (value)
@@ -3896,9 +3887,9 @@ prompts (`drover-schedule'), saved there, once it can take it; never
 lost.  A turn running holds nothing back: its front end queues or
 steers the prompt, as it does a prompt sent here.  Return (queued .
 WHY) when queued, WHY a line telling why it waits and until when, which
-the answer to the peer carries (capability \"queued\"), and a peer of an
-older drover is told in a message \"note\"; a string saying why when it
-must wait but cannot be queued, its conversation not known yet; nil
+the answer to the peer carries (capability \"queued\"); a string saying
+why when it must wait but cannot be queued, its conversation not known
+yet; nil
 when the session takes it now, or drover-schedule is not there."
   (let ((blocker (and (drover-session-buffer record)
                       (functionp (drover-backend-property record :blocker))
@@ -3917,12 +3908,6 @@ when the session takes it now, or drover-schedule is not there."
             (drover-quietly
               (drover-schedule-deliver target (plist-get args :text) :origin instruction))
             (drover-remote--event peer 'act "queued its prompt for %s: %s" title blocker)
-            (when-let* (((not (drover-remote--capable-p peer "queued")))
-                        (connection (drover-remote--peer-connection peer)))
-              (drover-remote--send connection
-                                   (list :t "note"
-                                         :text (format "%s on %s cannot take a prompt now (%s): it goes once it can, queued there"
-                                                       title drover-host blocker))))
             (cons 'queued
                   (format "it cannot take a prompt now (%s): the prompt goes once it can" blocker))))))))
 
@@ -4729,10 +4714,8 @@ The viewer of its share on the connection the input came on."
   "Tell the peer NAME that SESSION, this host's, has its turn, given as HOW.
 For `drover-handed-off-relay-function': the peer's user gave it, typing
 in its mirror of SESSION's buffer, so that the peer buries its mirror as
-it buries a buffer of its own.  A peer not telling \"handed\" is told
-nothing."
+it buries a buffer of its own."
   (when-let* ((peer (drover-remote--peer name))
-              ((drover-remote--capable-p peer "handed"))
               (connection (drover-remote--peer-connection peer)))
     (drover-remote--event peer 'mirror "handed %s its turn, typed there" (drover-session-display-title session))
     (drover-remote--send connection (list :t "handed"
@@ -4753,7 +4736,7 @@ buffers here (see `drover-note-handed-off')."
   "Tell the peers mirroring BUFFER the TEXT it held unsent as it closes.
 For `drover-unsent-functions': a user typing in a mirror typed there,
 and finds it in the kill ring there, as archiving here puts it in this
-host's.  Only peers telling \"unsent\" hear it."
+host's."
   (drover-with-reporting "remote unsent"
     (when-let* ((state (drover-remote--current)))
       (maphash (lambda (_id entry)
@@ -4764,8 +4747,7 @@ host's.  Only peers telling \"unsent\" hear it."
                        (let ((connection (drover-linked link))
                              (peer (drover-remote--peer name)))
                          (when (and peer connection (not (member name sent))
-                                    (spyglass-connection-live-p connection)
-                                    (drover-remote--capable-p peer "unsent"))
+                                    (spyglass-connection-live-p connection))
                            (push name sent)
                            (drover-remote--send
                             connection
@@ -5125,21 +5107,11 @@ to its sessions SCOPE's search offers here (see :sessions in
 `drover-register-backend'), named by their keys, and to the older and
 archived ones when they show, and sends its matches as they come.
 Return the function telling it to stop; nil, searching nothing, when
-the peer is not connected, runs a drover that does not search for
-others, or the search offers none of its sessions.  QUERY is read as
-`drover-query-parse' tells; a peer whose drover predates queries
-\(\"search-query\") searches a phrase: only a QUERY of one term held
-is sent it, and any other signals, saying why."
+the peer is not connected, owns no sessions, or the search offers none
+of its sessions.  QUERY is read as `drover-query-parse' tells."
   (when-let* ((peer (drover-remote--peer name))
               ((eq (drover-remote--peer-state peer) 'open))
-              ((drover-remote--capable-p peer "search"))
-              (query (if (drover-remote--capable-p peer "search-query")
-                         query
-                       (let ((expression (plist-get (drover-query-parse query) :expression)))
-                         (if-let* ((term (drover-query-single-term expression)))
-                             (drover-query-term-text term)
-                           (error "%s runs an older drover, which searches one word or phrase"
-                                  (drover-remote--label peer))))))
+              ((not (drover-remote--viewer-p peer)))
               (connection (drover-remote--peer-connection peer))
               (offered (plist-get scope :sessions))
               ((functionp offered))
@@ -6088,14 +6060,12 @@ connected, cloning, that grant this host full access."
       (if-let* ((host (drover-session-host session)))
           (when-let* ((peer (drover-remote--peer host))
                       ((eq (drover-remote--peer-state peer) 'open))
-                      ((drover-remote--capable-p peer "clone"))
                       ((drover-remote--clone-engine engine :import t)))
             (list (cons drover-host nil)))
         (when (drover-remote--clone-engine engine :export t)
           (delq nil (mapcar (lambda (peer)
                               (and (eq (drover-remote--peer-state peer) 'open)
                                    (not (drover-remote--viewer-p peer))
-                                   (drover-remote--capable-p peer "clone")
                                    (eq (drover-remote--peer-granted peer) 'full)
                                    (cons (drover-remote--peer-name peer) peer)))
                             (drover-remote--peers))))))))
@@ -6112,8 +6082,6 @@ connected, cloning, that grant this host full access."
      (host
       (let ((peer (drover-remote--peer host)))
         (cond ((not (and peer (eq (drover-remote--peer-state peer) 'open))) (format "%s is not connected" host))
-              ((not (drover-remote--capable-p peer "clone"))
-               (format "%s runs an older drover, which clones nothing: update it" (drover-remote--label peer)))
               (t (format "This host clones no %s conversation" (drover-remote--engine-label engine))))))
      ((not (drover-remote--peers)) "No other host is configured")
      (t "No connected host clones here, granting this host full access"))))
@@ -6797,8 +6765,6 @@ engine's identifier, or why it did not start, within
       (cond
        ((drover-remote--viewer-p peer) (format "%s owns no sessions" label))
        ((not (eq (drover-remote--peer-state peer) 'open)) (format "%s is not connected" label))
-       ((not (drover-remote--capable-p peer "new"))
-        (format "%s runs an older drover, which starts no session for other hosts: update it there" label))
        ((not (drover-remote--allows-p granted "new"))
         (format "%s grants this host %s access, which starts no session" label granted))))))
 
@@ -7506,8 +7472,7 @@ here once listed, or told once started when the wait was stopped."
 (defun drover-remote--on-bye (peer connection message)
   "Take PEER's farewell MESSAGE on CONNECTION.
 A restart or a quit leaves its sessions, the peer coming back; turned
-off or dropping this host, it closes PEER for good, its sessions gone,
-as an older drover's farewells do."
+off or dropping this host, it closes PEER for good, its sessions gone."
   (let ((kind (plist-get message :kind))
         (why (drover-bound-line (format "%s" (or (plist-get message :why) "bye")))))
           (when (eq connection (drover-remote--peer-connection peer))
@@ -7673,29 +7638,16 @@ REQUEST is a plist, its :kind \"start\", \"session\", \"finish\",
 \"sweep\" or \"sweep-remove\" (see `drover-task-remote-answer');
 CALLBACK gets (REPLY ERROR) once, within SECONDS, by default
 `drover-remote-request-timeout'.  It is asked once, not again after a
-stream dropped: a task is not started twice.  A REQUEST naming an
-:agent is not asked of a peer that would not read it, nor a sweep of a
-peer that does not sweep for others, or grants this host less than full
-access."
+stream dropped: a task is not started twice.  Nothing is asked of a
+peer owning no sessions, nor a sweep of a peer granting this host less
+than full access."
   (let ((peer (drover-remote--peer name)))
     (cond
      ((not peer) (funcall callback nil (format "%s is not a peer" name)))
      ((not (eq (drover-remote--peer-state peer) 'open))
       (funcall callback nil (format "%s is not connected" (drover-remote--label peer))))
-     ((not (drover-remote--capable-p peer "task"))
-      (funcall callback nil (format "%s runs an older drover, which has no tasks: update it there"
-                                    (drover-remote--label peer))))
-     ((and (equal (plist-get request :kind) "fanout") (not (drover-remote--capable-p peer "fanout")))
-      (funcall callback nil (format "%s runs an older drover, which fans out no task: update it there"
-                                    (drover-remote--label peer))))
-     ;; An older drover would start it with its own agent, saying nothing.
-     ((and (stringp (plist-get request :agent)) (not (drover-remote--capable-p peer "task-agent")))
-      (funcall callback nil (format "%s runs an older drover, whose tasks run its own agent: leave agent out, or update it there"
-                                    (drover-remote--label peer))))
-     ((and (member (plist-get request :kind) '("sweep" "sweep-remove"))
-           (not (drover-remote--capable-p peer "sweep")))
-      (funcall callback nil (format "%s runs an older drover, which sweeps nothing for other hosts: update it there"
-                                    (drover-remote--label peer))))
+     ((drover-remote--viewer-p peer)
+      (funcall callback nil (format "%s owns no sessions" (drover-remote--label peer))))
      ((and (member (plist-get request :kind) '("sweep" "sweep-remove"))
            (not (eq (drover-remote--peer-granted peer) 'full)))
       (funcall callback nil (format "%s grants this host %s access: sweeping its worktrees takes full"
@@ -7716,11 +7668,11 @@ This host totals its own (see `drover-usage-remote-answer')."
     (error (funcall reply nil (drover-error-message err)))))
 
 (defun drover-remote-usage-peers ()
-  "Return the names of the peers connected whose drover sends its usage."
+  "Return the names of the peers connected that own sessions, to ask usage of."
   (mapcar #'drover-remote--peer-name
           (seq-filter (lambda (peer)
                         (and (eq (drover-remote--peer-state peer) 'open)
-                             (drover-remote--capable-p peer "usage")))
+                             (not (drover-remote--viewer-p peer))))
                       (drover-remote--peers))))
 
 (defun drover-remote-ask-usage (name request callback)
@@ -7855,40 +7807,28 @@ more (see `drover-remote--read-for')."
                                            (funcall answer value error)))))
    reply))
 
-(defun drover-remote--capable-state (peer capability)
-  "Return how PEER stands for CAPABILITY: `ready', `old' or `offline'.
-See `drover-remote-capable-hosts'."
-  (cond ((not (eq (drover-remote--peer-state peer) 'open)) 'offline)
-        ((drover-remote--capable-p peer capability) 'ready)
-        (t 'old)))
-
-(defun drover-remote-capable-hosts (capability)
+(defun drover-remote-hosts ()
   "Return the peers owning sessions, as (NAME LABEL STATE), in order.
-STATE is `ready' for a peer connected whose drover has CAPABILITY,
-such as \"prompts\", `old' for one whose drover has not, `offline' for
-one not connected."
+STATE is `ready' for a peer connected, `offline' for one not."
   (mapcar (lambda (peer)
             (list (drover-remote--peer-name peer) (drover-remote--label peer)
-                  (drover-remote--capable-state peer capability)))
+                  (if (eq (drover-remote--peer-state peer) 'open) 'ready 'offline)))
           (seq-remove #'drover-remote--viewer-p (drover-remote--peers))))
 
-(defun drover-remote-host-capable-p (name capability)
-  "Return non-nil when the peer NAME is connected and tells CAPABILITY.
-Such as \"goals\", for what this host asks of NAME about its sessions."
+(defun drover-remote-host-open-p (name)
+  "Return non-nil when the peer NAME owns sessions and is connected.
+For what this host asks of NAME about its sessions, such as their goals."
   (when-let* ((peer (drover-remote--peer name)))
-    (eq (drover-remote--capable-state peer capability) 'ready)))
-
-(defun drover-remote-prompts-hosts ()
-  "Return the peers, as `drover-remote-capable-hosts' tells them for prompts."
-  (drover-remote-capable-hosts "prompts"))
+    (and (eq (drover-remote--peer-state peer) 'open)
+         (not (drover-remote--viewer-p peer)))))
 
 (defun drover-remote-ask (name op request callback seconds)
   "Ask the peer NAME the request OP of REQUEST, for CALLBACK, within SECONDS.
 OP is a request a peer reads a period with, such as \"prompts\";
 REQUEST is a plist of :since and :until, float times; CALLBACK gets
 \(REPLY ERROR) once.  Return a function telling the peer to stop
-reading, once called before it answered (message `unask', to a peer
-telling \"unask\"), or nil when NAME is no peer."
+reading, once called before it answered (message `unask'), or nil
+when NAME is no peer."
   (if-let* ((peer (drover-remote--peer name)))
       (let ((ask (drover-remote--action-id peer))
             (link (drover-link peer))
@@ -7902,8 +7842,7 @@ telling \"unask\"), or nil when NAME is no peer."
           (unless answered
             (setq answered t)
             (when-let* ((peer (drover-linked link))
-                        (connection (drover-remote--peer-connection peer))
-                        ((drover-remote--capable-p peer "unask")))
+                        (connection (drover-remote--peer-connection peer)))
               (drover-remote--send connection (list :t "unask" :ask ask))))))
     (funcall callback nil (format "%s is not a peer" name))
     nil))
@@ -8582,7 +8521,7 @@ in no window: see `drover-remote-show' for AGAIN and NOTE."
           (cond
            ((drover-session-stale session))
            ;; Archived, it runs no terminal: what was said shows whole.
-           ((and (drover-session-archived-p session) (drover-remote--capable-p peer "conv"))
+           ((drover-session-archived-p session)
             (require 'drover-remote-conversation)
             (insert (drover-remote--section "Conversation"))
             (drover-remote-conversation-insert peer session #'last-turn))
@@ -8711,8 +8650,8 @@ drover or spyglass that shares no terminal; a session archived."
       (format "%s is not connected: its terminal opens once it is" label))
      ((not (drover-remote--mirrors-p))
       "This host's spyglass mirrors no terminal of drover's: update it")
-     ((not (drover-remote--capable-p peer "mirror"))
-      (format "%s runs an older drover, which shares no terminal: update it there" label)))))
+     ((not (drover-remote--offers-p peer "mirror"))
+      (format "%s shares no terminal" label)))))
 
 (defun drover-remote-open (session)
   "Open SESSION, of another host: its terminal mirrored, else its view.
@@ -8915,7 +8854,7 @@ one whose terminal was killed there (see
         (label (drover-remote--label peer)))
     (when (and connection session (buffer-live-p buffer)
                (eq (drover-remote--peer-state peer) 'open)
-               (drover-remote--capable-p peer "mirror")
+               (drover-remote--offers-p peer "mirror")
                (< (buffer-local-value 'drover-remote--reopens buffer) (length drover-remote--reopen-delays)))
       (let ((state (spyglass-mirror-state buffer))
             (reason (spyglass-mirror-closed-reason buffer)))
@@ -9197,7 +9136,7 @@ name, which carries them to PEER."
        :connect (lambda (callback errback)
                   (let ((peer (drover-remote--peer name)))
                     (if (and peer (eq (drover-remote--peer-state peer) 'open)
-                             (drover-remote--capable-p peer "opencode"))
+                             (drover-remote--offers-p peer "opencode"))
                         (funcall callback (list :url (concat "relay://" name) :id (concat "drover:" name)))
                       (funcall errback (format "%s is not connected" label)))))))))
 
@@ -9231,10 +9170,9 @@ Return the function abandoning it, as relays do."
      ((not (and connection (eq (drover-remote--peer-state peer) 'open)))
       (drover-remote--oc-fail-later exchange 'refused (format "%s is not connected" name))
       nil)
-     ((not (drover-remote--capable-p peer "opencode"))
+     ((not (drover-remote--offers-p peer "opencode"))
       (drover-remote--oc-fail-later exchange 'refused
-                                    (format "%s runs an older drover, which relays no OpenCode service"
-                                            (drover-remote--label peer)))
+                                    (format "%s relays no OpenCode service" (drover-remote--label peer)))
       nil)
      ((opencode-transport-exchange-filter exchange)
       (drover-remote--oc-open-stream peer connection exchange path))
@@ -9421,7 +9359,7 @@ Only while NAME is connected and relays its service; its buffers then
 close again once their sessions are archived there."
   (when-let* ((peer (drover-remote--peer name))
               ((eq (drover-remote--peer-state peer) 'open))
-              ((drover-remote--capable-p peer "opencode"))
+              ((drover-remote--offers-p peer "opencode"))
               (service (opencode-service-get name))
               ((opencode-svc-closed service)))
     (drover-remote--oc-service peer)
@@ -9455,8 +9393,8 @@ Its buffers stay, saying so, until PEER connects again
       "This host's opencode.el talks to one service only: update it")
      ((not (eq (drover-remote--peer-state peer) 'open))
       (format "%s is not connected: its OpenCode session opens once it is" label))
-     ((not (drover-remote--capable-p peer "opencode"))
-      (format "%s runs an older drover, which relays no OpenCode service: update it there" label)))))
+     ((not (drover-remote--offers-p peer "opencode"))
+      (format "%s relays no OpenCode service" label)))))
 
 (defun drover-remote--oc-ensure (peer session then)
   "Call THEN with the OpenCode buffer of PEER's SESSION, opened if need be.

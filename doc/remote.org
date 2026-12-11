@@ -391,7 +391,7 @@ The version stays 1: a peer of an older drover refuses another version, and keep
 | request =requests= | what the pending requests of a session ask, as data, for the viewer to read the answer                                                                                                                                             |
 | =bye=              | =kind=: =restart= and =quit= leave the peer's rows, dimmed for a quit at once, kept through a restart's grace; =off= and =dropped= close it for good, as every farewell did; an older peer is told only of those, and of a restart |
 
-A peer of an older drover lists its sessions here as before: its sessions' menus grey out what it cannot do, and acting on one says that peer runs an older drover, to be updated (=:unsupported=, a backend property telling why an operation does not apply).
+A host of an older drover, telling fewer capabilities than this one, is refused at its greeting until it is updated: its error says it runs an older drover and names what it lacks, and nothing is asked of it (=drover-remote--missing-capabilities=).  Every host updates from the same drover, so drover asks every capability of the hosts it follows rather than make do without one; a peer of an older drover once listed its sessions read only, each feature greyed out or refused with a note of its own.  Three capabilities a host tells only as it is set up, whatever its version, and are not counted: =mirror=, =opencode= and =push= (=drover-remote--setup-capabilities=); a host lacking one says so as a feature needs it.  A viewer, the phone's app or the web gateway, tells only what it reads (=viewer= among them) and is kept: drover asks a viewer nothing, so what it lacks is never used.
 
 ** Actions
 

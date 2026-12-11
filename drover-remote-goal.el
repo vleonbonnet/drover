@@ -492,11 +492,10 @@ of this host whose goal ended is noted."
      (+ (float-time) drover-remote-request-timeout))))
 
 (defun drover-remote-goal-follow-all ()
-  "Follow the goals of every connected peer telling `goals'."
+  "Follow the goals of every connected peer owning sessions."
   (dolist (peer (drover-remote--peers))
     (when (and (eq (drover-remote--peer-state peer) 'open)
-               (not (drover-remote--viewer-p peer))
-               (drover-remote--capable-p peer "goals"))
+               (not (drover-remote--viewer-p peer)))
       (drover-remote-goal-follow peer))))
 
 ;;;###autoload
@@ -531,9 +530,8 @@ of this host whose goal ended is noted."
      ((not peer) (user-error "%s is not a peer" name))
      ((not (eq (drover-remote--peer-state peer) 'open))
       (user-error "%s is not connected" (drover-remote--label peer)))
-     ((not (drover-remote--capable-p peer "goals"))
-      (user-error "%s runs an older drover, which runs no goal for other hosts: update it there"
-                  (drover-remote--label peer)))
+     ((drover-remote--viewer-p peer)
+      (user-error "%s owns no sessions" (drover-remote--label peer)))
      (t peer))))
 
 (defun drover-remote-goal--ask (peer message &optional seconds)
@@ -639,8 +637,7 @@ Waited for in the command.  Return the goal as it is then, and for
   "Have the host of GOAL, a peer's, mark it seen, without waiting."
   (setf (plist-get goal :seen) t)
   (when-let* ((peer (drover-remote--peer (plist-get goal :host)))
-              ((eq (drover-remote--peer-state peer) 'open))
-              ((drover-remote--capable-p peer "goals")))
+              ((eq (drover-remote--peer-state peer) 'open)))
     (drover-remote--request peer (list :op "goal-act" :goal (plist-get goal :id) :action "seen") #'ignore
                             (+ (float-time) drover-remote-request-timeout))))
 

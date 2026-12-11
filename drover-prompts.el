@@ -63,7 +63,7 @@
   (load "drover-core" nil t))
 
 (defvar drover-opencode-database)
-(declare-function drover-remote-prompts-hosts "drover-remote" ())
+(declare-function drover-remote-hosts "drover-remote" ())
 (declare-function drover-remote-ask-prompts "drover-remote" (name request callback seconds))
 
 ;;;; Options
@@ -632,7 +632,7 @@ when it answered already."
 
 ;;;; Every host's
 
-(declare-function drover-remote-prompts-hosts "drover-remote" ())
+(declare-function drover-remote-hosts "drover-remote" ())
 (declare-function drover-remote-ask-prompts "drover-remote" (name request callback seconds))
 
 (defun drover-prompts-gather (since until callback &optional seconds)
@@ -642,13 +642,12 @@ Each host reads its own; a peer has SECONDS, by default
 :prompts, every host's, oldest first, each with its :host, nil for
 this one; :hosts, a list of plists telling how each host answered: its
 :host, :label, :status (`ok', `failed', `offline' for a peer not
-connected, `old' for one whose drover reads no prompts), :count, :cut,
-:failures and :message.  Return a function stopping the reading, after
-which CALLBACK is not called."
+connected), :count, :cut, :failures and :message.  Return a function
+stopping the reading, after which CALLBACK is not called."
   (drover-prompts--check-period since until)
   (drover-prompts-gather-hosts
    :prompts #'drover-prompts-collect
-   (and (fboundp 'drover-remote-prompts-hosts) #'drover-remote-prompts-hosts)
+   (and (fboundp 'drover-remote-hosts) #'drover-remote-hosts)
    #'drover-remote-ask-prompts #'drover-prompts--decode
    since until callback seconds))
 

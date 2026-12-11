@@ -33,10 +33,11 @@
 ;; command.  With DROVER_AGENT_STRICT set, it refuses hosts it does not
 ;; know; DROVER_AGENT_ACCESS is the access it grants the others, `read' by
 ;; default; DROVER_AGENT_DIAL, a registration file, has it dial the host
-;; registered there as it starts; DROVER_AGENT_OLD has it greet as a drover
-;; telling no capabilities, as an older one, DROVER_AGENT_CAPS as one
-;; telling those, comma-separated.  Its fake sessions may run terminals
-;; on command, a process in a pty (`cat'), or through pipes where there is
+;; registered there as it starts; DROVER_AGENT_CAPS has it greet as a
+;; drover telling those capabilities, comma-separated: an older one, or
+;; a viewer telling "viewer" among them, as a phone tells some.  Its
+;; fake sessions may run terminals on command, a process in a pty
+;; (`cat'), or through pipes where there is
 ;; no pty, or a comint buffer, which its backend shares as front ends'
 ;; terminals and shells are; opening a session without one starts one,
 ;; as a front end resuming a conversation would, displayed as front ends
@@ -1595,8 +1596,6 @@ With DROVER_AGENT_EVENTS, as the command loop waits for input."
             (lambda (url token body callback)
               (push (vector url (or token :false) body) drover-remote-agent--pushes)
               (funcall callback drover-remote-agent--push-status))))
-    (when (getenv "DROVER_AGENT_OLD")
-      (setq drover-remote-capabilities nil))
     (when-let* ((caps (getenv "DROVER_AGENT_CAPS")))
       (setq drover-remote-capabilities (split-string caps "," t)))
     (when-let* ((delay (getenv "DROVER_AGENT_UNSHARE")))

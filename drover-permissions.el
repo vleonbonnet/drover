@@ -46,7 +46,7 @@
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 45))
   (load "drover-core" nil t))
 
-(declare-function drover-remote-capable-hosts "drover-remote" (capability))
+(declare-function drover-remote-hosts "drover-remote" ())
 (declare-function drover-remote-ask "drover-remote" (name op request callback seconds))
 
 (defgroup drover-permissions nil
@@ -405,8 +405,7 @@ tells.  Return a function stopping the reading."
   (drover-prompts--check-period since until)
   (drover-prompts-gather-hosts
    :permissions #'drover-permissions-collect
-   (and (fboundp 'drover-remote-capable-hosts)
-        (lambda () (drover-remote-capable-hosts "permissions")))
+   (and (fboundp 'drover-remote-hosts) #'drover-remote-hosts)
    (lambda (name request callback seconds)
      (drover-remote-ask name "permissions" request callback seconds))
    #'drover-permissions--decode

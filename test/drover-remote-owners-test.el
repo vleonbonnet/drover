@@ -120,27 +120,6 @@ of the fake engine, which links name here, and take prompts."
       (should (equal (alist-get 'outcome (drover-remote-items-test-tool #'drover-anvil--tool-send "fake/u" "Note it"))
                      "sent")))))
 
-(ert-deftest drover-remote-owners-test-older-host ()
-  "A host of an older drover cannot tell who owns its work: a call on its session is refused, one here goes."
-  (drover-remote-owners-test-with
-    (drover-remote-test-command "caps" :caps (vconcat (remove "owners" drover-remote-capabilities)))
-    (drover-remote-test-command "restart")
-    (should (drover-remote-test-wait
-             (lambda () (and (eq (drover-remote--peer-state (drover-remote--peer "agent")) 'open)
-                             (drover-remote--capable-p (drover-remote--peer "agent") "actions")
-                             (not (drover-remote--capable-p (drover-remote--peer "agent") "owners"))))))
-    (drover-remote-test-synced 2 (lambda (session) (eq (drover-session-status session) 'idle)))
-    (should (equal (drover-remote-owners-test-refusal "remote:agent/fake/s1" "Go on")
-                   "Refused: only the owner of open work acts on it, and who owns the work of this call is not known: agent could not tell who owns the work of its session: it runs an older drover, which tells no owner of the work it holds: update it there.  Tell the user, or, if the user should let this call through anyway, call drover-session-send again with override, saying why: the user is asked to allow it"))
-    (should-not (drover-remote-test-calls "send"))
-    ;; A session of this host: the agent's lists go unchecked, which the log tells.
-    (should (equal (alist-get 'outcome (drover-remote-items-test-tool #'drover-anvil--tool-send "fake/u" "Go on"))
-                   "sent"))
-    (should (seq-find (lambda (line)
-                        (string-match-p "\tdrover-session-send\tcaller=fake/t\tsession=fake/u\tunchecked\tagent: it runs an older drover"
-                                        line))
-                      (drover-anvil-test-log)))))
-
 (ert-deftest drover-remote-owners-test-request ()
   "The request owners is checked as it comes, and answers what the agent holds."
   (drover-remote-owners-test-with

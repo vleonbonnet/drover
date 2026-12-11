@@ -169,18 +169,5 @@ the agent tells start unknown."
       (should (plist-member properties :budget))
       (should-not (plist-get properties :budget)))))
 
-(ert-deftest drover-remote-goal-test-older-peer ()
-  "A peer whose drover runs no goal for others is not asked, and says why."
-  (drover-remote-test-with nil
-    (with-environment-variables (("DROVER_AGENT_ACCESS" "full")
-                                 ("DROVER_AGENT_CAPS" "actions,bye,grant,mirror,unsent,search,clone,new,task"))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir)))
-    (drover-remote-test-command "sessions" :n 1)
-    (drover-remote-test-synced 1)
-    (should (string-match-p "older drover, which runs no goal for other hosts"
-                            (cadr (should-error (drover-goal-start (drover-remote-test-session "s0")
-                                                                   :commands '("true"))
-                                                :type 'user-error))))))
-
 (provide 'drover-remote-goal-test)
 ;;; drover-remote-goal-test.el ends here

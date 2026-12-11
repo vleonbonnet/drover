@@ -1043,7 +1043,7 @@ on or under (see `drover--context-task')."
 
 (defvar drover-session-task-function)
 
-(declare-function drover-remote-host-capable-p "drover-remote" (name capability))
+(declare-function drover-remote-host-open-p "drover-remote" (name))
 
 (defun drover--dispatch-session-task ()
   "Return the task the session at point in this buffer serves, or nil.
@@ -1075,14 +1075,13 @@ Goal act on too, else the task of the session at point in this buffer."
 (defun drover-dispatch-goal-p ()
   "Return non-nil when the dispatch menu may set a goal, or act on one.
 On an Org task point refers to (see `drover-dispatch-org-task-p'), or on
-a session at point: of this host, or of another host running goals for
-this one, connected, which runs the session's goal there (see
-`drover-remote-host-capable-p')."
+a session at point: of this host, or of another host, connected, which
+runs the session's goal there (see `drover-remote-host-open-p')."
   (or (drover-dispatch-org-task-p)
       (when-let* ((session (drover-dispatch-session)))
         (if-let* ((host (drover-session-host session)))
-            (and (fboundp 'drover-remote-host-capable-p)
-                 (drover-remote-host-capable-p host "goals"))
+            (and (fboundp 'drover-remote-host-open-p)
+                 (drover-remote-host-open-p host))
           t))))
 
 (defun drover-dispatch-task-link-p ()

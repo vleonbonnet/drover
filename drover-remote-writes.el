@@ -205,24 +205,17 @@ written; nil, those left kept, when this host holds no heading of TASK."
       held)))
 
 (defun drover-remote-writes--candidates (for)
-  "Return the connected peers that may hold a task's heading, as (PEER . ASK).
-FOR, the peer the fan-out runs for, first.  ASK is non-nil for a peer
-telling the capability \"headings\", asked whether it holds it; nil for
-FOR when it is an older drover of a desktop (\"fanout\" without
-\"headings\", no viewer), which takes the write as it always did.
-Other peers, and those granting this host no access, are left out."
+  "Return the connected peers that may hold a task's heading, FOR first.
+FOR is the peer the fan-out runs for.  Those telling the capability
+\"headings\": a drover's Emacs, a viewer's too, as the Emacs of a
+phone, but not the phone's app, which holds no heading.  Those
+granting this host no access are left out."
   (let ((peers (seq-filter (lambda (peer) (and (eq (drover-remote--peer-state peer) 'open)
-                                               (not (eq (drover-remote--peer-granted peer) 'none))))
+                                               (not (eq (drover-remote--peer-granted peer) 'none))
+                                               (member "headings" (drover-remote--peer-caps peer))))
                            (drover-remote--peers))))
-    (seq-keep (lambda (peer)
-                (cond
-                 ((drover-remote--capable-p peer "headings") (cons peer t))
-                 ((and (equal (drover-remote--peer-name peer) for)
-                       (drover-remote--capable-p peer "fanout")
-                       (not (drover-remote--viewer-p peer)))
-                  (cons peer nil))))
-              (append (seq-filter (lambda (peer) (equal (drover-remote--peer-name peer) for)) peers)
-                      (seq-remove (lambda (peer) (equal (drover-remote--peer-name peer) for)) peers)))))
+    (append (seq-filter (lambda (peer) (equal (drover-remote--peer-name peer) for)) peers)
+            (seq-remove (lambda (peer) (equal (drover-remote--peer-name peer) for)) peers))))
 
 (defun drover-remote-writes--holder (task for callback)
   "Find the connected peer holding the heading of TASK, for CALLBACK.
@@ -236,10 +229,9 @@ it did not answer."
   "Ask CANDIDATES in turn whether they hold the heading of TASK, for CALLBACK.
 UNANSWERED is non-nil once one did not answer.  See
 `drover-remote-writes--holder'."
-  (pcase-let ((`(,peer . ,ask) (car candidates)))
+  (let ((peer (car candidates)))
     (cond
      ((null candidates) (funcall callback nil unanswered))
-     ((not ask) (funcall callback (drover-remote--peer-name peer) nil))
      (t (let ((name (drover-remote--peer-name peer)))
           (drover-remote--request
            peer (list :op "heading" :task task)

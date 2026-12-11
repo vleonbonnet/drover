@@ -163,8 +163,6 @@ so, is not connected, or grants no access to act."
          (label (if peer (drover-remote--label peer) (drover-host-label name))))
     (cond
      ((not peer) (format "%s is not a peer of this host" label))
-     ((not (drover-remote--capable-p peer "handoff"))
-      (format "%s runs an older drover, which notes no piece handed over for other hosts: update it there" label))
      ((not (eq (drover-remote--peer-state peer) 'open)) (format "%s is not connected" label))
      ((not (drover-remote--allows-p (or (drover-remote--peer-granted peer) 'read) "send"))
       (format "%s grants this host %s access" label (or (drover-remote--peer-granted peer) "read"))))))

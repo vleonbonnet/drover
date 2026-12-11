@@ -178,9 +178,9 @@ statuses known are interned."
 SUBJECT is as `drover-owners-check' takes it.  CALLBACK gets a list of
 plists, one by peer, of :host, its name, :label, and :owned, the work
 it holds, as `drover-owners-check' tells it, or :failure, why it told
-nothing: a peer not connected, one of an older drover, one not
-answering within `drover-remote-owners-timeout' seconds.  A peer
-owning no sessions, as a phone, is not asked; nor is any for a session
+nothing: a peer not connected, or one not answering within
+`drover-remote-owners-timeout' seconds.  A peer owning no sessions, as
+a phone, is not asked; nor is any for a session
 that tells no conversation yet, which no link names for another host.
 Return a function stopping the asking."
   (let ((message (drover-remote-owners--message subject)))
@@ -193,8 +193,7 @@ Return a function stopping the asking."
                            (seq-remove #'drover-remote--viewer-p (drover-remote--peers))))
           #'ignore)
       (drover-remote-schedule-gather
-       message "owners"
-       "it runs an older drover, which tells no owner of the work it holds: update it there"
+       message
        :owned
        (lambda (_name reply _offset)
          (let ((owned (plist-get reply :owned)))
