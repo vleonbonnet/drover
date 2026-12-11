@@ -2473,5 +2473,56 @@ another session showing only once it was hidden and shown again."
                                                                                           (link . "sftp://x/y"))])))
                                                      drover-anvil-server-id)))))))
 
+;;;; Drafts in the side list
+
+(ert-deftest drover-items-test-side-drafts ()
+  "The side list shows the session's drafts above its items, and acts on the one at point."
+  (drover-items-test-with-view
+    (require 'drover-drafts)
+    (let* ((drover-drafts--table nil)
+           (drover-drafts-status-icons '((draft . "D") (approved . "A") (sending . "S") (sent . "V") (discarded . "X")))
+           (drover-drafts-kind-icons '((slack . "#") (email . "@")))
+           (sent nil)
+           (drover-drafts-senders `((slack . ,(lambda (draft callback)
+                                                (push draft sent)
+                                                (funcall callback '(:link "https://x.slack.com/archives/C1/p1"))))))
+           (session (drover-find 'fake "s1"))
+           (key (drover-drafts--key session))
+           (edited nil)
+           (inhibit-message t))
+      (drover-drafts-create session 'slack '(:channel "C1") "First draft\nwith two lines")
+      (drover-drafts-create session 'slack '(:channel "C2") "Second draft")
+      (drover-items-test-view)
+      (let ((lines (drover-items-test-lines)))
+        (should (equal (seq-take lines 4) '("Drafts" "D # #1 First draft with two lines" "D # #2 Second draft" "Items")))
+        (should (member "o   1 Cache key" (mapcar #'string-trim-right lines))))
+      ;; On a draft: RET edits it, C-c C-a approves it, C-c C-c sends it.
+      (goto-char (point-min))
+      (drover-items-next 2)
+      (should (equal (drover-items--draft-at-point) (cons session 2)))
+      (cl-letf (((symbol-function 'drover-drafts-edit) (lambda () (interactive) (setq edited (drover-drafts-at-point)))))
+        (call-interactively (key-binding (kbd "RET"))))
+      (should (equal edited (cons session 2)))
+      (call-interactively (key-binding (kbd "C-c C-a")))
+      (should (eq (plist-get (drover-drafts-get key 2) :status) 'approved))
+      (should (equal (nth 2 (drover-items-test-lines)) "A # #2 Second draft"))
+      (goto-char (point-min))
+      (drover-items-next 2)
+      (call-interactively (key-binding (kbd "C-c C-c")))
+      (should (equal (plist-get (car sent) :text) "Second draft"))
+      (should (equal (nth 2 (drover-items-test-lines)) "V # #2 Second draft"))
+      ;; Its details show the whole text, where it goes and how it went.
+      (goto-char (point-min))
+      (drover-items-next 2)
+      (magit-section-show (magit-current-section))
+      (let ((lines (drover-items-test-lines)))
+        ;; Under their labels, the side window being narrow.
+        (should (member " Sent" lines))
+        (should (seq-find (lambda (line) (string-search "https://x.slack.com/archives/" line)) lines)))
+      ;; Off a draft, C-c C-c applies the items' choices, as before.
+      (goto-char (point-min))
+      (drover-items-next 4)
+      (should-not (drover-items--draft-at-point)))))
+
 (provide 'drover-items-test)
 ;;; drover-items-test.el ends here

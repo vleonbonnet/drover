@@ -1988,6 +1988,10 @@ of :number, :title, :added and :heading, or with (:failure WHY)."
 (defclass drover-items-item-section (magit-section) ()
   "The section of an item in the side list of items; its value is its number.")
 
+(defclass drover-items-draft-section (magit-section) ()
+  "The section of a draft in the side list; its value is (draft . NUMBER).
+See `drover-drafts'.")
+
 (defclass drover-items-note-section (magit-section) ()
   "The section of a line of the side list that is no item.
 Its value names what the line says: `none', `there' or `no-session'.  A row as an item's is, so that point reaches it.")
@@ -2280,10 +2284,18 @@ its text, wrapped to the window, or, where that leaves fewer than 30
 characters, as in a side window, the texts under their labels.  WHOLE
 is non-nil when the line of ITEM shows its title whole.  Every line
 begins with `drover-list--line-start'."
+  (drover-items--insert-detail-lines (drover-items--details item whole) metrics))
+
+(defun drover-items--insert-detail-lines (details metrics)
+  "Insert DETAILS, a list of (LABEL TEXT LINES FACE), laid out with METRICS.
+Each label followed by its text, wrapped to the window, or, where that
+leaves fewer than 30 characters, the texts under their labels; TEXT
+takes at most LINES lines, in FACE when non-nil.  Every line begins
+with `drover-list--line-start'."
   (let* ((x (plist-get metrics :title-start))
          (width (plist-get metrics :width))
          (details (mapcar (pcase-lambda (`(,label . ,rest)) (cons (drover-face label 'drover-dim) rest))
-                          (drover-items--details item whole)))
+                          details))
          (values-x (+ x (* 2 (plist-get metrics :char))
                       (apply #'max 0 (mapcar (lambda (detail) (drover-list--pixel-width (car detail))) details))))
          (stacked (< (- width values-x) (* 30 (plist-get metrics :char))))
@@ -2308,6 +2320,76 @@ begins with `drover-list--line-start'."
   "Return TEXT as a line of the side list saying something, cut to METRICS.
 In FACE, dimmed by default."
   (drover-list--truncate (drover-face text (or face 'drover-dim)) (plist-get metrics :width)))
+
+;;;;; Drafts
+
+;; The side list shows the drafts of the session above its items: those
+;; still to send, and those that went lately (see `drover-drafts').
+;; Claude Code in a terminal shows no draft its agent writes; here the
+;; user reads it, opens it in a buffer of its own (RET), approves it,
+;; sends it or discards it.
+
+(declare-function drover-drafts--key "drover-drafts" (session))
+(declare-function drover-drafts--list "drover-drafts" (key))
+(declare-function drover-drafts--there-p "drover-drafts" (key))
+(declare-function drover-drafts-shown "drover-drafts" (list))
+(declare-function drover-drafts-line "drover-drafts" (draft))
+(declare-function drover-drafts-details "drover-drafts" (draft))
+(declare-function drover-drafts-edit "drover-drafts" ())
+(declare-function drover-drafts-send-now "drover-drafts" ())
+(declare-function drover-drafts-approve-toggle "drover-drafts" ())
+(declare-function drover-drafts-discard-at-point "drover-drafts" ())
+(declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
+(defvar drover-drafts-at-point-function)
+
+(defun drover-items--insert-drafts (metrics shown)
+  "Insert the drafts of the session the side list shows, drawn with METRICS.
+Those to show (see `drover-drafts-shown'), each a row, its details
+under it, hidden unless its value is among SHOWN.  The drafts of a
+session of another host are read from there when not yet.  Return
+non-nil when there were some."
+  (when-let* ((record (drover-items--view-record))
+              ((require 'drover-drafts nil t))
+              (key (drover-drafts--key record))
+              (list (progn
+                      (when (and (drover-drafts--there-p key) (featurep 'drover-remote)
+                                 (require 'drover-remote-drafts nil t))
+                        (drover-remote-drafts-want key))
+                      (drover-drafts--list key)))
+              (drafts (drover-drafts-shown list)))
+    (drover-items--insert-note 'drafts (drover-items--note-line "Drafts" metrics))
+    (dolist (draft drafts)
+      (let ((value (cons 'draft (plist-get draft :id))))
+        (magit-insert-section (drover-items-draft-section value (not (member value shown)))
+          (drover-list--insert-heading (drover-list--truncate (drover-drafts-line draft) (plist-get metrics :width)))
+          (drover-items--insert-detail-lines
+           (mapcar (pcase-lambda (`(,label . ,text)) (list label text (if (equal label "Text") 30 3) nil))
+                   (drover-drafts-details draft))
+           metrics))))
+    (drover-items--insert-note 'items (drover-items--note-line "Items" metrics))
+    t))
+
+(defun drover-items--draft-at-point ()
+  "Return the draft of the row at point in the side list, or nil.
+As (SESSION . NUMBER)."
+  (when-let* ((row (drover-items--row-at-point))
+              ((cl-typep row 'drover-items-draft-section))
+              (record (drover-items--view-record)))
+    (cons record (cdr (oref row value)))))
+
+(defun drover-items--drafts-changed (key _number)
+  "Draw the side list again when it shows the drafts of KEY.
+On `drover-drafts-changed-hook'.  Hidden, it is drawn as it is shown
+again."
+  (when-let* ((buffer (drover-items--buffer)))
+    (with-current-buffer buffer
+      (when-let* ((record (drover-items--view-record))
+                  ((equal (drover-drafts--key record) key)))
+        (if (drover-items--shown-p)
+            (drover-items--draw)
+          (setq drover-items--stale t))))))
+
+(add-hook 'drover-drafts-changed-hook #'drover-items--drafts-changed)
 
 ;;;;; Drawing
 
@@ -2419,7 +2501,10 @@ was first shown."
                            (cons window (count-lines (point-min) (window-start window))))
                          windows))
          (shown (seq-keep (lambda (section) (and (not (oref section hidden)) (oref section value)))
-                          (drover-items--sections))))
+                          (seq-filter (lambda (section)
+                                        (or (cl-typep section 'drover-items-item-section)
+                                            (cl-typep section 'drover-items-draft-section)))
+                                      (drover-items--rows)))))
     (drover-items--watch)
     ;; Before measuring, which is for the width the fringes leave.
     (mapc #'drover-list--set-up-side-window windows)
@@ -2452,9 +2537,11 @@ was first shown."
             (apply #'drover-items--insert-note 'there
                    (mapcar (lambda (line) (drover-face line 'drover-dim))
                            (drover-list--wrap (drover-items--there-note key record) (plist-get metrics :width) 6))))
+           ((and (null items) (drover-items--insert-drafts metrics shown)))
            ((null items)
             (drover-items--insert-note 'none (drover-items--note-line "No items" metrics)))
            (t
+            (drover-items--insert-drafts metrics shown)
             (dolist (item items)
               (pcase-let ((`(,line . ,whole) (drover-items--line item metrics)))
                 (dolist (session (drover-items-sessions item))
@@ -2884,8 +2971,15 @@ opened from the sidebar show there."
 
 (defun drover-items-follow ()
   "Show the heading of the item at point, else open its link.
-Where the user works: from the side window, in the window beside it."
+Where the user works: from the side window, in the window beside it.
+On a draft, edit it in a buffer of its own (see `drover-drafts-edit')."
   (interactive nil drover-items-mode)
+  (if (drover-items--draft-at-point)
+      (drover-drafts-edit)
+    (drover-items--follow-item)))
+
+(defun drover-items--follow-item ()
+  "Show the heading of the item at point, else open its link."
   (let ((item (drover-items--item-at-point)))
     (cond
      ((plist-get item :heading)
@@ -2935,7 +3029,10 @@ than the click it starts with, as in the sidebar."
   "<right>" #'drover-items-goes-next
   "<left>" #'drover-items-goes-previous
   "RET" #'drover-items-follow
-  "C-c C-c" #'drover-items-apply
+  "C-c C-c" #'drover-items-apply-or-send
+  "C-c C-a" #'drover-drafts-approve-toggle
+  "C-c '" #'drover-drafts-edit
+  "C-c C-k" #'drover-drafts-discard-at-point
   "t" #'drover-items-work-through
   "q" #'drover-items-quit
   "*" #'drover-items
@@ -2981,6 +3078,7 @@ headings again, and \\[drover-items-quit] hides the side list, the choices kept.
   (setq-local drover-main-window-function #'drover-list--target-window)
   (setq-local magit-section-cache-visibility nil)
   (setq-local drover-prompt-quote-function #'drover-items--quote-region)
+  (setq-local drover-drafts-at-point-function #'drover-items--draft-at-point)
   (drover-list-sidebar-look)
   (add-hook 'window-size-change-functions #'drover-items--window-changed nil t)
   (add-hook 'window-buffer-change-functions #'drover-items--window-changed nil t)
@@ -3201,6 +3299,14 @@ with its reason (see `drover-remote-items-apply')."
            (if-let* ((why (plist-get result :failure)))
                (drover-warn "%s is not told where its items go: %s" title why)
              (drover-items--told-message title (plist-get result :count) (plist-get result :waits)))))))))
+
+(defun drover-items-apply-or-send ()
+  "Send the draft at point, or apply where the items of the list go.
+See `drover-drafts-send-now' and `drover-items-apply'."
+  (interactive nil drover-items-mode)
+  (if (drover-items--draft-at-point)
+      (drover-drafts-send-now)
+    (call-interactively #'drover-items-apply)))
 
 (defun drover-items-apply ()
   "Apply where the items of the list the side list shows go.
