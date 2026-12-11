@@ -36,6 +36,7 @@
 (require 'drover-opencode-fixtures)
 (require 'drover-items)
 (require 'drover-remote-items)
+(require 'drover-drafts)
 
 (defvar opencode-state-updated-functions)
 (defvar opencode-session-buffer-functions)
@@ -4405,6 +4406,94 @@ answers of its commands, an `opencode-error' when it fails."
         (setq catalog (opencode-error--make :method 'get :message "down"))
         (drover-opencode--check session "/review HEAD" nil)
         (should (eq (plist-get (car checked) :kind) 'prompt))))))
+
+;;;; Drafts, shown and edited where they were written
+
+(defun drover-opencode-test-drafts-program (id &rest calls)
+  "Write the block of a code mode program ID making CALLS, each (TOOL . INPUT); return it.
+TOOL is create or update, of drover's drafts."
+  (opencode-tool-start id "execute")
+  (opencode-tool-update
+   id :input '((code . "await tools[\"anvil-tools\"][\"drover-draft-create\"]({})"))
+   :status "completed" :output "done"
+   :metadata `((toolCalls ((tool . "slack.read_thread") (status . "completed") (input (channel . "C1")))
+                          ,@(mapcar (lambda (call)
+                                      `((tool . ,(format "anvil-tools.drover-draft-%s" (car call)))
+                                        (status . "completed") (input . ,(cdr call))))
+                                    calls)))))
+
+(defun drover-opencode-test-draft-text ()
+  "Return the text of the draft #1 the current buffer shows to edit, or nil."
+  (when-let* ((overlay (opencode-editable-find (list 'drover-draft '(opencode . "ses_1") 1))))
+    (opencode-editable-text overlay)))
+
+(ert-deftest drover-opencode-test-drafts-edited-in-place ()
+  "A draft shows under the last call that wrote it, its text edited in place, its keys acting on it."
+  (skip-unless (fboundp 'opencode-editable))
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let* ((drover-drafts--table nil)
+             (drover-drafts-changed-hook (list #'drover-opencode--drafts-changed))
+             (drover-drafts-before-send-functions (list #'drover-opencode--drafts-before-send))
+             (drover-opencode--drafts-buffers nil)
+             (opencode-editable-commit-delay 3600)
+             (sent nil)
+             (drover-drafts-senders `((slack . ,(lambda (draft callback)
+                                                  (push draft sent)
+                                                  (funcall callback '(:link "https://x.slack.com/archives/C1/p1"))))))
+             (here (drover-opencode-test-session "ses_1"))
+             (inhibit-message t))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            (let ((key (drover-drafts--key here)))
+              (drover-drafts-create here 'slack '(:channel "C1") "First words")
+              (drover-opencode-test-drafts-program "call_1" '(create (kind . "slack") (text . "First words")
+                                                                     (channel . "C1")))
+              (drover-opencode--drafts-redraw)
+              ;; Shown open under the call, its text to edit.
+              (should (opencode-block-shows-result-p (opencode-block "call_1")))
+              (should (equal (drover-opencode-test-draft-text) "First words"))
+              (should (string-search "**Draft #1** · Slack · C1" (buffer-string)))
+              ;; Revised: the update shows it, the create as any call.
+              (drover-drafts-revise key 1 nil "Second words")
+              (drover-opencode-test-drafts-program "call_2" '(update (number . 1) (text . "Second words")))
+              (drover-opencode--drafts-redraw)
+              (should (equal (drover-opencode--draft-calls here) '(("call_1" 1 1) ("call_2" 1 1))))
+              (should (equal (drover-opencode-test-draft-text) "Second words"))
+              (should (eql (drover-opencode-test-count-drafts) 1))
+              ;; Edited in place: the agent cannot change it meanwhile; kept as drover's.
+              (let ((overlay (opencode-editable-find (list 'drover-draft key 1))))
+                (goto-char (overlay-end overlay))
+                (insert ", mine")
+                (should (drover-drafts--editors key 1))
+                (should-error (drover-drafts-revise key 1 nil "No"))
+                ;; Its keys, on it.
+                (should (eq (key-binding (kbd "C-c C-c")) #'drover-drafts-send-now))
+                (should (equal (drover-drafts-at-point) (cons here 1)))
+                (opencode-editable-commit overlay))
+              (should (equal (plist-get (drover-drafts-get key 1) :text) "Second words, mine"))
+              (should-not (drover-drafts--editors key 1))
+              ;; The agent's change shows, once it read the user's.
+              (drover-drafts-seen key '(1))
+              (drover-drafts-revise key 1 nil "Third words")
+              (drover-opencode--drafts-redraw)
+              (should (equal (drover-opencode-test-draft-text) "Third words"))
+              ;; Edits not kept yet go with it as it is sent.
+              (goto-char (overlay-end (opencode-editable-find (list 'drover-draft key 1))))
+              (insert "!")
+              (call-interactively #'drover-drafts-send-now)
+              (should (equal (plist-get (car sent) :text) "Third words!"))
+              (drover-opencode--drafts-redraw)
+              ;; Sent: shown as it went, no longer to edit.
+              (should-not (drover-opencode-test-draft-text))
+              (should (string-search "Sent:" (buffer-string)))
+              (should (string-search "https://x.slack.com/archives/C1/p1" (buffer-string))))))))))
+
+(defun drover-opencode-test-count-drafts ()
+  "Return how many drafts the current buffer shows to edit."
+  (length (seq-filter (lambda (overlay) (overlay-get overlay 'opencode-editable))
+                      (overlays-in (point-min) (point-max)))))
 
 ;;;; The list of items, shown where it was given
 

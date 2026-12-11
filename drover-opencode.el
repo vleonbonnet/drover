@@ -3439,6 +3439,312 @@ the keys of `drover-opencode-items-mode', in every session buffer."
   (setq drover-opencode--items-timer nil
         drover-opencode--items-buffers nil))
 
+;;;; Drafts, shown and edited where they were written
+
+;; An agent writes a draft of a message through the tools
+;; drover-draft-create and drover-draft-update (see `drover-drafts').
+;; The last call of a draft in a session's buffer shows the draft as
+;; drover holds it now, through opencode.el's
+;; `opencode-tool-result-functions', its text one the user edits in
+;; place (`opencode-editable'): the user's edits are kept as drover's,
+;; and the agent's changes show as drover tells of them.  A call of a
+;; code mode program reports neither its output nor its draft's number:
+;; a call of drover-draft-update names its draft, and one of
+;; drover-draft-create is the draft created of its text (its :origin),
+;; the Nth such call the Nth such draft.  Keys on the draft act on it
+;; (`drover-opencode-drafts-mode').
+
+(declare-function drover-drafts--key "drover-drafts" (session))
+(declare-function drover-drafts--list "drover-drafts" (key))
+(declare-function drover-drafts--there-p "drover-drafts" (key))
+(declare-function drover-drafts-get "drover-drafts" (key number))
+(declare-function drover-drafts-origin "drover-drafts" (text))
+(declare-function drover-drafts-to-text "drover-drafts" (draft))
+(declare-function drover-drafts-kind-label "drover-drafts" (kind))
+(declare-function drover-drafts-act "drover-drafts" (key number op arguments callback))
+(declare-function drover-drafts--report "drover-drafts" (what))
+(declare-function drover-drafts-send-now "drover-drafts" ())
+(declare-function drover-drafts-approve-toggle "drover-drafts" ())
+(declare-function drover-drafts-discard-at-point "drover-drafts" ())
+(declare-function drover-drafts-edit "drover-drafts" ())
+(declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
+(declare-function opencode-editable "opencode-render" (text &rest properties))
+(declare-function opencode-editable-find "opencode-render" (id))
+(declare-function opencode-editable-dirty-p "opencode-render" (overlay))
+(declare-function opencode-editable-commit "opencode-render" (&optional overlay))
+(defvar drover-drafts-at-point-function)
+(defvar drover-opencode-drafts-mode-map)
+
+(defcustom drover-opencode-drafts-tools
+  '("anvil-tools_drover-draft-create" "anvil-tools_drover-draft-update")
+  "The names OpenCode gives the tools writing drafts.
+Those of drover-draft-create and drover-draft-update.  The last call
+of a draft in a session's buffer shows the draft, for the user to edit
+\(see `drover-opencode--draft-result')."
+  :type '(repeat string)
+  :group 'drover)
+
+(defvar drover-opencode--drafts-timer nil
+  "The timer drawing again the calls that show drafts, or nil.")
+
+(defvar drover-opencode--drafts-buffers nil
+  "The buffers whose calls showing drafts are to be drawn again.")
+
+(defun drover-opencode--draft-input-text (input)
+  "Return the text INPUT, a call's, gives a draft, or nil."
+  (let ((text (alist-get 'text input)))
+    (and (stringp text) (not (string-blank-p text)) text)))
+
+(defun drover-opencode--draft-calls (session)
+  "Return the calls of drafts in this buffer, in order, as (KEY CHILD NUMBER).
+KEY and CHILD name a call as `opencode-tool-result-functions' gets it,
+NUMBER the draft of SESSION it wrote, or nil when none is known."
+  (let* ((key (drover-drafts--key session))
+         (drafts (plist-get (drover-drafts--list key) :drafts))
+         (created (make-hash-table :test #'equal))
+         (calls nil))
+    (cl-flet ((add (key child tool input status)
+                (when (and (member tool drover-opencode-drafts-tools) (equal status "completed"))
+                  (push (list key child
+                              (if (string-suffix-p "-update" tool)
+                                  (let ((number (alist-get 'number input)))
+                                    (cond ((natnump number) number)
+                                          ((and (stringp number) (string-match "[0-9]+" number))
+                                           (string-to-number (match-string 0 number)))))
+                                (when-let* ((text (drover-opencode--draft-input-text input)))
+                                  (let* ((origin (drover-drafts-origin text))
+                                         (index (gethash origin created 0)))
+                                    (puthash origin (1+ index) created)
+                                    (plist-get (nth index (seq-filter (lambda (draft)
+                                                                        (equal (plist-get draft :origin) origin))
+                                                                      drafts))
+                                               :id)))))
+                        calls))))
+      (dolist (overlay (sort (opencode-tool-blocks) :key #'overlay-start))
+        (let ((data (opencode-block-data overlay)))
+          (if (opencode-execute-container-p data)
+              (seq-do-indexed
+               (lambda (call index)
+                 (add (plist-get data :key) index (opencode-execute-call-name (alist-get 'tool call))
+                      (alist-get 'input call) (alist-get 'status call)))
+               (opencode-execute-calls (plist-get data :metadata)))
+            (add (plist-get data :key) nil (plist-get data :tool) (plist-get data :input)
+                 (plist-get data :status))))))
+    (nreverse calls)))
+
+(defun drover-opencode--draft-of-call (session key child)
+  "Return the number of SESSION's draft the call KEY, CHILD shows, or nil.
+It shows the draft it wrote when it is the draft's last call in this
+buffer."
+  (let* ((calls (drover-opencode--draft-calls session))
+         (number (nth 2 (seq-find (lambda (call) (and (equal (car call) key) (equal (nth 1 call) child)))
+                                  calls))))
+    (and number
+         (equal (seq-take (car (last (seq-filter (lambda (call) (eql (nth 2 call) number)) calls))) 2)
+                (list key child))
+         number)))
+
+(defun drover-opencode--draft-status-line (draft)
+  "Return the line of DRAFT telling where it stands and the keys acting on it."
+  (let ((hint (substitute-command-keys
+               "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends · `\\[drover-drafts-approve-toggle]` approves for the agent to send · `\\[drover-drafts-edit]` edits apart · `\\[drover-drafts-discard-at-point]` discards")))
+    (pcase (plist-get draft :status)
+      ('draft (concat "_Waiting for you._ " hint))
+      ('approved (concat (if (eq (plist-get draft :approval) 'prompt)
+                             "_Approved by your prompt_"
+                           "_Approved_")
+                         ": the agent sends it as it stands.  "
+                         (substitute-command-keys
+                          "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends now · `\\[drover-drafts-approve-toggle]` withdraws the approval")))
+      ('sending "_Being sent…_")
+      ('sent (concat "_Sent:_ " (or (plist-get (plist-get draft :outcome) :link)
+                                    (plist-get (plist-get draft :outcome) :label) "")))
+      ('discarded "_Discarded._"))))
+
+(defun drover-opencode--draft-result (data)
+  "Return the draft the call of DATA wrote, as drover holds it now, or nil.
+For `opencode-tool-result-functions': the last call of a draft in the
+buffer shows it, the others as any call.  The text of a draft still to
+send is one the user edits in place, kept as drover's (see
+`opencode-editable'); a draft of another host's session is that
+host's, read from it when not yet."
+  (when-let* ((session (drover-buffer-session (current-buffer)))
+              ((require 'drover-drafts nil t))
+              (key (drover-drafts--key session)))
+    (when (and (drover-drafts--there-p key) (null (drover-drafts--list key))
+               (featurep 'drover-remote) (require 'drover-remote-drafts nil t))
+      (drover-remote-drafts-want key))
+    (when-let* ((number (drover-opencode--draft-of-call session (plist-get data :key) (plist-get data :child)))
+                (draft (drover-drafts-get key number)))
+      (let ((buffer (current-buffer))
+            (open (memq (plist-get draft :status) '(draft approved))))
+        (concat (format "**Draft #%d** · %s · %s\n\n" number (drover-drafts-kind-label (plist-get draft :kind))
+                        (drover-drafts-to-text draft))
+                (if open
+                    (opencode-editable
+                     (plist-get draft :text)
+                     :id (list 'drover-draft key number)
+                     :keymap drover-opencode-drafts-mode-map
+                     :commit (lambda (text)
+                               (drover-drafts-act key number "edit" (list :text text)
+                                                  (drover-drafts--report (format "Draft #%d not kept" number))))
+                     :editing (lambda (on)
+                                (drover-drafts-act key number "editing" (list :token (cons buffer number) :on on)
+                                                   #'ignore)))
+                  (opencode-fontify-as (concat (plist-get draft :text) "\n") 'verbatim))
+                (and (plist-get draft :error) (format "\n_Did not go: %s_\n" (plist-get draft :error)))
+                "\n" (drover-opencode--draft-status-line draft))))))
+
+(defun drover-opencode--draft-summary (input)
+  "Return the description of a call writing a draft given INPUT."
+  (let ((text (drover-opencode--draft-input-text input))
+        (number (alist-get 'number input)))
+    (string-join (delq nil (list (and number (format "#%s" number))
+                                 (alist-get 'kind input)
+                                 (and text (drover-bound-line (replace-regexp-in-string "\n+" " " text) 80))))
+                 " ")))
+
+(defun drover-opencode--draft-at (position)
+  "Return the draft whose call shows at POSITION in this buffer, or nil.
+As (SESSION . NUMBER)."
+  (when-let* ((block (opencode-block-at position))
+              (data (opencode-block-data block))
+              ((member (plist-get data :tool) drover-opencode-drafts-tools))
+              (session (drover-buffer-session (current-buffer)))
+              ((require 'drover-drafts nil t))
+              (number (drover-opencode--draft-of-call
+                       session (plist-get data :key)
+                       (and (overlay-get block 'opencode-parent) (plist-get data :child)))))
+    (cons session number)))
+
+(defun drover-opencode--draft-at-point ()
+  "Return the draft at point, as (SESSION . NUMBER), or nil.
+The value of `drover-drafts-at-point-function' in a session's buffer."
+  (drover-opencode--draft-at (point)))
+
+(defun drover-opencode--draft-key (command)
+  "Return COMMAND on a draft a call shows, else nil.
+The filter of the keys of `drover-opencode-drafts-mode-map'."
+  (and (drover-opencode--draft-at (point)) command))
+
+(defvar-keymap drover-opencode-drafts-mode-map
+  :doc "Keys of the drafts the calls of a session's buffer show.
+Each is bound through `drover-opencode--draft-key': a key of this map
+on a draft alone."
+  "C-c C-c" '(menu-item "" drover-drafts-send-now :filter drover-opencode--draft-key)
+  "C-c C-a" '(menu-item "" drover-drafts-approve-toggle :filter drover-opencode--draft-key)
+  "C-c '" '(menu-item "" drover-drafts-edit :filter drover-opencode--draft-key)
+  "C-c C-k" '(menu-item "" drover-drafts-discard-at-point :filter drover-opencode--draft-key))
+
+(define-minor-mode drover-opencode-drafts-mode
+  "Keys on the drafts the calls of an OpenCode buffer show.
+\\<drover-opencode-drafts-mode-map>
+On a draft:
+\\[drover-drafts-send-now] sends it now.
+\\[drover-drafts-approve-toggle] approves it for its agent to send, or withdraws that.
+\\[drover-drafts-edit] edits it in a buffer of its own.
+\\[drover-drafts-discard-at-point] discards it.
+Its text is edited in place.  Anywhere else, these keys are what they
+are without the mode."
+  :lighter nil
+  :interactive nil
+  (if drover-opencode-drafts-mode
+      (setq-local drover-drafts-at-point-function #'drover-opencode--draft-at-point)
+    (when (eq drover-drafts-at-point-function #'drover-opencode--draft-at-point)
+      (kill-local-variable 'drover-drafts-at-point-function))))
+
+(defun drover-opencode--drafts-redraw ()
+  "Draw again the calls that show drafts, in the buffers waiting for it."
+  (drover-with-reporting "OpenCode drafts"
+    (setq drover-opencode--drafts-timer nil)
+    (let ((buffers drover-opencode--drafts-buffers))
+      (setq drover-opencode--drafts-buffers nil)
+      (dolist (buffer buffers)
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (dolist (overlay (opencode-tool-blocks))
+              (when (opencode-block-calls-p (opencode-block-data overlay) drover-opencode-drafts-tools)
+                (opencode-refresh-block overlay)))))))))
+
+(defun drover-opencode--drafts-redraw-soon (buffer)
+  "Draw again the calls of BUFFER that show drafts, a moment later."
+  (cl-pushnew buffer drover-opencode--drafts-buffers)
+  (unless (timerp drover-opencode--drafts-timer)
+    (setq drover-opencode--drafts-timer (run-at-time 0.1 nil #'drover-opencode--drafts-redraw))))
+
+(defun drover-opencode--drafts-changed (key _number)
+  "Draw again the drafts of KEY where an OpenCode buffer shows them.
+On `drover-drafts-changed-hook'."
+  (drover-with-reporting "OpenCode drafts"
+    (when (boundp 'opencode-tool-result-functions)
+      (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
+        (when-let* ((session (drover-buffer-session buffer))
+                    ((equal (drover-drafts--key session) key)))
+          (drover-opencode--drafts-redraw-soon buffer))))))
+
+(defun drover-opencode--drafts-before-send (key number)
+  "Keep the user's edits of the draft NUMBER of KEY in the buffers showing it.
+On `drover-drafts-before-send-functions'."
+  (when (fboundp 'opencode-editable-find)
+    (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
+      (with-current-buffer buffer
+        (when-let* ((overlay (opencode-editable-find (list 'drover-draft key number)))
+                    ((opencode-editable-dirty-p overlay)))
+          (opencode-editable-commit overlay))))))
+
+(defun drover-opencode--drafts-block-finished (overlay)
+  "Draw the calls showing drafts again when block OVERLAY, finished, wrote one."
+  (drover-with-reporting "OpenCode drafts"
+    (when (opencode-block-calls-p (opencode-block-data overlay) drover-opencode-drafts-tools)
+      (drover-opencode--drafts-redraw-soon (overlay-buffer overlay)))))
+
+(defun drover-opencode--drafts-replayed ()
+  "Draw the calls showing drafts again in this buffer, its transcript written."
+  (drover-with-reporting "OpenCode drafts"
+    (drover-opencode--drafts-redraw-soon (current-buffer))))
+
+(defun drover-opencode--drafts-install ()
+  "Have the calls writing drafts show them in OpenCode buffers, to edit in place.
+Where opencode.el lets a result hold text the user edits (see
+`opencode-editable'); an older one shows the calls as any other."
+  (when (fboundp 'opencode-editable)
+    (dolist (tool drover-opencode-drafts-tools)
+      (setf (alist-get tool opencode-tool-result-functions nil nil #'equal)
+            #'drover-opencode--draft-result)
+      (unless (alist-get tool opencode-tool-summary-functions nil nil #'equal)
+        (setf (alist-get tool opencode-tool-summary-functions nil nil #'equal)
+              #'drover-opencode--draft-summary)))
+    (add-hook 'drover-drafts-changed-hook #'drover-opencode--drafts-changed)
+    (add-hook 'drover-drafts-before-send-functions #'drover-opencode--drafts-before-send)
+    (add-hook 'opencode-session-replayed-hook #'drover-opencode--drafts-replayed)
+    (add-hook 'opencode-blocks-finished-functions #'drover-opencode--drafts-block-finished)
+    (add-hook 'opencode-session-mode-hook #'drover-opencode-drafts-mode)
+    (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
+      (with-current-buffer buffer
+        (drover-opencode-drafts-mode 1)))))
+
+(defun drover-opencode--drafts-uninstall ()
+  "Undo `drover-opencode--drafts-install'."
+  (when (boundp 'opencode-tool-result-functions)
+    (setopt opencode-tool-result-functions
+            (seq-remove (lambda (entry) (eq (cdr entry) #'drover-opencode--draft-result))
+                        opencode-tool-result-functions))
+    (setopt opencode-tool-summary-functions
+            (seq-remove (lambda (entry) (eq (cdr entry) #'drover-opencode--draft-summary))
+                        opencode-tool-summary-functions)))
+  (remove-hook 'drover-drafts-changed-hook #'drover-opencode--drafts-changed)
+  (remove-hook 'drover-drafts-before-send-functions #'drover-opencode--drafts-before-send)
+  (remove-hook 'opencode-session-replayed-hook #'drover-opencode--drafts-replayed)
+  (remove-hook 'opencode-blocks-finished-functions #'drover-opencode--drafts-block-finished)
+  (remove-hook 'opencode-session-mode-hook #'drover-opencode-drafts-mode)
+  (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
+    (with-current-buffer buffer
+      (drover-opencode-drafts-mode -1)))
+  (when (timerp drover-opencode--drafts-timer)
+    (cancel-timer drover-opencode--drafts-timer))
+  (setq drover-opencode--drafts-timer nil
+        drover-opencode--drafts-buffers nil))
+
 ;;;; Installing
 
 (defun drover-opencode--buffers (mode)
@@ -3465,11 +3771,13 @@ prompts are edited there, unless the user chose functions of their own
   (when (and (boundp 'opencode-session-summary-function) (null opencode-session-summary-function))
     (setq opencode-session-summary-function #'drover-opencode-brief)
     (drover-opencode--show-briefs))
-  (drover-opencode--items-install))
+  (drover-opencode--items-install)
+  (drover-opencode--drafts-install))
 
 (defun drover-opencode--uninstall ()
   "Undo `drover-opencode--install'."
   (drover-opencode--items-uninstall)
+  (drover-opencode--drafts-uninstall)
   (remove-hook 'opencode-session-mode-hook #'drover-opencode--setup-session-buffer)
   (dolist (buffer (drover-opencode--buffers 'opencode-session-mode))
     (with-current-buffer buffer
