@@ -450,6 +450,34 @@ the service's default model."
                      (assq variant (drover-model-variants model)))
                  variant)))))
 
+(defun drover-opencode--chosen-variant (model variant directory &optional wait)
+  "Return the variant MODEL, a `drover-model' chosen in DIRECTORY, runs with.
+VARIANT, a symbol, wins when chosen.  Else it is the variant the service
+saved for MODEL there (see `opencode-saved-variant'): the one picked
+with it in DIRECTORY's project, else the one chosen with it last
+anywhere, as the TUI starts a model it is given; it is dropped when
+MODEL, its variants known, lacks it.  Nil runs MODEL's default.  WAIT,
+only in a command, waits for the saved variants when not fetched yet."
+  (or variant
+      (when-let* (((fboundp 'opencode-saved-variant))
+                  (ref (drover-opencode-model-ref model))
+                  ((progn (when wait (drover-opencode--saved-variants-wait directory)) t))
+                  (saved (drover-opencode--call-local #'opencode-saved-variant ref directory))
+                  (name (intern saved))
+                  ((or (not (drover-model-variants-known model)) (assq name (drover-model-variants model)))))
+        name)))
+
+(defun drover-opencode--saved-variants-wait (directory)
+  "Wait, in a command, for the variants the service saved for DIRECTORY's models.
+A service without them, or one not answering within
+`drover-opencode-timeout' seconds, has none, silently."
+  (let ((done nil)
+        (deadline (+ (float-time) drover-opencode-timeout)))
+    (drover-opencode--call-local #'opencode-catalog-fetch 'variants (lambda (_) (setq done t))
+                                 directory (lambda (_) (setq done t)))
+    (while (and (not done) (< (float-time) deadline))
+      (accept-process-output nil 0.05))))
+
 (defun drover-opencode--defaults-from (agents models providers default-model &optional directory)
   "Return the defaults data the catalogs of DIRECTORY give.
 AGENTS, MODELS and PROVIDERS are its agent, model and provider
@@ -484,10 +512,12 @@ DIRECTORY at once.  A default model that cannot be fetched counts as
 unset; a catalog that cannot be fetched is reported by opencode.el, and
 CALLBACK is then never called.  The service's last model is fetched
 too, into opencode.el's cache, where `drover-opencode--last-model' reads
-it live; a service without it, or an opencode.el that does not ask it,
-has none.  The engine's :defaults."
+it live, and so are the variants it saved for models, which
+`drover-opencode--chosen-variant' reads; a service without them, or an
+opencode.el that does not ask them, has none.  The engine's :defaults."
   (condition-case err
-      (let ((pending (if (fboundp 'opencode-last-model) 5 4)) agents models providers default-model)
+      (let ((pending (+ 4 (if (fboundp 'opencode-last-model) 1 0) (if (fboundp 'opencode-saved-variant) 1 0)))
+            agents models providers default-model)
         (cl-flet ((deliver ()
                     (when (zerop (cl-decf pending))
                       ;; Called from a process filter: report rather than signal.
@@ -502,6 +532,8 @@ has none.  The engine's :defaults."
           (opencode-catalog-fetch 'provider (lambda (data) (setq providers data) (deliver)) directory)
           (when (fboundp 'opencode-last-model)
             (opencode-catalog-fetch 'last (lambda (_) (deliver)) directory (lambda (_) (deliver))))
+          (when (fboundp 'opencode-saved-variant)
+            (opencode-catalog-fetch 'variants (lambda (_) (deliver)) directory (lambda (_) (deliver))))
           (opencode-request 'get "/api/model/default"
                             :directory directory :buffer nil
                             :then (lambda (response)
@@ -521,10 +553,11 @@ the agent pins, else the service's last model
 \(`drover-opencode--last-model'), the model chosen last in the project
 of the defaults' directory, in any client of the service, whatever
 sessions prompts went to since, else the service's default model.  The
-variant chosen wins; else a model chosen runs its own default variant,
-since the variant an agent pins belongs to the agent's model; else a
-pinned model runs its pinned variant, the last model its own; else the
-model's default.  The engine's :resolve."
+variant chosen wins; else a model chosen runs the variant the service
+saved for it (`drover-opencode--chosen-variant'), as the TUI does, else
+its own default variant, since the variant an agent pins belongs to the
+agent's model; else a pinned model runs its pinned variant, the last
+model its own; else the model's default.  The engine's :resolve."
   (let* ((agent (or agent (plist-get defaults :agent)))
          (pin (cdr (assoc agent (plist-get defaults :agents))))
          (pin-model (car pin))
@@ -533,6 +566,7 @@ model's default.  The engine's :resolve."
                                                  (plist-get defaults :directory))))
          (effective (or model pin-model (car last) (plist-get defaults :default-model)))
          (variant (or variant
+                      (and model (drover-opencode--chosen-variant model nil (plist-get defaults :directory)))
                       (and (not model) pin-model (cdr pin))
                       (and (not model) (cdr last))
                       (and effective (drover-model-default-variant effective)))))
@@ -1790,10 +1824,15 @@ opencode.el's message for an agent the session cannot run."
 They are steps of `drover-run-steps'.  AGENT switches through
 `opencode-switch-agent', which selects the model the agent pins, or
 MODEL with VARIANT when MODEL is chosen; without AGENT, MODEL is
-selected alone.  A VARIANT alone applies to the model the session runs
-once the agent switched.  Each step settles before the next, since the
-service applies every switch to the turns that follow."
-  (let ((explicit (and model (drover-opencode-model-ref model variant))))
+selected alone.  MODEL chosen without VARIANT runs the variant the
+service saved for it (see `drover-opencode--chosen-variant').  A VARIANT
+alone applies to the model the session runs once the agent switched.
+Each step settles before the next, since the service applies every
+switch to the turns that follow."
+  (let ((explicit (and model
+                       (drover-opencode-model-ref
+                        model (drover-opencode--chosen-variant
+                               model variant (buffer-local-value 'default-directory buffer))))))
     (cl-flet ((in-buffer (function)
                 (lambda (next)
                   (if (buffer-live-p buffer)
@@ -1836,7 +1875,8 @@ waited for, as its pins decide the model."
                       (seq-find (lambda (entry) (equal (alist-get 'id entry) agent))
                                 (opencode-primary-agents))))
            (ref (cond
-                 (model (drover-opencode-model-ref model variant))
+                 (model (drover-opencode-model-ref
+                         model (drover-opencode--chosen-variant model variant default-directory t)))
                  (variant (drover-opencode--ref-with-variant
                            (or (alist-get 'model info) opencode-session-model) variant))
                  (t (alist-get 'model info)))))
@@ -2198,16 +2238,18 @@ events offered being its own (see `drover-schedule-buffer-target')."
            (when typed
              (delete-region (opencode-pmark) (point-max))))))))))
 
-(defun drover-opencode--new-session-model (defaults agent model variant)
-  "Return the model reference a new session starts on, or nil.
+(defun drover-opencode--new-session-model (defaults agent model variant &optional directory)
+  "Return the model reference a new session in DIRECTORY starts on, or nil.
 Nil lets `opencode-session-create' choose: the model AGENT pins, AGENT
 nil standing for the default agent, else the last pick.  MODEL, when
-chosen, runs VARIANT; a VARIANT alone applies to the model
+chosen, runs VARIANT, else the variant the service saved for it (see
+`drover-opencode--chosen-variant'); a VARIANT alone applies to the model
 `drover-opencode--resolve' finds in DEFAULTS, the data of
 `drover-opencode--fetch-defaults' or nil: the pin, else the last pick,
-else the default model."
+else the default model.  DIRECTORY defaults to that of DEFAULTS."
   (cond
-   (model (drover-opencode-model-ref model variant))
+   (model (drover-opencode-model-ref
+           model (drover-opencode--chosen-variant model variant (or directory (plist-get defaults :directory)))))
    ((null variant) nil)
    (t (when-let* ((resolved (plist-get (drover-opencode--resolve defaults agent nil nil) :model)))
         (drover-opencode-model-ref resolved variant)))))
@@ -2262,7 +2304,7 @@ exists, ELSE a message.  The backend's :create."
                       :directory directory :title title :agent agent
                       :model (drover-opencode--new-session-model
                               (plist-get options :defaults) agent
-                              (plist-get options :model) (plist-get options :variant))
+                              (plist-get options :model) (plist-get options :variant) directory)
                       :no-display (plist-get options :hidden)
                       :callback (lambda (info)
                                   (funcall settle then

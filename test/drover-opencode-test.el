@@ -3000,6 +3000,32 @@ quotes the buffer's text."
       (should (equal (drover-engine-resolve 'opencode defaults "plan" nil nil)
                      (list :agent "plan" :model sol :variant 'high))))))
 
+(ert-deftest drover-opencode-test-chosen-model-runs-its-saved-effort ()
+  "A model chosen without an effort runs the one the service saved for it, as the TUI does.
+An effort chosen wins, and one the model lacks gives way to its default."
+  (let* ((defaults (drover-opencode-fixtures-defaults "build"))
+         (gpt5 (drover-opencode-fixtures-catalog-model defaults "openai" "gpt-5.5"))
+         (saved '((openai/gpt-5.5 . "low")))
+         (asked nil))
+    (cl-letf (((symbol-function 'opencode-catalog)
+               (let ((catalog (symbol-function 'opencode-catalog)))
+                 (lambda (kind &optional directory)
+                   (if (eq kind 'variants)
+                       (progn (push directory asked) saved)
+                     (funcall catalog kind directory))))))
+      (should (equal (drover-opencode--resolve defaults "plan" gpt5 nil)
+                     (list :agent "plan" :model gpt5 :variant 'low)))
+      (should (equal asked (list (plist-get defaults :directory))))
+      (should (eq (plist-get (drover-opencode--resolve defaults nil gpt5 'high) :variant) 'high))
+      (should (equal (drover-opencode--new-session-model defaults nil gpt5 nil)
+                     '((id . "gpt-5.5") (providerID . "openai") (variant . "low"))))
+      (should (equal (drover-opencode--new-session-model defaults nil gpt5 'high)
+                     '((id . "gpt-5.5") (providerID . "openai") (variant . "high"))))
+      (setq saved '((openai/gpt-5.5 . "max")))
+      (should (eq (plist-get (drover-opencode--resolve defaults nil gpt5 nil) :variant) 'medium))
+      (should (equal (drover-opencode--new-session-model defaults nil gpt5 nil)
+                     '((id . "gpt-5.5") (providerID . "openai")))))))
+
 (ert-deftest drover-opencode-test-last-model-the-catalog-lacks ()
   "The service's last model shows though the catalog lacks it: the service decides what runs.
 A catalog filling in, as a new directory's does while its plugins load,
@@ -3065,8 +3091,8 @@ PATH . KEYS), newest first; `warnings' the warnings of drover."
       (let ((delivered nil)
             (directory "/work/drover/"))
         (drover-opencode--fetch-defaults directory (lambda (defaults) (push defaults delivered)))
-        ;; The service's last model too, into opencode.el's cache.
-        (should (equal (sort (mapcar #'car fetches) #'string<) '(agent last model provider)))
+        ;; The service's last model and saved variants too, into opencode.el's cache.
+        (should (equal (sort (mapcar #'car fetches) #'string<) '(agent last model provider variants)))
         (should (equal (mapcar #'cadr requests) '("/api/model/default")))
         ;; Every request is scoped to the directory, so its configuration applies.
         (dolist (fetch fetches)
@@ -3084,7 +3110,8 @@ PATH . KEYS), newest first; `warnings' the warnings of drover."
                                        ('agent drover-opencode-fixtures-agents)
                                        ('model drover-opencode-fixtures-models)
                                        ('provider drover-opencode-fixtures-providers)
-                                       ('last '((id . "gpt-5.5") (providerID . "openai")))))))
+                                       ('last '((id . "gpt-5.5") (providerID . "openai")))
+                                       ('variants '((openai/gpt-5.5 . "low")))))))
                         fetches)
                 (mapcar (lambda (request)
                           (lambda ()
@@ -3472,6 +3499,18 @@ Return a function telling how many times the backend called back."
         (should (eql (funcall done) 1)))
       (should (equal (mapcar #'cdr posts) '(((model (id . "gpt-5.5") (providerID . "openai")))
                                             ((id . "gpt-5.5") (providerID . "openai")))))
+      ;; A model alone runs the effort the service saved for it.
+      (setq posts nil pending nil)
+      (cl-letf (((symbol-function 'opencode-catalog)
+                 (let ((catalog (symbol-function 'opencode-catalog)))
+                   (lambda (kind &optional directory)
+                     (if (eq kind 'variants) '((openai/gpt-5.5 . "low")) (funcall catalog kind directory))))))
+        (let ((done (drover-opencode-test-apply
+                     session (list :model (drover-opencode-fixtures-catalog-model defaults "openai" "gpt-5.5")))))
+          (answer)
+          (should (eql (funcall done) 1))))
+      (should (equal (mapcar #'cdr posts) '(((model (id . "gpt-5.5") (providerID . "openai") (variant . "low")))
+                                            ((id . "gpt-5.5") (providerID . "openai") (variant . "low")))))
       (should-not warnings))))
 
 (ert-deftest drover-opencode-test-session-variant-and-refusals ()
