@@ -2067,7 +2067,7 @@ another session showing only once it was hidden and shown again."
     (with-current-buffer (drover-items-test-view)
       (dolist (binding '(("n" . drover-items-next) ("p" . drover-items-previous)
                          ("<right>" . drover-items-goes-next) ("<left>" . drover-items-goes-previous)
-                         ("RET" . drover-items-follow) ("C-c C-c" . drover-items-apply)
+                         ("RET" . drover-items-follow) ("C-c C-c" . drover-items-apply-or-send)
                          ("g" . revert-buffer) ("q" . drover-items-quit)))
         (should (eq (keymap-lookup nil (car binding)) (cdr binding))))
       (should (eq (drover-items--id-at-point) 1))

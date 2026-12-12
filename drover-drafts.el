@@ -453,14 +453,14 @@ message to reply to all, and :from."
       ('slack
        (let* ((link (field :link))
               (from-link (and link (or (drover-drafts-slack-link link)
-                                       (error "link is no link to a Slack message, channel or person: %s"
+                                       (error "The link is no link to a Slack message, channel or person: %s"
                                               (drover-bound-line link 200)))))
               (channel (or (field :channel 200) (plist-get from-link :channel)))
               (thread (or (field :thread 64) (plist-get from-link :thread))))
          (unless channel
            (error "Name where it goes: link, or channel"))
          (when (and thread (not (string-match-p "\\`[0-9]+\\.[0-9]+\\'" thread)))
-           (error "thread_ts must be a Slack ts, such as 1795137473.306199"))
+           (error "The thread_ts must be a Slack ts, such as 1795137473.306199"))
          (list :channel channel :thread thread :link link :dm (and (drover-drafts--dm-p channel) t))))
       ('email
        (let ((to (list :to (field :to) :cc (field :cc) :bcc (field :bcc) :subject (field :subject 1000)
@@ -472,7 +472,7 @@ message to reply to all, and :from."
          (unless (or (plist-get to :subject) (plist-get to :reply))
            (error "A new email needs a subject"))
          to))
-      (_ (error "kind must be slack or email")))))
+      (_ (error "The kind must be slack or email")))))
 
 (defun drover-drafts-check-text (kind text)
   "Return TEXT, the text of a draft of KIND, or signal why it cannot be one."

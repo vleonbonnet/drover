@@ -3092,7 +3092,9 @@ KEY is the key the drafts of SESSION are kept by."
 (defun drover-anvil--tool-draft-create (kind text &optional link channel thread_ts to cc bcc subject reply_to from)
   "Write a draft of KIND, a message of TEXT, for the caller's session to send.
 Drover keeps it for the session and numbers it; the user sees it,
-edits it, and approves or sends it.
+edits it, and approves or sends it.  LINK, or CHANNEL and THREAD_TS,
+tell where a Slack message goes; TO, CC, BCC, SUBJECT, REPLY_TO and
+FROM where an email goes.
 
 MCP Parameters:
   kind - slack or email
@@ -3144,6 +3146,9 @@ the message to that thread of its channel."
 
 (defun drover-anvil--tool-draft-update (number &optional text link channel thread_ts to cc bcc subject reply_to from)
   "Change the caller's draft NUMBER: its TEXT, or where it goes, or both.
+Where it goes is LINK, CHANNEL and THREAD_TS for a Slack message, TO,
+CC, BCC, SUBJECT, REPLY_TO and FROM for an email, as for
+drover-draft-create.
 A draft the user approved, sent or discarded is locked; one the user is
 editing, or edited since the caller last read it, is refused, the
 refusal telling the text as it is.
