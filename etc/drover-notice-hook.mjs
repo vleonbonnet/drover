@@ -17,6 +17,12 @@
 // a subagent, whose input holds agent_id, returns nothing: the notice
 // is the conversation's.
 //
+// On UserPromptSubmit, a prompt whose first line approves drafts of
+// messages (send #3, post #3 and #4, send, go ahead) is written down,
+// with its time, as a line of DIRECTORY/prompts/SESSION_ID.jsonl:
+// drover, which never sees what is typed in a terminal, reads it
+// before acting on a draft (see drover-drafts.el).
+//
 // It never fails the session: whatever goes wrong, it prints nothing
 // and exits 0.  It needs Node.js alone.
 
@@ -48,6 +54,25 @@ function nativeDirectory(name, platform = process.platform) {
     if (drive) directory = `${drive[1].toUpperCase()}:\\${(drive[2] || '').replaceAll('/', '\\')}`;
   }
   return directory;
+}
+
+// What the first line of a prompt approving drafts says, as
+// `drover-drafts--approval-regexp' reads it.
+const APPROVAL = /^[ \t]*(?:(?:send|post)(?:[ \t]+(?:it|them|both))?(?:[ \t]+now)?(?:[ \t]+#[0-9]+(?:[ \t]*(?:,|&|and)?[ \t]*#[0-9]+)*)?|go[ \t]+ahead)[ \t]*[.!]?[ \t]*$/i;
+
+// Write PROMPT down for drover when its first line approves drafts.
+function noteApproval(directory, session, prompt) {
+  if (typeof prompt !== 'string') return;
+  const line = prompt.split(/\r?\n/)[0];
+  if (!APPROVAL.test(line)) return;
+  try {
+    const prompts = path.join(directory, 'prompts');
+    fs.mkdirSync(prompts, { recursive: true });
+    const entry = JSON.stringify({ prompt: line, at: Date.now() / 1000 });
+    fs.appendFileSync(path.join(prompts, `${session}.jsonl`), `${entry}\n`);
+  } catch {
+    // Drover then sees no approval: the agent asks again.
+  }
 }
 
 function readInput() {
@@ -104,6 +129,7 @@ function main() {
   if (typeof session !== 'string' || !SESSION.test(session)) return;
   const directory = nativeDirectory(process.argv[2] || process.env.DROVER_NOTICES_DIRECTORY);
   if (!directory) return;
+  if (event === 'UserPromptSubmit') noteApproval(directory, session, input.prompt);
   const texts = takeNotices(path.join(directory, `${session}.json`));
   if (!texts || texts.length === 0) return;
   const text = texts.join('\n\n').slice(0, LIMIT);

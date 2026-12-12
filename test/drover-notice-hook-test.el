@@ -254,5 +254,60 @@ SESSION is the tests' by default.  Return the file."
                                                         directory)
                            '(0 . "")))))))))
 
+;;;; Prompts approving drafts
+
+(ert-deftest drover-notice-hook-test-approvals-noted ()
+  "A prompt whose first line approves drafts is written down for drover, with no notice pending too."
+  (drover-notice-hook-test-with
+    (dolist (prompt '("send #3\nand thanks" "Write it shorter" "go ahead"))
+      (should (equal (car (drover-notice-hook-test-run
+                           (drover-notice-hook-test-input "UserPromptSubmit" (cons 'prompt prompt))
+                           directory))
+                     0)))
+    ;; Not between two steps of a turn.
+    (drover-notice-hook-test-run (drover-notice-hook-test-input "PostToolBatch" '(prompt . "send #9")) directory)
+    (let* ((file (expand-file-name (concat "prompts/" drover-notice-hook-test-session ".jsonl") directory))
+           (lines (with-temp-buffer (insert-file-contents file) (split-string (buffer-string) "\n" t)))
+           (entries (mapcar (lambda (line) (json-parse-string line :object-type 'plist)) lines)))
+      (should (equal (mapcar (lambda (entry) (plist-get entry :prompt)) entries) '("send #3" "go ahead")))
+      (should (seq-every-p (lambda (entry) (> (plist-get entry :at) 1.7e9)) entries))
+      ;; Beside the notices, where drover reads them.
+      (let ((drover-state-directory directory))
+        (require 'drover-drafts)
+        (should (equal (drover-drafts-prompts-directory)
+                       (expand-file-name "prompts/" (drover-claude-code-notices-directory))))))))
+
+;;;; The drafts hook
+
+(defconst drover-notice-hook-test-drafts-program
+  (expand-file-name "../etc/drover-drafts-hook.mjs"
+                    (file-name-directory (or load-file-name buffer-file-name default-directory)))
+  "The hook program showing drafts in Claude Code's terminal.")
+
+(ert-deftest drover-notice-hook-test-draft-shown ()
+  "A draft written in Claude Code's terminal shows there, with how to act on it."
+  (drover-notice-hook-test-with
+    (let* ((drover-notice-hook-test-program drover-notice-hook-test-drafts-program)
+           (answer (json-serialize '((outcome . "created") (number . 3) (kind . "slack")
+                                     (to . ((channel . "C1") (link . "https://x.slack.com/archives/C1")))
+                                     (text . "Hi there\nsecond line") (status . "draft"))))
+           (input (drover-notice-hook-test-input
+                   "PostToolUse" '(tool_name . "mcp__anvil-tools__drover-draft-create")
+                   (cons 'tool_response (vector `((type . "text") (text . ,answer))))))
+           (result (drover-notice-hook-test-run input))
+           (message (plist-get (json-parse-string (cdr result) :object-type 'plist) :systemMessage)))
+      (should (equal (car result) 0))
+      (should (string-prefix-p "drover keeps draft #3 · Slack, https://x.slack.com/archives/C1:" message))
+      (should (string-search "\n  Hi there\n  second line\n" message))
+      (should (string-search "send #3" message))
+      ;; Not for another tool, nor a subagent's call.
+      (should (equal (cdr (drover-notice-hook-test-run
+                           (cons '(agent_id . "a1") input)))
+                     ""))
+      (should (equal (cdr (drover-notice-hook-test-run
+                           (drover-notice-hook-test-input "PostToolUse" '(tool_name . "Bash")
+                                                          '(tool_response . "x"))))
+                     "")))))
+
 (provide 'drover-notice-hook-test)
 ;;; drover-notice-hook-test.el ends here
