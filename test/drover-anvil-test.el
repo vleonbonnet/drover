@@ -87,6 +87,10 @@ CALLER is the identifier of a fake session, or nil for none named."
                                 (drover-anvil-test--register-agent-operations)
                                 ,@body))))
 
+(defun drover-anvil-test-signed (prompt &optional there)
+  "Return PROMPT as the calling session sends it, signed; THERE, to another host."
+  (concat (drover-anvil--signature (drover-anvil--caller) there) "\n\n" prompt))
+
 (defun drover-anvil-test-json (text)
   "Return TEXT, a tool's answer, parsed."
   (let ((json-object-type 'alist) (json-array-type 'list) (json-false :false))
@@ -258,9 +262,36 @@ below it, which took the identifier of one that ended."
                      '("fake/me" "fake/mine")))
       ;; Sending: to the caller's project and to another alike.
       (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/mine" "Go on"))) "sent"))
-      (should (equal (car drover-test-calls) '(:submit "mine" "Go on")))
+      (should (equal (car drover-test-calls) (list :submit "mine" (drover-anvil-test-signed "Go on"))))
       (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/theirs" "Go on"))) "sent"))
-      (should (equal (car drover-test-calls) '(:submit "theirs" "Go on"))))))
+      (should (equal (car drover-test-calls) (list :submit "theirs" (drover-anvil-test-signed "Go on")))))))
+
+(ert-deftest drover-anvil-test-prompt-signed ()
+  "A prompt an agent sends another session names the sender first; one to itself, or a command, goes as it is."
+  (drover-anvil-test-with (list (drover-test-session "me" :title "Fix [the] build")
+                                (drover-test-session "other"))
+      "me"
+    (cl-letf (((symbol-function 'drover-links-conversation)
+               (lambda (session) (list :engine 'opencode :id (concat "ses_" (drover-session-id session))))))
+      (should (equal (drover-anvil--signature (drover-anvil--caller))
+                     "From agent session [[agent-session:opencode/ses_me][Fix the build]], not the user:"))
+      ;; To another host, the link names this one.
+      (should (string-prefix-p (format "From agent session [[agent-session://%s/opencode/ses_me]" drover-host)
+                               (drover-anvil--signature (drover-anvil--caller) t)))
+      (drover-anvil--tool-send "fake/other" "Rebase on main")
+      (should (equal (car drover-test-calls)
+                     '(:submit "other" "From agent session [[agent-session:opencode/ses_me][Fix the build]], not the user:\n\nRebase on main")))
+      (drover-anvil--tool-send "fake/me" "Note to self")
+      (should (equal (car drover-test-calls) '(:submit "me" "Note to self")))
+      (drover-anvil--tool-send "fake/other" "/review HEAD")
+      (should (equal (car drover-test-calls) '(:submit "other" "/review HEAD"))))
+    ;; With no link, the title quoted.
+    (should (equal (drover-anvil--signature (drover-anvil--caller))
+                   "From agent session \"Fix the build\", not the user:"))
+    ;; A caller unknown signs nothing.
+    (let ((anvil-server-request-meta nil))
+      (drover-anvil--tool-send "fake/other" "Hi")
+      (should (equal (car drover-test-calls) '(:submit "other" "Hi"))))))
 
 (defun drover-anvil-test-prompts (&rest arguments)
   "Return the answer of drover-prompts called with ARGUMENTS, parsed."
@@ -540,7 +571,7 @@ noted in `drover-anvil-test-requested'."
         (let ((answer (drover-anvil-test-json (drover-anvil--tool-schedule "fake/me" "Go on." "after OpenCode restart"))))
           (should (equal (alist-get 'outcome answer) "scheduled"))
           (should (= drover-anvil-test-requested 1)))
-        (should (seq-find (lambda (line) (string-match-p "drover-schedule\tcaller=fake/me\tsession=fake/peer\tacting\tevery weekday 7:00, 16 characters" line))
+        (should (seq-find (lambda (line) (string-match-p "drover-schedule\tcaller=fake/me\tsession=fake/peer\tacting\tevery weekday 7:00, [0-9]+ characters: From agent session" line))
                           (drover-anvil-test-log)))
         (should (length= (drover-schedule--jobs) 3))))))
 
@@ -889,7 +920,7 @@ Reading the session tells the work meanwhile."
           (should (plist-get (nth 3 create) :hidden))
           (should (equal (plist-get (nth 3 create) :agent) "build"))
           (should (equal (plist-get (nth 3 create) :title) "Child"))
-          (should (equal (assq :send drover-test-calls) (list :send (cdr (drover-anvil--parse-key key)) "Start" nil)))
+          (should (equal (assq :send drover-test-calls) (list :send (cdr (drover-anvil--parse-key key)) (drover-anvil-test-signed "Start") nil)))
           (drover-anvil-test-set-status (cdr (drover-anvil--parse-key key)) 'working)
           (should (eq (alist-get 'started_by_caller (drover-anvil-test-json (drover-anvil--tool-session key :json-false)))
                       t))
@@ -1063,7 +1094,7 @@ Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned'."
                    (job (alist-get 'job pending)))
               (should job)
               ;; The caller's directory maps there, the host's to choose; OpenCode's by default.
-              (should (equal asked (list "core" nil project nil nil "Hello there")))
+              (should (equal asked (list "core" nil project nil nil (drover-anvil-test-signed "Hello there" t))))
               (funcall answer (list :key '(opencode . "ses_far") :title "Far" :directory "c:/work/"
                                     :backend 'opencode))
               ;; Started there, not listed here yet: still pending.
@@ -1135,7 +1166,8 @@ Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned'."
                                       (drover-anvil--tool-schedule "remote:core/opencode/ses_far" "Brief." "after Core restart"
                                                                    "it")))))
             ;; Read there, with its own events: not here, where no such event is.
-            (should (equal asked '((remote:core . (opencode . "ses_far")) "after Core restart" "Brief." "it" "agent fake/me")))
+            (should (equal asked (list '(remote:core . (opencode . "ses_far")) "after Core restart"
+                                       (drover-anvil-test-signed "Brief." t) "it" "agent fake/me")))
             (funcall answer (list :id "J1" :when "after the next Core restart" :next nil))
             (let ((scheduled (drover-anvil-test-json (drover-anvil--tool-job job))))
               (should (equal (alist-get 'outcome scheduled) "scheduled"))
@@ -1145,7 +1177,7 @@ Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned'."
           (drover-anvil--tool-schedule "remote:core/opencode/ses_far" "Later." "2099-01-01T07:00:00Z")
           (should (equal (cadr asked) (seconds-to-time (float-time (encode-time (iso8601-parse "2099-01-01T07:00:00Z"))))))
           (should (string-match-p "is past" (cadr (should-error (drover-anvil--tool-schedule "remote:core/opencode/ses_far"
-                                                                                               "Late." "2001-01-01T00:00:00Z")))))
+                                                                                             "Late." "2001-01-01T00:00:00Z")))))
           (let ((job (alist-get 'job (drover-anvil-test-json
                                       (drover-anvil--tool-schedule "remote:core/opencode/ses_far" "Hi" "soon")))))
             (funcall answer (list :failure "cannot read “soon” as a time"))

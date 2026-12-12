@@ -153,6 +153,27 @@ SINCE and UNTIL default to the period of the tests, a day from its base."
         (sqlite-close db))
       (should (equal (drover-prompts-test-texts (drover-prompts-test-collect)) '("Mine to keep"))))))
 
+(ert-deftest drover-prompts-test-agents-left-out ()
+  "A prompt another agent sent through drover's tools, which names its sender, is left out; the user's quote of a session is kept."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (drover-prompts-test-with
+    (let* ((db (drover-prompts-test-oc-db))
+           (base drover-prompts-test--base))
+      (unwind-protect
+          (progn
+            (drover-prompts-test-oc-session db "ses_a" nil home "Mine")
+            (drover-prompts-test-oc-message
+             db "msg_1" "ses_a" "user" (+ base 1)
+             "From agent session [[agent-session:opencode/ses_b][Other]], not the user:\n\nRebase on main")
+            (drover-prompts-test-oc-message
+             db "msg_2" "ses_a" "user" (+ base 2) "From agent session \"Other\", not the user:\n\nAgain")
+            (drover-prompts-test-oc-message
+             db "msg_3" "ses_a" "user" (+ base 3)
+             "From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?"))
+        (sqlite-close db))
+      (should (equal (drover-prompts-test-texts (drover-prompts-test-collect))
+                     '("From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?"))))))
+
 (ert-deftest drover-prompts-test-ignored-through-a-link ()
   "A directory left out through a symbolic link leaves out the sessions its true name records."
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))

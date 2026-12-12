@@ -106,7 +106,7 @@ of `drover-items-test-org' is visited, the prompt queue empty."
                                         (drover-anvil--tool-send "fake/other" "Go on" "The user asked me to")))
                    "sent"))
     (should (equal (seq-filter (lambda (call) (eq (car call) :submit)) (reverse drover-test-calls))
-                   '((:submit "other" "Note this") (:submit "other" "Go on"))))
+                   (list '(:submit "other" "Note this") (list :submit "other" (drover-anvil-test-signed "Go on")))))
     (should (drover-owners-test-logged "\tdrover-session-send\tcaller=fake/me\tsession=fake/other\toverride\tThe user asked me to\\'"))
     ;; A blank override is none; one that is no text is refused.
     (should (drover-owners-test-refused-p

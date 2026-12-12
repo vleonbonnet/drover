@@ -1007,6 +1007,40 @@ MCP Parameters:
     (drover-anvil--refuse "The prompt is empty"))
    (t (substring-no-properties prompt))))
 
+(defun drover-anvil--signature (caller &optional there)
+  "Return the line naming the session CALLER as a prompt's sender, or nil.
+\"From agent session LINK, not the user:\", LINK an Org link to CALLER
+described by its title, else its title quoted: a prompt an agent sends
+reads as the user's otherwise, and its reader acts on it as a decision
+of the user's.  THERE non-nil, the prompt goes to another host, and
+the link names this one.  Nil when CALLER is unknown."
+  (when-let* ((record (and caller (drover-index-session caller))))
+    (let* ((title (replace-regexp-in-string
+                   "[ \n\r\t]+" " "
+                   (replace-regexp-in-string "[][]" "" (format "%s" (drover-session-display-title record)))))
+           (conversation (drover-links-conversation record))
+           (conversation (if (and there conversation (null (plist-get conversation :host)))
+                             (plist-put (copy-sequence conversation) :host drover-host)
+                           conversation)))
+      (format "From agent session %s, not the user:"
+              (if conversation
+                  (format "[[%s][%s]]" (drover-links-link conversation) (drover-bound-line title 120))
+                (format "\"%s\"" (drover-bound-line title 120)))))))
+
+(defun drover-anvil--signed (caller target prompt &optional there)
+  "Return PROMPT the session CALLER sends to the session TARGET, signed.
+Its first line names CALLER (see `drover-anvil--signature').  A prompt
+to CALLER itself, or one beginning with a command, which the line
+would keep from running, goes as it is, and so does one from a caller
+unknown.  TARGET is a session record, or nil for a session to start;
+THERE non-nil, that session starts on another host."
+  (let ((there (or there (and target (drover-session-host target) t))))
+    (if-let* (((not (string-prefix-p "/" prompt)))
+              ((not (and target caller (equal (drover-session-key target) caller))))
+              (signature (drover-anvil--signature caller there)))
+        (concat signature "\n\n" prompt)
+      prompt)))
+
 (defun drover-anvil--prompt-note (prompt)
   "Return a note on PROMPT for the log: its length and beginning."
   (format "%d characters: %s" (length prompt) (drover-bound-line prompt 80)))
@@ -1031,7 +1065,7 @@ MCP Parameters:
   (let* ((caller (drover-anvil--caller))
          (session (drover-anvil--session key))
          (key (drover-session-key session))
-         (prompt (drover-anvil--prompt prompt))
+         (prompt (drover-anvil--signed caller session (drover-anvil--prompt prompt)))
          (override (drover-anvil--override override)))
     (unless (drover-supports-p session :submit)
       (drover-anvil--refuse "%s takes no prompt from an agent" (drover-anvil-key-string session)))
@@ -1219,7 +1253,7 @@ OVERRIDE are its parameters."
                      (or (seq-find (lambda (candidate) (equal (symbol-name candidate) engine)) engines)
                          (drover-anvil--refuse "%s runs no engine %s" backend (drover-bound-line engine 40)))
                    (car engines)))
-         (prompt (and prompt (not (equal prompt "")) (drover-anvil--prompt prompt))))
+         (prompt (and prompt (not (equal prompt "")) (drover-anvil--signed caller nil (drover-anvil--prompt prompt)))))
     (unless (file-directory-p directory)
       (drover-anvil--log "drover-session-create" caller nil "refused" "not a directory")
       (drover-anvil--refuse "%s is not a directory" (abbreviate-file-name directory)))
@@ -1311,7 +1345,7 @@ heading its first prompt links is checked here, on every host."
          (engine (and (stringp engine) (not (string-blank-p engine))
                       (or (funcall symbol engine) (drover-anvil--refuse "No engine %s" (drover-bound-line engine 40)))))
          (directory (and (stringp directory) (not (string-blank-p directory)) (string-trim directory)))
-         (prompt (and prompt (not (equal prompt "")) (drover-anvil--prompt prompt)))
+         (prompt (and prompt (not (equal prompt "")) (drover-anvil--signed caller nil (drover-anvil--prompt prompt) t)))
          (model (and (stringp model) (not (string-blank-p model)) model))
          (effort (and (stringp effort) (not (string-blank-p effort)) effort))
          (options (list :agent (and (stringp agent) (not (string-blank-p agent)) (drover-bound-line agent 60))
@@ -1924,8 +1958,9 @@ Its text is cut to TEXT-LIMIT characters."
   "Return the prompts the user sent agents between SINCE and UNTIL, of every host.
 HOST, OFFSET, LIMIT and TEXT_LIMIT narrow the answer, as the parameters
 below tell.  Each host reads its own engines; the prompts of subagents,
-of programs and what the engines add as the user are left out, and so
-are those the user's configuration leaves out.
+of programs and of other agents sent through these tools, and what the
+engines add as the user are left out, and so are those the user's
+configuration leaves out.
 
 MCP Parameters:
   since - Start of the period, seconds since the epoch or ISO 8601;
@@ -2123,7 +2158,7 @@ call gives to act on work another session owns.  See
   (require 'drover-remote-schedule)
   (let* ((caller (drover-anvil--caller))
          (key (drover-session-key session))
-         (prompt (drover-anvil--prompt prompt))
+         (prompt (drover-anvil--signed caller session (drover-anvil--prompt prompt)))
          (when (drover-anvil--when when t))
          (argument (and (stringp argument) (not (string-blank-p argument)) (drover-bound-line argument 2000)))
          (host (drover-session-host session))
@@ -2160,7 +2195,7 @@ call gives to act on work another session owns.  See
 `drover-anvil--tool-schedule'."
   (let* ((caller (drover-anvil--caller))
          (key (drover-session-key session))
-         (prompt (drover-anvil--prompt prompt)))
+         (prompt (drover-anvil--signed caller session (drover-anvil--prompt prompt))))
     (let ((when (drover-anvil--when when))
           (argument (and (stringp argument) (not (string-blank-p argument)) (drover-bound-line argument 2000))))
       (drover-anvil--log "drover-schedule" caller key "acting"
@@ -2985,7 +3020,7 @@ MCP Parameters:
      :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  Start a task only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory, branch and what it runs (model, effort, provider).  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.  A task another session owns (it served the task first, or took an open item of the heading) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-send
      :id "drover-session-send"
-     :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  Then wait for its turn with drover-session-wait.  A session that owns open work (an item it took, a task it served first) takes prompts from itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
+     :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  drover puts a line naming your session before it, so that its reader knows it comes from you, not the user; do not sign it yourself.  Then wait for its turn with drover-session-wait.  A session that owns open work (an item it took, a task it served first) takes prompts from itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-wait
      :id "drover-session-wait" :read-only t
      :description "Wait until a session's turn ends or it needs the user (a permission or a question), with a timeout; answers the outcome, its status and the recap of the turn.  A turn that ended with work left running in the background (background, such as a subagent) ends once the session went on with that work's report.  Emacs never waits: the call does.  Never on the caller itself nor a session waiting on it.")
@@ -3012,7 +3047,7 @@ MCP Parameters:
      :description "List the prompts scheduled for later, of every host, the newest first: when each goes, recurring or not, its status, its host and session, who scheduled it.  Beside them, in automations, the automations agent services run by themselves, such as OpenCode's: each one's name, when it runs, what it runs (a prompt, code or a shell command), its status, its host, the session that created it, and how its last run went.")
     (drover-anvil--tool-prompts
      :id "drover-prompts" :read-only t
-     :description "Return the prompts the user sent agents over a period (seven days by default, 31 at most), of every harness and host, oldest first: host, engine, conversation, its link, title, directory, time and text.  Subagents' prompts, programs' and what engines add as the user are left out.  For reviews of how the user works with agents.")
+     :description "Return the prompts the user sent agents over a period (seven days by default, 31 at most), of every harness and host, oldest first: host, engine, conversation, its link, title, directory, time and text.  Subagents' prompts, programs', other agents' sent through drover's tools and what engines add as the user are left out.  For reviews of how the user works with agents.")
     (drover-anvil--tool-permissions
      :id "drover-permissions" :read-only t
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")
