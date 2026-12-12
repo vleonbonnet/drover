@@ -21,6 +21,16 @@
 ;; for every Emacs of a run: lines of a test's name and its seconds.
 ;; Without it, every N-th test in ERT's order.  BATCH_TESTS_TIMES_OUT
 ;; names a file to write the times of this run to, as such lines.
+;;
+;; BATCH_TESTS_LIST names a file of the tests to run, a name first on
+;; each line, `#' starting a comment: the Makefile's local list.  Its
+;; tests come from every file BATCH_TESTS_LOAD names, loaded here by
+;; feature, so that a file another requires loads once; the first share
+;; fails when the list names a test no file defines.
+;; BATCH_TESTS_CPU_OUT names a file to write the processor seconds this
+;; Emacs used to, once its tests ran: the local list's budget counts
+;; them, which other work on the machine does not swell as it does the
+;; time on the clock.
 
 ;;; Code:
 
@@ -76,27 +86,58 @@ COUNT-th name.  Each Emacs of a run computes the same shares."
             (push (car entry) share))))
       (sort share #'string<))))
 
+(defun batch-tests-list (file)
+  "Return the names of the tests FILE lists, symbols, in its order.
+A name is the first word of a line; `#' starts a comment."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (let ((names nil))
+      (while (not (eobp))
+        (when (looking-at "[ \t]*\\([^#[:space:]]+\\)")
+          (push (intern (match-string 1)) names))
+        (forward-line 1))
+      (nreverse names))))
+
+(defun batch-tests-load (files)
+  "Load FILES, test files, each by the feature it provides.
+A file another requires thus loads once, as it does alone."
+  (dolist (file files)
+    (require (intern (file-name-base file)) (expand-file-name file))))
+
 (defun batch-tests-selector ()
   "Return the selector of the tests to run.
 SELECTOR, a regexp, selects some tests; BATCH_TESTS_FILE those a file
-defined, not those of the test files it requires; BATCH_TESTS_SHARD a
-share of these."
+defined, not those of the test files it requires; BATCH_TESTS_LIST
+those a file lists; BATCH_TESTS_SHARD a share of these.  The first
+share exits when that list names a test no file defines."
   (let* ((regexp (getenv "SELECTOR"))
          (file (getenv "BATCH_TESTS_FILE"))
+         (list (getenv "BATCH_TESTS_LIST"))
          (selector (if (member regexp '(nil "")) t regexp))
          (selector (if (member file '(nil ""))
                        selector
                      (setq batch-tests-file file)
                      `(and ,selector (satisfies batch-tests-in-file-p))))
-         (shard (getenv "BATCH_TESTS_SHARD")))
-    (if (not (and shard (string-match "\\`\\([0-9]+\\)/\\([0-9]+\\)\\'" shard)))
+         (shard (getenv "BATCH_TESTS_SHARD"))
+         (sharded (and shard (string-match "\\`\\([0-9]+\\)/\\([0-9]+\\)\\'" shard)))
+         (index (if sharded (1- (string-to-number (match-string 1 shard))) 0))
+         (count (and sharded (string-to-number (match-string 2 shard))))
+         (selector (if (member list '(nil ""))
+                       selector
+                     (let* ((names (batch-tests-list list))
+                            (unknown (seq-remove #'ert-test-boundp names)))
+                       (when (and unknown (= index 0))
+                         (message "%s names tests no file defines: remove them from it\n  %s"
+                                  list (mapconcat #'symbol-name unknown "\n  "))
+                         (kill-emacs 1))
+                       ;; `member' first: it ignores the tests selected before it.
+                       `(and (member ,@(seq-filter #'ert-test-boundp names)) ,selector)))))
+    (if (not sharded)
         selector
-      (let ((index (1- (string-to-number (match-string 1 shard))))
-            (count (string-to-number (match-string 2 shard))))
-        (cons 'member
-              (batch-tests-share (mapcar #'ert-test-name (ert-select-tests selector t))
-                                 index count
-                                 (batch-tests-times (getenv "BATCH_TESTS_TIMES"))))))))
+      (cons 'member
+            (batch-tests-share (mapcar #'ert-test-name (ert-select-tests selector t))
+                               index count
+                               (batch-tests-times (getenv "BATCH_TESTS_TIMES")))))))
 
 (defun batch-tests-write-times (stats file)
   "Write to FILE the time each test of STATS, the results of a run, took."
@@ -121,7 +162,9 @@ was not, and 2 when running the tests failed."
                      (make-directory cache t)
                      cache)))
          (temporary (and eln (not (equal eln cache))))
-         (times (getenv "BATCH_TESTS_TIMES_OUT")))
+         (times (getenv "BATCH_TESTS_TIMES_OUT"))
+         (load (getenv "BATCH_TESTS_LOAD"))
+         (processor (getenv "BATCH_TESTS_CPU_OUT")))
     (when eln
       (startup-redirect-eln-cache eln))
     ;; As ERT: better crash loudly than recover from undefined behavior.
@@ -133,9 +176,15 @@ was not, and 2 when running the tests failed."
     (setq interprogram-cut-function nil
           interprogram-paste-function nil)
     (unwind-protect
-        (let ((stats (ert-run-tests-batch (batch-tests-selector))))
+        (let ((stats (progn
+                       (unless (member load '(nil ""))
+                         (batch-tests-load (split-string load)))
+                       (ert-run-tests-batch (batch-tests-selector)))))
           (unless (member times '(nil ""))
             (batch-tests-write-times stats times))
+          (unless (member processor '(nil ""))
+            (with-temp-file processor
+              (insert (format "%.3f\n" (float-time (get-internal-run-time))))))
           (when temporary
             (ignore-errors (delete-directory eln t)))
           (kill-emacs (if (zerop (ert-stats-completed-unexpected stats)) 0 1)))

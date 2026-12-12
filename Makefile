@@ -43,10 +43,12 @@ NOPIPE = trap '' PIPE;
 # runs them below the normal priority, utility at macOS's utility class,
 # background at the lowest priority, on Apple silicon's efficiency cores
 # only; JOBS of them at once, leaving cores to the user (see
-# test/cpu-share.sh).  NICE= and JOBS= override either.
+# test/cpu-share.sh).  NICE= and JOBS= override either.  The script is
+# found beside this Makefile, as compile-standalone runs make elsewhere.
+CPU_SHARE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))test/cpu-share.sh
 PRIORITY ?= nice
 ifeq ($(origin NICE),undefined)
-NICE := $(shell test/cpu-share.sh command $(PRIORITY))
+NICE := $(shell $(CPU_SHARE) command $(PRIORITY))
 endif
 NO_WARNINGS = --eval '(setq byte-compile-error-on-warn t)'
 
@@ -55,8 +57,10 @@ TESTS = $(wildcard test/*-test.el)
 # One test file for test-one, and the tests of it to run, a regexp.
 FILE ?=
 SELECTOR ?=
+# Names of tests, for test-promote.
+NAMES ?=
 
-.PHONY: all compile compile-standalone test-compile test test-alone test-one lint clean bench bench-bulk bench-search bench-toggle bench-idle bench-remote bench-review bench-usage real-data
+.PHONY: all compile compile-standalone test-compile test test-all test-alone test-promote test-one lint clean bench bench-bulk bench-search bench-toggle bench-idle bench-remote bench-review bench-usage real-data
 
 all: compile test
 
@@ -113,43 +117,77 @@ test-compile:
 	  fi; \
 	fi
 
-# Each test file runs alone, in a batch Emacs of its own, so that each
-# requires what it uses rather than what files before it loaded, and
-# JOBS of them at once, through test/batch-tests.sh: each under TIMEOUT
-# seconds and RSS_LIMIT kB of resident memory, its standard input
-# closed so that a test reading it fails rather than waits.  A line
-# tells each Emacs's count as it ends, then the log of each that failed
-# shows.  The directory of the logs is removed once every Emacs passed,
-# else kept and named, as when the run is interrupted.  TEST_SHARDS
-# names the longest files, longest first, and how many Emacs share the
-# tests of each, which start first: shares that
-# take about as long as one another by the times of the last run.
-# SELECTOR, a regexp, runs some tests only.  TEST_CACHE keeps between
-# runs those times and the trampolines native compilation makes for
-# primitives tests redefine (test/batch-tests.el).
+# Two runs of the tests.  test, while working, runs the local list,
+# LOCAL_TESTS: tests quick on every machine, and those that failed in a
+# full run.  It must stay under TEST_BUDGET seconds on each machine: past
+# it, the run fails and names tests to move out of the list.  test-all,
+# before merging, runs every test.
+#
+# Every Emacs runs through test/batch-tests.sh, JOBS of them at once:
+# each under TIMEOUT seconds and RSS_LIMIT kB of resident memory, its
+# standard input closed so that a test reading it fails rather than
+# waits.  A line tells each Emacs's count as it ends, then the log of
+# each that failed shows.  The directory of the logs is removed once
+# every Emacs passed, else kept and named, as when the run is
+# interrupted.  Shares of tests take about as long as one another by
+# the times of the last runs, which TEST_CACHE keeps, with the
+# trampolines native compilation makes for primitives tests redefine
+# (test/batch-tests.el).  SELECTOR, a regexp, runs some tests only.
 ifeq ($(origin JOBS),undefined)
-JOBS := $(shell test/cpu-share.sh jobs $(PRIORITY))
+JOBS := $(shell $(CPU_SHARE) jobs $(PRIORITY))
 endif
 TIMEOUT ?= 600
 RSS_LIMIT ?= 2097152
 TEST_CACHE ?= $(patsubst %/,%,$(or $(TMPDIR),$(TEMP),/tmp))/drover-tests
+TEST_LOGS ?=
+TEST_ENV = SELECTOR="$(SELECTOR)" BATCH_TESTS_ELN="$(TEST_CACHE)/eln"
+LOCAL_TESTS = test/local-tests
+TEST_BUDGET ?= 60
+
+# test: each of JOBS Emacs loads every test file, which costs a few
+# seconds once rather than once per file, and runs a share of the list.
+# The budget counts the processor time of the slowest Emacs, which
+# other work on the machine does not swell as it does the clock's.
+test: test-compile
+	@logs=$$(mktemp -d "$${TMPDIR:-/tmp}/drover-tests.XXXXXX"); start=$$(date +%s); \
+	trap 'test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)); exit 130' HUP INT TERM; \
+	mkdir "$$logs/times"; \
+	cat "$(TEST_CACHE)"/times/drover-*.times "$(TEST_CACHE)"/times/local.times > "$$logs/times/all" 2> /dev/null; \
+	$(MAKE) --no-print-directory -j$(JOBS) TEST_LOGS="$$logs" $(addprefix test-local/,$(shell seq 1 $(JOBS))); \
+	test/batch-tests.sh report -b $(TEST_BUDGET) -l $(LOCAL_TESTS) \
+	  "$$logs" $(JOBS) $$(($$(date +%s) - start)) "$(TEST_CACHE)/times"
+
+# One Emacs of test: test-local/I runs the I-th of JOBS shares.
+test-local/%:
+	@$(TEST_ENV) BATCH_TESTS_LIST=$(LOCAL_TESTS) BATCH_TESTS_LOAD="$(TESTS)" BATCH_TESTS_SHARD=$*/$(JOBS) \
+	BATCH_TESTS_TIMES="$(TEST_LOGS)/times/all" BATCH_TESTS_TIMES_OUT="$(TEST_LOGS)/local.$*.times" \
+	BATCH_TESTS_CPU_OUT="$(TEST_LOGS)/local.$*.cpu" \
+	test/batch-tests.sh run -t $(TIMEOUT) -m $(RSS_LIMIT) -o "$(TEST_LOGS)/local.$*.log" -n local.$* \
+	  $(NICE) $(BATCH) -l test/batch-tests.el -f batch-tests-run
+
+# test-all: each test file runs alone, in a batch Emacs of its own, so
+# that each requires what it uses rather than what files before it
+# loaded, and no test counts on another having run.  TEST_SHARDS names
+# the longest files, longest first, and how many Emacs share the tests
+# of each, which start first.  The names of the tests that failed go to
+# TEST_CACHE's failed: `make test-promote NAMES=...' puts them in the
+# local list.
 TEST_SHARDS = drover-remote-test:6 drover-list-test:4 drover-command-test:3 drover-robustness-test:2
 shards = $(or $(word 2,$(subst :, ,$(filter $(1):%,$(TEST_SHARDS)))),1)
 SHARDED = $(foreach shard,$(TEST_SHARDS),test/$(word 1,$(subst :, ,$(shard))).el)
 TEST_JOBS = $(foreach test,$(filter $(TESTS),$(SHARDED)) $(filter-out $(SHARDED),$(TESTS)),\
   $(foreach n,$(call shards,$(basename $(notdir $(test)))),\
     $(foreach i,$(wordlist 1,$(n),1 2 3 4 5 6 7 8 9),$(test).$(i).$(n))))
-TEST_LOGS ?=
-TEST_ENV = SELECTOR="$(SELECTOR)" BATCH_TESTS_ELN="$(TEST_CACHE)/eln"
 
-test: test-compile
+test-all: test-compile
 	@logs=$$(mktemp -d "$${TMPDIR:-/tmp}/drover-tests.XXXXXX"); start=$$(date +%s); \
 	trap 'test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)); exit 130' HUP INT TERM; \
-	mkdir "$$logs/times"; cp "$(TEST_CACHE)"/times/*.times "$$logs/times" 2> /dev/null; \
+	mkdir "$$logs/times"; cp "$(TEST_CACHE)"/times/drover-*.times "$$logs/times" 2> /dev/null; \
 	$(MAKE) --no-print-directory -j$(JOBS) TEST_LOGS="$$logs" $(addprefix test-job/,$(TEST_JOBS)); \
-	test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)) "$(TEST_CACHE)/times"
+	test/batch-tests.sh report -f "$(TEST_CACHE)/failed" \
+	  "$$logs" $(JOBS) $$(($$(date +%s) - start)) "$(TEST_CACHE)/times"
 
-# One Emacs of test: test-job/FILE.I.N runs the I-th of N shares of
+# One Emacs of test-all: test-job/FILE.I.N runs the I-th of N shares of
 # the tests of FILE, by the times of the run before this one.
 test-job/%:
 	@job=$*; n=$${job##*.}; job=$${job%.*}; i=$${job##*.}; file=$${job%.*}; \
@@ -161,10 +199,17 @@ test-job/%:
 
 # Each test file whole, alone, one at a time.
 test-alone:
-	@$(MAKE) --no-print-directory test JOBS=1 TEST_SHARDS=
+	@$(MAKE) --no-print-directory test-all JOBS=1 TEST_SHARDS=
+
+# Put NAMES, of tests that failed in test-all, first in the local
+# list, dated: of those that leave it once it passes its budget, they
+# leave last.
+test-promote:
+	@if [ -z "$(NAMES)" ]; then echo "test-promote needs NAMES, names of tests"; exit 2; fi
+	@test/batch-tests.sh promote $(LOCAL_TESTS) $(NAMES)
 
 # One test file, FILE, alone, or the tests of it SELECTOR matches: what
-# to run while working, before the whole of test.
+# to run while working, before test.
 test-one: test-compile
 	@if [ -z "$(FILE)" ]; then echo "test-one needs FILE, a test file"; exit 2; fi
 	$(NOPIPE) $(TEST_ENV) BATCH_TESTS_FILE="$(FILE)" $(NICE) $(BATCH) -l $(FILE) -l test/batch-tests.el -f batch-tests-run \

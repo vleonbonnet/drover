@@ -2,11 +2,13 @@
 # batch-tests.sh - run test files in batch Emacs, several at once, bounded.
 #
 # Usage: test/batch-tests.sh run [-t SECONDS] [-m KB] -o LOG -n NAME COMMAND...
-#        test/batch-tests.sh report DIRECTORY JOBS SECONDS [TIMES]
+#        test/batch-tests.sh report [-b SECONDS -l LIST] [-f FAILED] DIRECTORY JOBS SECONDS [TIMES]
+#        test/batch-tests.sh promote LIST NAME...
 #
-# The Makefile's test target runs one `run' per test file, or per
+# The Makefile's test-all target runs one `run' per test file, or per
 # shard of a file (batch-tests.el), as many at once as `make -j' allows,
-# each logging to DIRECTORY, then `report'.
+# each logging to DIRECTORY, then `report'; its test target runs one per
+# share of the local list, LIST.
 #
 # `run' runs COMMAND, a batch Emacs, with its standard input closed and
 # SIGPIPE ignored, its output going to LOG.  It is killed once it runs
@@ -21,13 +23,23 @@
 # removes DIRECTORY otherwise.  The times of tests the Emacs wrote to
 # DIRECTORY, NAME.times or NAME.I.times for the I-th share of a file,
 # go to TIMES/NAME.times, replacing those of the same tests there:
-# batch-tests.el shares a file's tests by them.
+# batch-tests.el shares a file's tests by them.  FAILED gets the names
+# of the tests that failed, one a line, none when every test passed.
+# With a budget of SECONDS, a run that passed fails still when its
+# slowest Emacs used more processor time than that, as each wrote it to
+# NAME.cpu: it then names tests of LIST to move out, enough to come
+# back under the budget.
+#
+# `promote' puts each NAME first in LIST, after its comments, with
+# today's date: a test that failed in the full run joins the local list
+# so, and the tests leaving it first are those that never failed there.
 
 set -u
 
 usage() {
   echo "Usage: $0 run [-t SECONDS] [-m KB] -o LOG -n NAME COMMAND..." >&2
-  echo "       $0 report DIRECTORY JOBS SECONDS [TIMES]" >&2
+  echo "       $0 report [-b SECONDS -l LIST] [-f FAILED] DIRECTORY JOBS SECONDS [TIMES]" >&2
+  echo "       $0 promote LIST NAME..." >&2
   exit 2
 }
 
@@ -186,8 +198,40 @@ keep_times() {
   done
 }
 
+# Print the tests of the local list LIST to move out so that the tests
+# left take about NEED seconds less, by the times the Emacs of DIRECTORY
+# wrote: those that never failed in the full run first, then those that
+# failed longest ago, the slowest first.
+move_out() {
+    local directory=$1 list=$2 need=$3
+    awk '
+    FNR == NR {
+      if ($0 !~ /^[ \t]*(#|$)/)
+        listed[$1] = (NF > 1 ? $2 : "-")
+      next
+    }
+    NF == 2 && ($1 in listed) { time[$1] = $2 }
+    END {
+      for (name in time)
+        print (listed[name] == "-" ? 0 : 1), listed[name], time[name], name
+    }' "$list" "$directory"/*.times \
+        | sort -k1,1n -k2,2 -k3,3gr \
+        | awk -v need="$need" '{ if (sum >= need) exit; sum += $3; printf "  %s (%s s)\n", $4, $3 }'
+}
+
 report() {
+    local budget='' list='' failed_out='' option OPTIND=1
+    while getopts b:l:f: option; do
+        case $option in
+            b) budget=$OPTARG ;;
+            l) list=$OPTARG ;;
+            f) failed_out=$OPTARG ;;
+            *) usage ;;
+        esac
+    done
+    shift $((OPTIND - 1))
   [ $# -eq 3 ] || [ $# -eq 4 ] || usage
+  [ -z "$budget" ] || [ -n "$list" ] || usage
   local directory=$1 jobs=$2 seconds=$3 times=${4-}
   local file name status count bad skip emacs=0 tests=0 unexpected=0 skipped=0
   local failed=() files=()
@@ -230,6 +274,9 @@ report() {
           print name, (name in status) ? status[name] : "unknown", count[name] + 0, bad[name] + 0, skip[name] + 0
       }' "${files[@]}" | sort)
   [ -z "$times" ] || keep_times "$directory" "$times"
+  if [ -n "$failed_out" ]; then
+      awk '/^ +FAILED +[0-9]+\/[0-9]+ /{ print $3 }' "$directory"/*.log 2> /dev/null | sort -u > "$failed_out"
+  fi
   echo
   echo "Ran $tests tests in $emacs batch Emacs, $jobs at once, in $seconds s:" \
     "$unexpected unexpected, $skipped skipped."
@@ -238,7 +285,38 @@ report() {
     echo "Logs: $directory"
     return 1
   fi
+  if [ -n "$budget" ]; then
+      local processor need
+      processor=$(cat "$directory"/*.cpu 2> /dev/null | sort -g | tail -1)
+      echo "The slowest Emacs used ${processor:-?} s of processor time, of a budget of $budget s."
+      need=$(awk -v used="${processor:-0}" -v budget="$budget" -v jobs="$jobs" \
+                 'BEGIN { if (used > budget) printf "%.3f", (used - budget) * jobs * 1.1 }')
+      if [ -n "$need" ]; then
+          echo "Past the budget: move these tests out of $list, which make test-all still runs:"
+          move_out "$directory" "$list" "$need"
+          rm -rf "$directory"
+          return 1
+      fi
+  fi
   rm -rf "$directory"
+}
+
+promote() {
+    [ $# -ge 2 ] || usage
+    local list=$1 today
+    shift
+    today=$(date +%Y-%m-%d)
+    awk -v today="$today" -v names="$*" '
+    BEGIN {
+      count = split(names, given, " ")
+      for (i = 1; i <= count; i++)
+        if (!(given[i] in adding)) { adding[given[i]] = 1; order[++added] = given[i] }
+    }
+    !done && /^[ \t]*(#|$)/ { print; next }
+    !done { for (i = 1; i <= added; i++) print order[i], today; done = 1 }
+    !($1 in adding) { print }
+    END { if (!done) for (i = 1; i <= added; i++) print order[i], today }' "$list" > "$list.new" \
+        && mv "$list.new" "$list" && echo "First in $list now, dated $today: $*"
 }
 
 [ $# -ge 1 ] || usage
@@ -247,5 +325,6 @@ shift
 case $command in
   run) run "$@" ;;
   report) report "$@" ;;
+  promote) promote "$@" ;;
   *) usage ;;
 esac
