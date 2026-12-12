@@ -2052,14 +2052,14 @@ another session showing only once it was hidden and shown again."
   "U in the side list has the session shown list its items, then work through them."
   (drover-items-test-with-view
     (with-current-buffer (drover-items-test-view)
-      (should (eq (keymap-lookup nil "U") #'drover-items-work-through))
+      (should (eq (keymap-lookup nil "t") #'drover-items-work-through))
       (let ((chained nil)
             (shown (drover-session-at-point)))
         (cl-letf (((symbol-function 'drover-schedule-chain)
                    (lambda (session prompts) (push (list session prompts) chained))))
           (call-interactively #'drover-items-work-through))
         (should (equal chained (list (list shown '("/threads" "/turns")))))))
-    (should (eq (keymap-lookup drover-session-map "U") #'drover-items-work-through))))
+    (should (eq (keymap-lookup drover-session-map "t") #'drover-items-work-through))))
 
 (ert-deftest drover-items-test-moves-and-choices ()
   "Keys move between items; left and right change where one goes, a subagent among the places."

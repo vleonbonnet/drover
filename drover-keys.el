@@ -766,7 +766,7 @@ other lists."
   "<tab>" #'drover-build-and-go
   "h" #'drover-handoff
   "*" #'drover-items
-  "U" #'drover-items-work-through
+  "t" #'drover-items-work-through
   "E" #'drover-edit-pending-prompt
   "K" #'drover-interrupt
   "s" #'drover-mark-seen
@@ -2785,9 +2785,9 @@ key, then h, hands off as \\[universal-argument] after it does."
                ("y" "Copy block" drover-prompt-copy-block
                 :inapt-if-not (lambda () (drover-dispatch-prompt-p 'copy-block)))]
           ["Conversation"
-           ("t" "Revert here" drover-prompt-revert :if drover-dispatch-prompt-buffer-p
+           ("U" "Revert here" drover-prompt-revert :if drover-dispatch-prompt-buffer-p
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'revert)))
-           ("T" "Cancel revert" drover-prompt-revert-cancel :if drover-dispatch-prompt-buffer-p
+           ("Y" "Cancel revert" drover-prompt-revert-cancel :if drover-dispatch-prompt-buffer-p
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'revert-cancel)))
            ("C" "Compact" drover-compact :inapt-if-not (lambda () (drover-dispatch-prompt-p 'compact)))
            ("f" "Fork" drover-fork :inapt-if-not (lambda () (drover-dispatch-prompt-p 'fork)))
@@ -2797,7 +2797,7 @@ key, then h, hands off as \\[universal-argument] after it does."
            ("." "Last answer" drover-prompt-last-answer
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'last-answer)))
            ("*" drover-items :description drover--dispatch-items-description)
-           ("U" "Work through" drover-items-work-through
+           ("t" "Work through" drover-items-work-through
             :advice* drover--dispatch-in-list
             :inapt-if-not (lambda () (drover-dispatch-session :submit)))
            ("O" "Open link" drover-prompt-open-link :if drover-dispatch-prompt-buffer-p

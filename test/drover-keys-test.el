@@ -154,7 +154,7 @@ The value is (PREFIX-OBJECT . SUFFIXES)."
                             ("u" . drover-open-parent) ("c" . drover-open-subagent)
                             ("r" . drover-rename) ("x" . drover-delete) ("z" . drover-archive-toggle)
                             ("Z" . drover-wrap-up) ("g" . drover-refresh) ("+" . drover-new-session) ("v" . drover-peek)
-                            ("R" . drover-review) ("V" . drover-view) ("U" . drover-items-work-through)))
+                            ("R" . drover-review) ("V" . drover-view) ("t" . drover-items-work-through)))
                          (lambda (a b) (string< (car a) (car b))))))
     (dolist (binding bindings)
       (should (commandp (cdr binding))))))
@@ -808,7 +808,7 @@ Both through the remote layer, never in this host's directory."
     ("Task" ("n" "F" "I" "&" "W"))
     ("Prompt runs" ("a" "m" "P" "e" "d"))
     ("Input" ("RET"))
-    ("Conversation" ("C" "f" "H" "." "*" "U"))
+    ("Conversation" ("C" "f" "H" "." "*" "t"))
     ("Session" ("o" "u" "c" "v" "R" "A" "<tab>" "K" "s") ("+" "g" "r" "x" "z" "Z" "D" "G" "h")))
   "The groups of `drover-dispatch' outside lists, and the keys of their columns.
 Neither the view settings, which apply while a list is in sight, nor the
@@ -846,13 +846,13 @@ prompt buffers."
                          drover-keys-test-dispatch-view-layout))
           ;; In a list, the Input group holds Send alone.
           (should (equal (assoc "Input" groups) '("Input" ("M-RET"))))
-          (should (equal (assoc "Conversation" groups) '("Conversation" ("C" "f" "H" "." "*" "U"))))))
+          (should (equal (assoc "Conversation" groups) '("Conversation" ("C" "f" "H" "." "*" "t"))))))
       (drover-keys-test-in 'prompt "s"
         (let ((groups (layout (drover-keys-test-menu 'drover-dispatch))))
           (should (equal (assoc "Input" groups)
                          '("Input" ("RET" "S-<return>" "i" "k") ("/" "@" "y"))))
           (should (equal (assoc "Conversation" groups)
-                         '("Conversation" ("t" "T" "C" "f" "H" "." "*" "U" "O"))))
+                         '("Conversation" ("U" "Y" "C" "f" "H" "." "*" "t" "O"))))
           (should-not (assoc "Field" groups)))))))
 
 (defun drover-keys-test-layout-suffixes (layout)
@@ -950,8 +950,8 @@ show the fault: the menu's state does.)"
                    ("RET" . drover-prompt-send) ("S-<return>" . drover-prompt-schedule)
                    ("k" . drover-prompt-clear)
                    ("i" . drover-prompt-attach) ("/" . drover-prompt-slash)
-                   ("@" . drover-prompt-mention) ("t" . drover-prompt-revert)
-                   ("T" . drover-prompt-revert-cancel) ("y" . drover-prompt-copy-block)
+                   ("@" . drover-prompt-mention) ("U" . drover-prompt-revert)
+                   ("Y" . drover-prompt-revert-cancel) ("y" . drover-prompt-copy-block)
                    ("w" . drover-toggle-auto-bury) ("!" . drover-toggle-notify)
                    ("J" . drover-toggle-background-work) ("M" . drover-toggle-stall-watch)))
     (should (eq (plist-get (cdr (transient-get-suffix 'drover-dispatch (car entry))) :command)
@@ -1366,7 +1366,7 @@ Drover's view settings apply only while one of drover's views shows."
     (drover-keys-test-in 'prompt "s"
       (should (equal (drover-keys-test-apt 'drover-dispatch)
                      '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "M" "W" "a" "m" "P" "e" "d"
-                       "RET" "S-<return>" "i" "k" "/" "@" "y" "t" "T" "C" "f" "." "*" "O"
+                       "RET" "S-<return>" "i" "k" "/" "@" "y" "U" "Y" "C" "f" "." "*" "O"
                        "o" "K" "+" "g" "r" "x" "z" "G"))))))
 
 (ert-deftest drover-keys-test-dispatch-prompt-from-list ()
@@ -1388,7 +1388,7 @@ shows, so they apply only there."
               (let ((apt (drover-keys-test-apt 'drover-dispatch)))
                 (dolist (key '("a" "f"))
                   (should (member key apt)))
-                (dolist (key '("k" "t" "T" "m"))
+                (dolist (key '("k" "U" "Y" "m"))
                   (should-not (member key apt)))
                 ;; RET opens the session at point: the list sends nothing.
                 (should (equal (mapcar (lambda (suffix) (oref suffix command))

@@ -2936,7 +2936,7 @@ than the click it starts with, as in the sidebar."
   "<left>" #'drover-items-goes-previous
   "RET" #'drover-items-follow
   "C-c C-c" #'drover-items-apply
-  "U" #'drover-items-work-through
+  "t" #'drover-items-work-through
   "q" #'drover-items-quit
   "*" #'drover-items
   "g" #'revert-buffer
