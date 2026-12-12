@@ -646,6 +646,52 @@ While a turn runs or waits for the user, its jobs are that turn's."
           (should-not (drover-opencode-first-reply "ses_none")))
       (delete-directory directory t))))
 
+;; A command its call gave a timeout, which the service moved to the
+;; background as it passed, runs as a job; one the call ran in the
+;; background from the start has no timeout.
+(ert-deftest drover-opencode-test-shell-calls ()
+  "The shell jobs of a session tell their calls' timeouts, read once from the database."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (let* ((directory (make-temp-file "drover-oc-calls" t))
+         (drover-opencode-database (expand-file-name "opencode.db" directory))
+         (drover-opencode--shell-calls (make-hash-table :test #'equal))
+         (start 1790000000000)
+         (jobs `(((kind . "shell") (id . "sh_moved") (shellID . "sh_moved") (status . "running")
+                  (command . "make test") (time (started . ,start)))
+                 ((kind . "shell") (id . "sh_bg") (shellID . "sh_bg") (status . "running")
+                  (command . "npm run dev") (time (started . ,start)))
+                 ((kind . "shell") (id . "sh_default") (shellID . "sh_default") (status . "running")
+                  (command . "sleep 999") (time (started . ,start)))
+                 ((kind . "subagent") (id . "ses_child") (status . "running") (time (started . ,start))))))
+    (unwind-protect
+        (let ((db (sqlite-open drover-opencode-database)))
+          (sqlite-execute db "CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, seq integer, time_created integer, time_updated integer, data text)")
+          (sqlite-execute db "CREATE TABLE session_part (message_id text, session_id text, ordinal integer, type text, call_id text, time_created integer, time_updated integer, data text)")
+          (sqlite-execute db "INSERT INTO session_message VALUES ('m1', 'ses_a', 'assistant', 1, ?, 0, '{}')"
+                          (list (- start 5000)))
+          (pcase-dolist (`(,ordinal ,shell ,input)
+                         `((0 "sh_moved" ((command . "make test") (timeout . 600000)))
+                           (1 "sh_bg" ((command . "npm run dev") (background . t)))
+                           (2 "sh_default" ((command . "sleep 999")))))
+            (sqlite-execute db "INSERT INTO session_part VALUES ('m1', 'ses_a', ?, 'tool', NULL, 0, 0, ?)"
+                            (list ordinal (json-serialize
+                                           `((type . "tool") (name . "shell")
+                                             (state (status . "completed") (input . ,input)
+                                                    (metadata (status . "running") (shellID . ,shell)))
+                                             (time (created . ,(- start 100)) (ran . ,(+ start 20))))))))
+          (sqlite-close db)
+          (cl-letf (((symbol-function 'opencode-state-get) (lambda (_id) (list :jobs jobs))))
+            (let ((session (drover-session-create :backend 'opencode :id "ses_a" :engine 'opencode
+                                                  :engine-id "ses_a")))
+              (should (equal (drover-opencode--shell-calls session)
+                             `((:id "sh_moved" :command "make test" :started ,(/ (+ start 20) 1000.0) :timeout 600.0)
+                               (:id "sh_default" :command "sleep 999" :started ,(/ (+ start 20) 1000.0)
+                                    :timeout 120))))
+              ;; Read once: the database gone, the calls are known still.
+              (delete-file drover-opencode-database)
+              (should (length= (drover-opencode--shell-calls session) 2)))))
+      (delete-directory directory t))))
+
 (ert-deftest drover-opencode-test-every-entry-in-order ()
   (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1")
                                    (drover-opencode-test-entry "ses_2")

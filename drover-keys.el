@@ -86,10 +86,11 @@
 (require 'drover-pending)
 (require 'drover-model)
 (require 'drover-ui)
+(require 'drover-stall)
 (require 'opencode-look)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 40))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
   (load "drover-core" nil t))
 
 (autoload 'drover-next "drover-attention" nil t)
@@ -772,6 +773,7 @@ other lists."
   "w" #'drover-toggle-auto-bury
   "!" #'drover-toggle-notify
   "J" #'drover-toggle-background-work
+  "M" #'drover-toggle-stall-watch
   "u" #'drover-open-parent
   "c" #'drover-open-subagent
   "r" #'drover-rename
@@ -2465,6 +2467,17 @@ working follows it, highlighted when on (see
                 (propertize "off" 'face 'transient-inactive-value))
             "")))
 
+(defun drover--dispatch-stall-watch-description ()
+  "Return the description of the stall watch's toggle in the dispatch menu.
+Whether drover watches the session at point for stalls follows it,
+highlighted when on (see `drover-toggle-stall-watch')."
+  (concat "Stall watch "
+          (if-let* ((session (drover-dispatch-session)))
+              (if (drover-stall-watch-p session)
+                  (propertize "on" 'face 'transient-value)
+                (propertize "off" 'face 'transient-inactive-value))
+            "")))
+
 (defun drover--dispatch-archive-description ()
   "Return the description of the archive's toggle in the dispatch menu.
 \"Unarchive\" when it restores the sessions it acts on, as
@@ -2730,7 +2743,10 @@ key, then h, hands off as \\[universal-argument] after it does."
             :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-notify-settable-p)))
            ("J" drover-toggle-background-work :description drover--dispatch-background-work-description
             :transient t
-            :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-background-work-settable-p)))]
+            :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-background-work-settable-p)))
+           ("M" drover-toggle-stall-watch :description drover--dispatch-stall-watch-description
+            :transient t
+            :inapt-if-not (lambda () (drover-dispatch-session nil #'drover-stall-watch-settable-p)))]
           [:description drover--dispatch-task-description
            ("n" "Start or continue" drover-task-start :inapt-if-not drover-dispatch-task-p)
            ("F" "Finish" drover-task-finish :inapt-if-not drover-dispatch-task-p)

@@ -150,7 +150,7 @@ The value is (PREFIX-OBJECT . SUFFIXES)."
                             ("<tab>" . drover-build-and-go) ("h" . drover-handoff) ("*" . drover-items)
                             ("E" . drover-edit-pending-prompt) ("G" . drover-goal) ("K" . drover-interrupt) ("s" . drover-mark-seen)
                             ("w" . drover-toggle-auto-bury) ("!" . drover-toggle-notify)
-                            ("J" . drover-toggle-background-work)
+                            ("J" . drover-toggle-background-work) ("M" . drover-toggle-stall-watch)
                             ("u" . drover-open-parent) ("c" . drover-open-subagent)
                             ("r" . drover-rename) ("x" . drover-delete) ("z" . drover-archive-toggle)
                             ("Z" . drover-wrap-up) ("g" . drover-refresh) ("+" . drover-new-session) ("v" . drover-peek)
@@ -804,7 +804,7 @@ Both through the remote layer, never in this host's directory."
 (defconst drover-keys-test-dispatch-layout
   '(("Sessions" ("j" "B" "b" "l" "L" "p" "S" "$"))
     ("Prompt" ("\"" "N" "E" "'" "#"))
-    ("Session settings" ("!" "J"))
+    ("Session settings" ("!" "J" "M"))
     ("Task" ("n" "F" "I" "&" "W"))
     ("Prompt runs" ("a" "m" "P" "e" "d"))
     ("Input" ("RET"))
@@ -953,7 +953,7 @@ show the fault: the menu's state does.)"
                    ("@" . drover-prompt-mention) ("t" . drover-prompt-revert)
                    ("T" . drover-prompt-revert-cancel) ("y" . drover-prompt-copy-block)
                    ("w" . drover-toggle-auto-bury) ("!" . drover-toggle-notify)
-                   ("J" . drover-toggle-background-work)))
+                   ("J" . drover-toggle-background-work) ("M" . drover-toggle-stall-watch)))
     (should (eq (plist-get (cdr (transient-get-suffix 'drover-dispatch (car entry))) :command)
                 (cdr entry))))
   ;; The view settings, the View menu's.
@@ -1225,7 +1225,7 @@ a list in a window.")
                                (drover-test-session "sub" :parent "s"))
     (drover-keys-test-in 'view "s"
       (should (equal (drover-keys-test-apt 'drover-dispatch)
-                     (append '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "W" "C" "f" "*"
+                     (append '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "M" "W" "C" "f" "*"
                                "o" "u" "c" "v" "A" "K" "+" "g" "r" "x" "z" "G")
                              drover-keys-test-view-keys
                              '("C-n" "C-p" "M-n" "M-p" "M-<" "M->" "1" "RET")))))
@@ -1365,7 +1365,7 @@ Drover's view settings apply only while one of drover's views shows."
   (drover-keys-test-with (list (drover-test-session "s" :status 'working))
     (drover-keys-test-in 'prompt "s"
       (should (equal (drover-keys-test-apt 'drover-dispatch)
-                     '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "W" "a" "m" "P" "e" "d"
+                     '("j" "b" "l" "L" "p" "S" "$" "\"" "'" "#" "!" "J" "M" "W" "a" "m" "P" "e" "d"
                        "RET" "S-<return>" "i" "k" "/" "@" "y" "t" "T" "C" "f" "." "*" "O"
                        "o" "K" "+" "g" "r" "x" "z" "G"))))))
 

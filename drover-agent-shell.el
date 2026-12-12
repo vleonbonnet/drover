@@ -96,7 +96,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 43))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
   (load "drover-core" nil t))
 
 ;; Drover does not require agent-shell, so this file compiles without
@@ -1171,6 +1171,17 @@ See `drover-agent-shell--gone-p'."
   (mapcar #'drover-agent-shell--session
           (seq-remove #'drover-agent-shell--gone-p (drover-agent-shell--shells))))
 
+(defun drover-agent-shell--shell-calls (session)
+  "Return the shell commands the shell of SESSION runs with a timeout.
+As its engine's records tell them since the shell started (see
+`drover-recorded-shell-calls'), for an engine that records them.  The
+backend's :shell-calls."
+  (when-let* ((buffer (drover-agent-shell--buffer session)))
+    (with-current-buffer buffer
+      (drover-recorded-shell-calls (drover-agent-shell--engine)
+                                   (map-nested-elt agent-shell--state '(:session :id))
+                                   drover-agent-shell--created))))
+
 (defun drover-agent-shell--buffer (session)
   "Return the live buffer of the shell of SESSION, or nil.
 It is found by its identifier among the buffers in agent-shell's mode,
@@ -2196,6 +2207,7 @@ see `drover-recorded-run'.  The backend's :caches."
    :recap #'drover-agent-shell--recap
    :new #'drover-agent-shell--new
    :buffer #'drover-agent-shell--buffer
+   :shell-calls #'drover-agent-shell--shell-calls
    :close #'drover-agent-shell--close-session
    :runs-in-buffer t
    :rename #'drover-agent-shell--rename

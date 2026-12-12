@@ -642,21 +642,18 @@ start.  Head and tail are inserted once when they overlap."
 A call's arguments are recorded whole, a file written tens of
 kilobytes long.")
 
-(defvar drover-transcript--pending-calls (make-hash-table :test #'equal)
-  "The call each file's newest turn waits on, as last read, by file.
-Each is (STAMP . CALL), STAMP the file's size and time then.")
+(defvar drover-transcript--pending-lists (make-hash-table :test #'equal)
+  "The calls each file's newest turn waits on, as last read, by file.
+Each is (STAMP . PENDING), STAMP the file's size and time then, PENDING
+the calls as FOLD left them, newest first.")
 
-(defun drover-transcript-pending-call (file fold)
-  "Return the call the newest turn recorded in FILE waits on, or nil.
-FILE holds a JSON object a line.  FOLD is called with each object of
-its end, an alist, oldest first, and the calls waiting so far, newest
-first, each (ID NAME INPUT), and returns those waiting after it: a call
-made is added, one answered removed.  The oldest still waiting is
-returned, as (NAME . INPUT).  The end of FILE is read,
-`drover-transcript-call-window' bytes, once for each state of FILE."
+(defun drover-transcript--pending (file fold)
+  "Return the calls the newest turn recorded in FILE waits on, newest first.
+As FOLD leaves them (see `drover-transcript-pending-call'), read once
+for each state of FILE; nil when none, or FILE is not read."
   (when-let* ((attributes (and (stringp file) (file-attributes file)))
               (stamp (list (file-attribute-size attributes) (file-attribute-modification-time attributes))))
-    (let ((known (gethash file drover-transcript--pending-calls)))
+    (let ((known (gethash file drover-transcript--pending-lists)))
       (if (equal (car known) stamp)
           (cdr known)
         (let ((pending nil)
@@ -678,10 +675,25 @@ returned, as (NAME . INPUT).  The end of FILE is read,
                                       (error nil))))
                   (setq pending (funcall fold record pending))))
               (forward-line 1)))
-          (let* ((oldest (car (last pending)))
-                 (call (and oldest (cons (nth 1 oldest) (nth 2 oldest)))))
-            (puthash file (cons stamp call) drover-transcript--pending-calls)
-            call))))))
+          (puthash file (cons stamp pending) drover-transcript--pending-lists)
+          pending)))))
+
+(defun drover-transcript-pending-call (file fold)
+  "Return the call the newest turn recorded in FILE waits on, or nil.
+FILE holds a JSON object a line.  FOLD is called with each object of
+its end, an alist, oldest first, and the calls waiting so far, newest
+first, each (ID NAME INPUT . MORE), and returns those waiting after
+it: a call made is added, one answered removed.  The oldest still
+waiting is returned, as (NAME . INPUT).  The end of FILE is read,
+`drover-transcript-call-window' bytes, once for each state of FILE."
+  (when-let* ((oldest (car (last (drover-transcript--pending file fold)))))
+    (cons (nth 1 oldest) (nth 2 oldest))))
+
+(defun drover-transcript-pending-calls (file fold)
+  "Return the calls the newest turn recorded in FILE waits on, oldest first.
+Each as FOLD made it, (ID NAME INPUT . MORE), such as the time of the
+call (see `drover-transcript-pending-call')."
+  (reverse (drover-transcript--pending file fold)))
 
 (defun drover-transcript--bytes (beg end)
   "Return how many bytes of its file the text from BEG to END took.

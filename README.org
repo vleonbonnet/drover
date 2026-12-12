@@ -90,6 +90,15 @@ A value a former option was given before drover loaded goes to opencode.el's whe
 - =drover-mark-all-seen= marks every Done and Failed session seen after confirming how many (=drover-catch-up-statuses=); with a numeric prefix argument, only those that ended at least that many hours ago. Useful to start from a clean slate, or after a day away.
 - =drover-bury-quiet-sessions=, =B= in the menu, puts away the buffers of the sessions that do not need you, idle, working or retrying, leaving at hand those that do (see [[*Global keys][Global keys]]).
 
+** Stalled sessions
+
+Drover watches this host's sessions for two stalls (=drover-stall-mode=, on as drover starts):
+
+- A turn that ends waiting on something nothing will wake it for. When a turn's final reply is shorter than =drover-stall-reply-threshold= characters (400), this host's cheap model reads it and tells whether the agent waits on something other than you, and what. If the turn left work running, drover waits for that work to end; the harness then starts a turn with its result. If no turn starts within =drover-stall-grace= seconds (60), or if nothing runs and nothing is scheduled for the session (a scheduled prompt or an automation), drover sends the session one prompt: "Your turn ended waiting on X and nothing will wake you. Check X now. If it is not done, schedule your next check (drover-schedule, or an automation on the event) and say which." Drover never prompts a session waiting on you, a subagent, an archived session, or a turn its own prompt started.
+- A shell command that runs past the timeout its call gave, or its harness's default (two minutes for OpenCode and Claude Code). The session then needs you: it shows as failed, with the command as its detail, and drover tells you on the desktop and the phones, whatever =!= says. The flag goes when the command ends or when you look at the session. Drover sends no prompt, since the turn runs. OpenCode and Claude Code sessions are covered, through every front end; Codex sessions are not.
+
+=M= (=drover-toggle-stall-watch=), for monitor, turns the watch off, or on again, for the conversation at point. Drover keeps the choice in =stall-unwatched.eld= of =drover-state-directory=, and the menu shows =Stall watch on= or =off= among the session settings. A session of another host is watched by that host, which keeps the choice. What the watch judged is kept in =stall.eld=, so that a restart prompts nothing again.
+
 ** Notifications
 
 A turn that ends with a subagent or a shell still running in the background is done, then idle once seen, as any turn: its reply waits for you, and the list shows the work beside the session. =J= (=drover-toggle-background-work=) chooses otherwise for the session at point: its work then keeps it working until the work ends. Drover keeps the choice for the conversation, in =background-work.eld= of =drover-state-directory=, and the menu shows =Jobs busy on= or =off= among the session settings, beside =!= for notifications. A session of another host is that host's to show, which keeps the choice; the menu shows the choice you made at once, until that host tells it back. The choice changes what the session shows, and nothing else: a hand-off, a wrap-up and a prompt scheduled for the end of its turn go once the turn ended, whatever work runs on.
@@ -159,6 +168,7 @@ In every list of sessions (drover's list, and the lists of other front ends that
 | =w= | =drover-toggle-auto-bury=  | keep its buffers shown once it has its turn, or bury them again (see =drover-bury-handed-off=) |
 | =!= | =drover-toggle-notify=     | have it notify you as it comes to need you, or stop (see [[*Notifications][Notifications]]) |
 | =J= | =drover-toggle-background-work= | have the work its ended turn left running, a subagent or a shell, keep it working, or leave it done, then idle (the default) |
+| =M= | =drover-toggle-stall-watch= | watch the session for stalls (the default), or not: see [[*Stalled sessions][Stalled sessions]] |
 | =u= | =drover-open-parent=       | open its parent session                                        |
 | =c= | =drover-open-subagent=     | pick one of its subagent sessions and open it                  |
 | =r= | =drover-rename=            | rename it                                                      |

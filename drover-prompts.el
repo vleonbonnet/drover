@@ -41,7 +41,8 @@
 ;; Only the user's prompts count: not those of subagents, nor what the
 ;; engines add as the user, nor the conversations a program ran
 ;; (\"claude -p\", \"codex exec\"), nor those other agents sent through
-;; drover's tools, which name their sender first.  The configuration leaves out more
+;; drover's tools, which name their sender first, nor drover's own, such
+;; as the prompt waking a stalled session.  The configuration leaves out more
 ;; (`drover-prompts-ignore-regexps', `drover-prompts-ignore-directories'),
 ;; such as the prompts its own automation sends.  Every text is bounded
 ;; as it is read.  `drover-prompts-gather' asks every host; agents ask
@@ -179,10 +180,17 @@ by the names as given and by their true names."
   "The line beginning a prompt an agent sent through drover's tools.
 See `drover-anvil--signature'.")
 
+(defconst drover-prompts--own
+  '(drover-subagent-notice-prompt-p drover-wrap-up-prompt-p drover-stall-prompt-p)
+  "Predicates of the prompts drover sends of its own accord, left out.
+A predicate whose file is not loaded is skipped.")
+
 (defun drover-prompts--ignored-p (text directory)
   "Return non-nil when the prompt TEXT, of a session in DIRECTORY, is left out.
-A prompt another agent sent, which names its sender first, is."
+A prompt another agent sent, which names its sender first, is, and so is
+one drover sent of its own accord (see `drover-prompts--own')."
   (or (string-match-p drover-prompts--agent-regexp text)
+      (seq-some (lambda (own) (and (fboundp own) (funcall own text))) drover-prompts--own)
       (drover-prompts--under-p directory drover-prompts-ignore-directories)
       (seq-some (lambda (regexp) (and (stringp regexp) (string-match-p regexp text)))
                 drover-prompts-ignore-regexps)))

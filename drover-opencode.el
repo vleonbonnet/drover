@@ -823,6 +823,86 @@ working, its work told all the same."
                           '(title description command kind)))
               (plist-get entry :jobs))))
 
+(defconst drover-opencode--shell-timeout 120
+  "Seconds the service's shell tool gives a command in the foreground by default.
+Its DEFAULT_TIMEOUT_MS, which a timeout of 0 falls back to too.")
+
+(defvar drover-opencode--shell-calls (make-hash-table :test #'equal)
+  "The calls that started shell commands, read from the database, by shell ID.
+Each value is a plist of :id, :command, :started and :timeout, (:none)
+for a command without a timeout of its own, or (:missing TIME) for one
+whose call was not found at TIME.")
+
+(defconst drover-opencode--shell-call-retry 30
+  "Seconds after which a call not found in the database is looked for again.")
+
+(defun drover-opencode--shell-call (session-id job)
+  "Return the call of OpenCode's session SESSION-ID that started shell JOB.
+A plist of :id, :command, :started and :timeout, as :shell-calls
+returns them, read once from `drover-opencode-database': the tool's
+part naming the shell's identifier in its metadata, among the messages
+of the hour before the job.  Nil for a command run in the background,
+which has no timeout, or whose call is not in the database."
+  (let* ((id (or (alist-get 'shellID job) (alist-get 'id job)))
+         (known (gethash id drover-opencode--shell-calls)))
+    (cond
+     ((not (stringp id)) nil)
+     ((eq (car known) :none) nil)
+     ((and (eq (car known) :missing) (> (cadr known) (- (float-time) drover-opencode--shell-call-retry)))
+      nil)
+     ((and known (not (eq (car known) :missing))) known)
+     ((not (and (fboundp 'sqlite-available-p) (sqlite-available-p)
+                (stringp drover-opencode-database) (file-readable-p drover-opencode-database)))
+      nil)
+     (t
+      (let* ((started (alist-get 'started (alist-get 'time job)))
+             (ms (if (numberp started) started (* 1000 (float-time))))
+             (row (ignore-errors
+                    (let ((db (sqlite-open drover-opencode-database t)))
+                      (unwind-protect
+                          (car (sqlite-select
+                                db (concat "SELECT p.data FROM session_message m JOIN session_part p ON p.message_id = m.id "
+                                           "WHERE m.session_id = ?1 AND m.time_created BETWEEN ?2 AND ?3 "
+                                           "AND p.type = 'tool' AND json_extract(p.data, '$.state.metadata.shellID') = ?4 "
+                                           "LIMIT 1")
+                                (list session-id (- ms 3600000) (+ ms 60000) id)))
+                        (sqlite-close db)))))
+             (data (and (stringp (car row))
+                        (ignore-errors (json-parse-string (car row) :object-type 'alist :null-object nil
+                                                          :false-object nil))))
+             (input (alist-get 'input (alist-get 'state data)))
+             (time (alist-get 'time data))
+             (begun (or (alist-get 'ran time) (alist-get 'created time) started))
+             (call (cond
+                    ((null data) (list :missing (float-time)))
+                    ((or (alist-get 'background input) (not (numberp begun))) (list :none))
+                    (t (let ((timeout (alist-get 'timeout input)))
+                         (list :id id
+                               :command (drover-bound-line (format "%s" (or (alist-get 'command input)
+                                                                            (alist-get 'command job) ""))
+                                                           200)
+                               :started (/ begun 1000.0)
+                               :timeout (if (and (numberp timeout) (> timeout 0))
+                                            (/ timeout 1000.0)
+                                          drover-opencode--shell-timeout)))))))
+        (puthash id call drover-opencode--shell-calls)
+        (and (not (memq (car call) '(:none :missing))) call))))))
+
+(defun drover-opencode--shell-calls (session)
+  "Return the shell commands SESSION runs that its calls gave a timeout.
+The service runs a command in the foreground until the timeout its call
+gave, or its default, then moves it to the background, where it runs on
+as a job: each of SESSION's shell jobs whose call was not run in the
+background from the start (see `drover-opencode--shell-call').  The
+backend's :shell-calls."
+  (let ((id (drover-session-id session)))
+    (when (> (hash-table-count drover-opencode--shell-calls) 500)
+      (clrhash drover-opencode--shell-calls))
+    (seq-keep (lambda (job)
+                (and (equal (alist-get 'kind job) "shell")
+                     (drover-opencode--shell-call id job)))
+              (plist-get (opencode-state-get id) :jobs))))
+
 (defun drover-opencode--detail (entry status &optional background)
   "Return one line on STATUS, the status of registry ENTRY, or nil.
 BACKGROUND is the work its ended turn left running, which the line
@@ -2688,6 +2768,7 @@ not follow a replacement; ELSE a line.  The backend's :automation-act."
      :options #'drover-opencode--options
      :blocker #'drover-opencode--blocker
      :submit #'drover-opencode--submit
+     :shell-calls #'drover-opencode--shell-calls
      ;; Files of a prompt of another host, saved here, and those of this host's prompts going there.
      :attach-file #'drover-opencode--attach-file
      :attachment-file #'drover-opencode--attachment-file

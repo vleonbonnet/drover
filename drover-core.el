@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 48
+(defconst drover-core-generation 49
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -821,7 +821,15 @@ of another host carries its owner's.")
   (task-id nil :documentation "The Org ID of the task a session of another host serves, or nil.
 As its owner tells it (see `drover-task-id-of'), which reads the
 session's worktree and first prompt there: a session of this host's
-leaves it nil, its task found here."))
+leaves it nil, its task found here.")
+  (unwatched nil :documentation "Non-nil when the user turned the watch of stalls off for its conversation.
+Drover then neither wakes its stalled turns nor flags its commands run
+past their timeouts (see `drover-stall-mode'); a session of another
+host carries its owner's choice.")
+  (overdue nil :documentation "The shell command the session runs past its timeout, a line, or nil.
+Set while the session needs the user for it (see `drover-stall-mode'):
+STATUS then shows `failed', the status of its turn kept in TURN; a
+session of another host carries its owner's."))
 
 (drover-note-layout 'drover-session)
 
@@ -879,6 +887,27 @@ whose changes its owner read, or when the function fails."
                (and (drover-session-p changed) changed))))
       record))
 
+(defvar drover-stall-function nil
+  "Function giving a record of this host what the watch of stalls tells, or nil.
+Called with each record drover takes in from a backend of this host,
+after the user's other choices, it returns the record itself, or a copy
+with the slots `unwatched' and `overdue' set, as `drover-stall-mode'
+keeps them.  It is called for every record listed, thousands at once:
+it must cost a lookup, and return the same copy for the same record and
+state, so that records compare alike.")
+
+(defun drover--with-stall (record)
+  "Return RECORD as `drover-stall-function' gives it the watch of stalls.
+RECORD itself without the function, for a session of another host,
+whose owner watches it, or when the function fails."
+  (or (and drover-stall-function
+           (drover-session-p record)
+           (null (drover-session-host record))
+           (drover-with-reporting "stall watch"
+             (let ((watched (funcall drover-stall-function record)))
+               (and (drover-session-p watched) watched))))
+      record))
+
 (defun drover--whole-record (record)
   "Return RECORD, or a copy of it with the slots it lacks, nil.
 A record a backend made with an older drover, still running as this one
@@ -912,9 +941,10 @@ itself when within those, and of all the slots of a `drover-session'
 now (see `drover--whole-record'), its model named short (see
 `drover-model-short-name'), unless `drover-brief-function' gives
 it a brief (see `drover--briefed'), `drover-changes-function' what it
-changed (see `drover--with-changes') or the user chose otherwise of its
+changed (see `drover--with-changes'), the user chose otherwise of its
 notifications (see `drover--with-notify') or of its work left running
-\(see `drover--with-background-work')."
+\(see `drover--with-background-work'), or the watch of stalls tells of
+it (see `drover--with-stall')."
   (if (not (drover-session-p record))
       record
     (let* ((whole (drover--whole-record record))
@@ -981,9 +1011,10 @@ notifications (see `drover--with-notify') or of its work left running
                                 (plist-put (copy-sequence request) :summary (drover-bound-text summary))
                               request)))
                         requests))))
-      (drover--with-crash
-       (drover--with-background-work
-        (drover--with-notify (drover--with-changes (drover--briefed (or copy record)))))))))
+      (drover--with-stall
+       (drover--with-crash
+        (drover--with-background-work
+         (drover--with-notify (drover--with-changes (drover--briefed (or copy record))))))))))
 
 (defun drover-session-key (session)
   "Return the key of SESSION, unique across backends."
@@ -1035,9 +1066,12 @@ Its record is as that host last told it; see `drover-session-stale'."
   "Return non-nil when SESSION is a subagent whose turn ended, done or failed.
 Its reply, or its failure, went to its parent, whose turn goes on with
 it, whatever front end runs it: it needs nothing of the user, and its
-tree ranks as its parent's turn does."
+tree ranks as its parent's turn does.  A subagent shown failed for a
+command it runs past its timeout did not end (see
+`drover-session-overdue'): it needs the user."
   (and (drover-session-parent session)
        (memq (drover-session-status session) '(done failed))
+       (not (drover-session-overdue session))
        t))
 
 (defun drover-session-attention-p (session)
@@ -1049,16 +1083,29 @@ A subagent whose turn ended does not (see
 
 (defun drover-session-need-signature (session)
   "Return what tells how SESSION needs the user, a short string.
-Its status, and the kinds and summaries of its first requests: a
-notification of it is told again when this changes, and only then."
+Its status, the kinds and summaries of its first requests, and the
+command it runs past its timeout: a notification of it is told again
+when this changes, and only then."
   (string-limit
    (string-join (cons (symbol-name (drover-session-status session))
-                      (mapcar (lambda (request)
-                                (format "%s:%s" (plist-get request :kind)
-                                        (drover-bound-line (or (plist-get request :summary) "") 80)))
-                              (seq-take (drover-session-requests session) 4)))
+                      (append
+                       (mapcar (lambda (request)
+                                 (format "%s:%s" (plist-get request :kind)
+                                         (drover-bound-line (or (plist-get request :summary) "") 80)))
+                               (seq-take (drover-session-requests session) 4))
+                       (and (drover-session-overdue session)
+                            (list (concat "overdue:" (drover-bound-line (drover-session-overdue session) 80))))))
                 "|")
    400))
+
+(defun drover-notify-told-p (session)
+  "Return non-nil when SESSION, needing the user, is told on desktops and phones.
+That is when the user chose to be notified of it (see
+`drover-notify-p'), or when it needs the user for a command run past
+its timeout (see `drover-session-overdue'), which the watch of stalls
+tells whatever the choice."
+  (or (and (drover-session-overdue session) t)
+      (drover-notify-p session)))
 
 (defun drover-own-session-p (session)
   "Return non-nil when SESSION is of a backend of this host's own.
@@ -2214,6 +2261,28 @@ PROPERTIES is a plist of:
              it, or nil.  It must answer at once.  A front end showing
              a permission asks it what the permission is for (see
              `drover-pending-call').
+ :recorded-shell-calls
+             Function of an engine identifier and a time SINCE, or nil,
+             returning the shell commands the conversation runs that
+             were called with a timeout at SINCE or after, as
+             recorded (see `drover-recorded-shell-calls'): those still
+             running, in the
+             foreground or moved to the background as their timeout
+             passed, each a plist of :id, the command's or call's
+             identifier, :command, a line, :started, when the call
+             began, a float time, and :timeout, the seconds its call
+             gave or its harness's default.  Commands run in the
+             background from the start, and calls without a timeout of
+             their own, as subagents', are left out.  It must answer
+             at once.  The watch of stalls flags those run past their
+             timeouts (see `drover-stall-mode').
+ :shell-calls
+             Function of a session returning its shell commands as
+             :recorded-shell-calls returns a conversation's: from what
+             the front end knows itself, or from the engine's records
+             since its process started (see
+             `drover-recorded-shell-calls'): the records alone would
+             tell as running a command its process ended as it exited.
  :buffer-name
              Function of a title returning the name the backend gives
              a buffer of that title, as it names one (see
@@ -2646,6 +2715,13 @@ apply (see `drover-unsupported-reason')."
               (drover--operation-name operation)
               (if why (concat ": " why) ""))))))
 
+(defvar drover-mark-seen-functions nil
+  "Functions called with a session about to be marked seen, of any host.
+Whatever marks it: the user looking at it, a command, a peer's action
+performed here for the session of this host it names.
+What needed the user in it is seen with it, as the command the watch of
+stalls flagged (see `drover-stall-mode').")
+
 (defun drover-backend-call (session operation &rest arguments)
   "Call OPERATION of SESSION's backend with SESSION and ARGUMENTS.
 Signal a `user-error' when the backend does not implement it, or when
@@ -2655,7 +2731,8 @@ its :supports function says it does not apply to SESSION (see
     (user-error "%s" why))
   ;; Seen, whatever asks: what crashed its agent is seen too.
   (when (eq operation :mark-seen)
-    (drover--forget-crash session))
+    (drover--forget-crash session)
+    (drover-run-hook-reporting 'drover-mark-seen-functions session))
   (apply (drover-backend-property session operation) session arguments))
 
 (defun drover--start-backend (name)
@@ -3090,6 +3167,19 @@ leaves out work started before, as by a process gone since."
                             (turn (drover-with-reporting "recorded turn"
                                     (funcall function engine-id since))))
                   (and (plistp turn) turn)))
+              (drover--recording-backends engine))))
+
+(defun drover-recorded-shell-calls (engine engine-id &optional since)
+  "Return the shell commands ENGINE's conversation ENGINE-ID runs, as recorded.
+Those its calls gave a timeout, as the first backend recording ENGINE
+that tells returns them (see :recorded-shell-calls in
+`drover-register-backend'): SINCE, a float time, leaves out commands
+started before, as by a process gone since."
+  (when (and engine engine-id)
+    (seq-some (lambda (backend)
+                (when-let* ((function (drover-backend-property backend :recorded-shell-calls)))
+                  (drover-with-reporting "shell calls"
+                    (funcall function engine-id since))))
               (drover--recording-backends engine))))
 
 (defun drover-recorded-title (engine engine-id)

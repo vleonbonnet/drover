@@ -91,6 +91,7 @@ Emacs exit."
 
 ;; Nor ask a model how a repository works, but in the tests stubbing one.
 (defvar drover-repo-generate-function)
+(defvar drover-stall--unwatched)
 (setq drover-repo-generate-function (lambda (_prompt _system callback)
                                       (funcall callback (list :failure "no model in tests"))))
 
@@ -360,6 +361,7 @@ are given again; no notice is pending."
          (drover--archive-warned nil)
          (drover--notify-on nil)
          (drover--background-work-on nil)
+         (drover-stall--unwatched nil)
          (drover--asked-choices (make-hash-table :test #'equal))
          (drover--auto-bury-off nil)
          (drover--notices nil)

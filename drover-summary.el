@@ -165,15 +165,17 @@ variable `user-full-name' and its first word."
   :type '(repeat string)
   :group 'drover-summary)
 
-(defcustom drover-summary-tool-prompts '(drover-subagent-notice-prompt-p drover-wrap-up-prompt-p)
+(defcustom drover-summary-tool-prompts
+  '(drover-subagent-notice-prompt-p drover-wrap-up-prompt-p drover-stall-prompt-p)
   "The prompts tools send, which say how to work, not what the work is.
 Each is a regexp matching such a prompt, or a function of a prompt's
 text returning non-nil for one; a function not defined is skipped.  The
 model summarizing a turn such a prompt started reads that a tool sent
 it, not its text, as it reads the name of a command rather than what
 the command expanded to.  By default, drover's own: the prompt waking
-the parent of a subagent whose question waits, and the one asking a
-session to clean up before it is archived."
+the parent of a subagent whose question waits, the one asking a
+session to clean up before it is archived, and the one waking a
+session whose turn ended waiting on what nothing will tell it of."
   :type '(repeat (choice regexp function))
   :group 'drover-summary)
 
@@ -193,8 +195,10 @@ cancels the request when the summary is given up."
 (defun drover-summary--class (session)
   "Return how SESSION stands for its summary, or nil while it works.
 `ended' once its turn ended, `failed' or `waiting' for the user: a
-summary describes one of those, and goes once the session works again."
-  (pcase (drover-session-status session)
+summary describes one of those, and goes once the session works again.
+Its turn tells (see `drover-session-turn-status'), not a status a choice
+or the watch of stalls shows in its place."
+  (pcase (drover-session-turn-status session)
     ((or 'idle 'done) 'ended)
     ('failed 'failed)
     ('waiting 'waiting)))

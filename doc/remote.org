@@ -1349,7 +1349,7 @@ A piece of a session goes to another session in two ways (see design.org, [[file
 | request =schedule=, =tell= | =tell=: [{=key=, a session's key on its host, =host=, that host's name, false or none for one of the owner, =piece=, the text quoted from it, 20000 characters at most}], 20 sessions at most.  The owner tells each, once the prompt went, that its piece went to the prompt's session | act    |
 | request =schedule=, =handoff= | =handoff=: true beside =text=.  The owner keeps the prompt as written, and replaces its lines as the prompt goes, with the instruction it has then; a watch and a recurring prompt, in each copy they send                                                                  | act    |
 | request =items-set=, =session= | an item may give =session=, the session working on it: a link naming its host                                                                                                                                                                                              | act    |
-| record =turn=           | the status of the session's turn, when its =status= shows another, as =working= for work an ended turn left running (see [[*Notifications, as built][Notifications, as built]], =background-work=); left out otherwise                                                              | -      |
+| record =turn=           | the status of the session's turn, when its =status= shows another, as =working= for work an ended turn left running (see [[*Notifications, as built][Notifications, as built]], =background-work=), or for a command run past its timeout (=overdue=); left out otherwise                                                              | -      |
 
 =to= is =agent-session:ENGINE/ID= for a session of the owner, or =agent-session://HOST/ENGINE/ID=, =HOST= naming the host that runs it: the viewer's own name for one of its sessions.  The owner reads it with no =intern=: the engine must be one it knows by name.  A =HOST= that names the owner is left out; one that names a peer of the owner becomes that peer's name there.
 
@@ -1402,6 +1402,9 @@ The user chooses which sessions notify them as they come to need them (=!=, =dro
 | action =notify=    | args ={on: true or false}=, on the top of a tree, which the peer finds in its own index; the owner sets the choice (=drover-set-notify=) and answers at once    |
 | record =:background-work= | true when the user chose that work the session's ended turn left running keeps it working there; left out otherwise |
 | action =background-work=  | args ={on: true or false}=; the owner, which tells the session's status, sets the choice (=drover-set-background-work=) and answers at once |
+| record =:unwatched=       | true when the user took the session's conversation out of the owner's watch of stalls (see =doc/design.org=, Stalled sessions); left out otherwise |
+| record =:overdue=         | the shell command the session runs past its timeout, a line, while the owner shows it =failed= for it, the status of its turn in =turn=; left out otherwise.  Desktops and phones tell it whatever the choice of notifications |
+| action =stall-watch=      | args ={on: true or false}=; the owner, which watches its sessions, sets the choice (=drover-set-stall-watch=) and answers at once; told in =ops= of every session, with the capability =stall= |
 | =ops= =notify=     | told for every session of the owner's, which keeps a choice for each                                                                                           |
 | access             | =act= or =full=, as for =rename=                                                                                                                              |
 

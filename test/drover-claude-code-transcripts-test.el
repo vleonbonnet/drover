@@ -1010,6 +1010,46 @@ whose turn ended with work left is done, the work its background."
       (drover-claude-code-transcripts-test-scan)
       (should-not (drover-claude-code-transcripts-background "tasks")))))
 
+(ert-deftest drover-claude-code-transcripts-test-shell-calls ()
+  "The transcript tells the shell commands run with a timeout: moved past it, or in the foreground.
+A shell run in the background from the start has none, and a command
+started before SINCE is left out."
+  (drover-claude-code-transcripts-test-with
+    (let* ((project (expand-file-name "work/" home))
+           (start 1790000100.0)
+           (file (drover-fixture-claude "calls" project)))
+      (cl-flet ((call (time id input)
+                  (drover-fixture-line
+                   :parentUuid :null :isSidechain :false :type "assistant"
+                   :message (list :role "assistant" :model "claude-opus-5-5" :stop_reason "tool_use"
+                                  :content (vector (list :type "tool_use" :id id :name "Bash" :input input)))
+                   :uuid (format "calls-a%d" (truncate time)) :timestamp (drover-fixture-time time)
+                   :cwd project :sessionId "calls")))
+        (apply #'drover-fixture-claude-append file
+               (append (list (drover-fixture-claude-user "calls" project start "Build and check it")
+                             (call (+ start 1) "toolu_build" (list :command "make all" :description "Build all"))
+                             (drover-fixture-line
+                              :parentUuid :null :isSidechain :false :type "user"
+                              :message (list :role "user"
+                                             :content (vector (list :tool_use_id "toolu_build" :type "tool_result"
+                                                                    :content "moved to the background")))
+                              :toolUseResult (list :backgroundTaskId "bbuild001" :timedOutAfterMs 600000)
+                              :timestamp (drover-fixture-time (+ start 601)) :cwd project :sessionId "calls"))
+                       (drover-fixture-claude-launch "calls" project (+ start 610) "toolu_dev"
+                                                     :backgroundTaskId "bdev00001")
+                       (list (call (+ start 700) "toolu_check" (list :command "make check" :timeout 300000))))))
+      (drover-claude-code-transcripts-test-scan)
+      (should (equal (drover-claude-code-transcripts-shell-calls "calls")
+                     `((:id "bbuild001" :command "Build all" :started ,(+ start 1.0) :timeout 600.0)
+                       (:id "toolu_check" :command "make check" :started ,(+ start 700) :timeout 300.0))))
+      (should (equal (mapcar (lambda (call) (plist-get call :id))
+                             (drover-claude-code-transcripts-shell-calls "calls" (+ start 650)))
+                     '("toolu_check")))
+      ;; Any front end of the conversation asks the records.
+      (should (equal (mapcar (lambda (call) (plist-get call :id))
+                             (drover-recorded-shell-calls 'claude-code "calls" (+ start 650)))
+                     '("toolu_check"))))))
+
 (ert-deftest drover-claude-code-transcripts-test-retry-and-wait-kind ()
   "A turn the CLI retries a request of retries, as its transcript tells, until it goes on.
 A session waiting in another terminal asks what its live record tells,

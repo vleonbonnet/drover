@@ -103,7 +103,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
   (load "drover-core" nil t))
 
 ;; Drover does not require claude-code-ide, so this file compiles
@@ -378,6 +378,16 @@ for the buffer of every session they draw."
 (defun drover-claude-code-ide--buffer (session)
   "Return the live terminal of SESSION, or nil."
   (drover-claude-code-ide--token-buffer (drover-session-id session)))
+
+(defun drover-claude-code-ide--shell-calls (session)
+  "Return the shell commands the terminal of SESSION runs with a timeout.
+As its conversation's transcript tells them since the CLI's process
+started (see `drover-recorded-shell-calls').  The backend's :shell-calls."
+  (when-let* ((buffer (drover-claude-code-ide--buffer session)))
+    (with-current-buffer buffer
+      (when-let* ((id drover-claude-code-ide-session-id))
+        (let ((started (alist-get 'startedAt (drover-claude-code-pid-session (drover-claude-code-ide--pid)))))
+          (drover-recorded-shell-calls 'claude-code id (and (numberp started) (/ started 1000.0))))))))
 
 (defun drover-claude-code-ide--live-buffer (session)
   "Return the live terminal of SESSION, signalling a `user-error' when gone."
@@ -2098,6 +2108,7 @@ With several, the most recently used."
    :recap #'drover-claude-code-ide--recap
    :new #'drover-claude-code-ide--new
    :buffer #'drover-claude-code-ide--buffer
+   :shell-calls #'drover-claude-code-ide--shell-calls
    :close #'drover-claude-code-ide--close-session
    :runs-in-buffer t
    :rename #'drover-claude-code-ide--rename

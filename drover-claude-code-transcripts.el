@@ -558,14 +558,18 @@ after its <result> is the model's to read, and never looked into."
 (defun drover-claude-code-transcripts--tasks (beg end tasks)
   "Return TASKS with what the records between BEG and END tell of background work.
 TASKS, and the value, are the background tasks of the conversation not
-known to have ended, oldest first, as (ID :title TITLE :launched TIME):
-a subagent or a shell its agent started in the background, from the
-result of the call that started it, until a notification tells the
-task's end, with a status, or the subagent hands its report back.  A
-notification without a status comes while the task runs.  The newest
-`drover-claude-code-transcripts--task-limit' are kept."
-  (cl-flet ((start (id title time)
-              (setq tasks (append (assoc-delete-all id tasks) (list (list id :title title :launched time)))))
+known to have ended, oldest first, as (ID :title TITLE :launched TIME
+:timeout SECONDS): a subagent or a shell its agent started in the
+background, from the result of the call that started it, until a
+notification tells the task's end, with a status, or the subagent hands
+its report back; SECONDS, for a shell the CLI moved to the background
+as the timeout its call gave passed, at TIME, is that timeout, else
+nil.  A notification without a status comes while the task runs.  The
+newest `drover-claude-code-transcripts--task-limit' are kept."
+  (cl-flet ((start (id title time &optional timeout)
+              (setq tasks (append (assoc-delete-all id tasks)
+                                  (list (append (list id :title title :launched time)
+                                                (and timeout (list :timeout timeout)))))))
             (end (id) (setq tasks (assoc-delete-all id tasks))))
     (save-excursion
       (goto-char beg)
@@ -588,7 +592,9 @@ notification without a status comes while the task runs.  The newest
                                 (drover-claude-code-transcripts--tool-use-title
                                  use (point-min) (line-beginning-position)))
                            "background shell")
-                       time)))
+                       time
+                       (let ((timeout (alist-get 'timedOutAfterMs result)))
+                         (and (numberp timeout) (> timeout 0) (/ timeout 1000.0))))))
              ((and (drover-json-object-p result) (equal (alist-get 'status result) "async_launched")
                    (stringp (alist-get 'agentId result)))
               (start (alist-get 'agentId result)
@@ -1296,6 +1302,58 @@ report back."
                      (plist-get (cdr task) :title)))
               (drover-claude-code-transcripts--file-tasks file))))
 
+;; Claude Code's Bash runs a command in the foreground for the timeout
+;; its call gives, two minutes by default and ten at most, then moves it
+;; to the background, the call's result telling `timedOutAfterMs'; one
+;; the call runs in the background has no timeout.
+
+(defconst drover-claude-code-transcripts--bash-timeout 120
+  "Seconds Claude Code's Bash runs a command in the foreground by default.")
+
+(defconst drover-claude-code-transcripts--bash-timeout-limit 600
+  "Seconds at most Claude Code's Bash runs a command in the foreground.")
+
+(defun drover-claude-code-transcripts-shell-calls (id &optional since)
+  "Return the shell commands conversation ID runs that its calls gave a timeout.
+As its transcript tells them: the shells the CLI moved to the background
+as their timeouts passed, not known to have ended, at SINCE or after, a
+float time, when given (see `drover-claude-code-transcripts-background'),
+and the calls of Bash its newest turn waits on, in the foreground.
+Each a plist of :id, :command, :started and :timeout.  The backend's
+:recorded-shell-calls."
+  (when-let* ((file (drover-claude-code-transcripts--file id)))
+    (append
+     (seq-keep (lambda (task)
+                 (when-let* ((timeout (plist-get (cdr task) :timeout))
+                             (launched (plist-get (cdr task) :launched))
+                             ((or (null since)
+                                  (>= launched (- since drover-claude-code-transcripts--clock-slack)))))
+                   (list :id (car task) :command (plist-get (cdr task) :title)
+                         :started (- launched timeout) :timeout timeout)))
+               (drover-claude-code-transcripts--file-tasks file))
+     (seq-keep (lambda (call)
+                 (pcase-let ((`(,call-id ,name ,input ,time) call))
+                   (when (and (equal name "Bash") (numberp time) (listp input)
+                              (not (eq (alist-get 'run_in_background input) t))
+                              (or (null since) (>= time (- since drover-claude-code-transcripts--clock-slack))))
+                     (let ((timeout (alist-get 'timeout input)))
+                       (list :id call-id
+                             :command (drover-transcript-text (alist-get 'command input))
+                             :started time
+                             :timeout (if (and (numberp timeout) (> timeout 0))
+                                          (min (/ timeout 1000.0) drover-claude-code-transcripts--bash-timeout-limit)
+                                        drover-claude-code-transcripts--bash-timeout))))))
+               (drover-transcript-pending-calls file #'drover-claude-code-transcripts--fold-call)))))
+
+(defun drover-claude-code-transcripts--shell-calls (session)
+  "Return the shell commands SESSION runs that its calls gave a timeout.
+Of a conversation the CLI runs in another terminal or in the background,
+since its process started (see `drover-claude-code-transcripts-shell-calls');
+none of one no process runs.  The backend's :shell-calls."
+  (when-let* ((id (drover-session-engine-id session))
+              (agent (gethash id drover-claude-code-transcripts--agents)))
+    (drover-claude-code-transcripts-shell-calls id (plist-get agent :started))))
+
 (defun drover-claude-code-transcripts-retry (id)
   "Return the retry the turn of conversation ID waits for, or nil.
 A plist of :attempt, :at and :message, as its transcript tells it (see
@@ -1309,8 +1367,9 @@ after it."
 (defun drover-claude-code-transcripts--fold-call (record pending)
   "Return the calls waiting after RECORD, of a transcript, given PENDING.
 For `drover-transcript-pending-call': a tool's call of the assistant is
-added, one whose result came removed, and a prompt of the user ends
-them all, its turn being another."
+added, as (ID NAME INPUT TIME), TIME when it was recorded, one whose
+result came removed, and a prompt of the user ends them all, its turn
+being another."
   (let ((type (alist-get 'type record))
         (content (alist-get 'content (alist-get 'message record))))
     (cond
@@ -1318,7 +1377,9 @@ them all, its turn being another."
      ((and (equal type "assistant") (proper-list-p content))
       (dolist (part content)
         (when (and (consp part) (equal (alist-get 'type part) "tool_use") (stringp (alist-get 'id part)))
-          (push (list (alist-get 'id part) (alist-get 'name part) (alist-get 'input part)) pending)))
+          (push (list (alist-get 'id part) (alist-get 'name part) (alist-get 'input part)
+                      (drover-transcript-time (alist-get 'timestamp record)))
+                pending)))
       pending)
      ((and (equal type "user") (not (eq (alist-get 'isMeta record) t)))
       (let ((results (and (proper-list-p content)
@@ -1856,6 +1917,8 @@ The first time, note it: replies before count as seen (see
    :recorded-run #'drover-claude-code-transcripts--recorded-run
    :recorded-title #'drover-claude-code-transcripts--recorded-title
    :recorded-turn #'drover-claude-code-transcripts--recorded-turn
+   :recorded-shell-calls #'drover-claude-code-transcripts-shell-calls
+   :shell-calls #'drover-claude-code-transcripts--shell-calls
    :pending-call #'drover-claude-code-transcripts-pending-call
    :recorded-seen #'drover-claude-code-transcripts--recorded-seen
    :caches t

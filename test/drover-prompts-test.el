@@ -154,7 +154,8 @@ SINCE and UNTIL default to the period of the tests, a day from its base."
       (should (equal (drover-prompts-test-texts (drover-prompts-test-collect)) '("Mine to keep"))))))
 
 (ert-deftest drover-prompts-test-agents-left-out ()
-  "A prompt another agent sent through drover's tools, which names its sender, is left out; the user's quote of a session is kept."
+  "Prompts other agents or drover itself sent are left out; the user's quote of a session is kept.
+Another agent's names its sender first."
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
   (drover-prompts-test-with
     (let* ((db (drover-prompts-test-oc-db))
@@ -169,7 +170,10 @@ SINCE and UNTIL default to the period of the tests, a day from its base."
              db "msg_2" "ses_a" "user" (+ base 2) "From agent session \"Other\", not the user:\n\nAgain")
             (drover-prompts-test-oc-message
              db "msg_3" "ses_a" "user" (+ base 3)
-             "From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?"))
+             "From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?")
+            (require 'drover-stall)
+            (drover-prompts-test-oc-message db "msg_4" "ses_a" "user" (+ base 4)
+                                            (drover-stall-prompt "the Drone build")))
         (sqlite-close db))
       (should (equal (drover-prompts-test-texts (drover-prompts-test-collect))
                      '("From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?"))))))

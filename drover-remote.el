@@ -69,9 +69,10 @@
 (require 'drover-model)
 (require 'drover-query)
 (require 'drover-selection)
+(require 'drover-stall)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 48))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -364,7 +365,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain")
+    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -524,7 +525,11 @@ lists a session took, the tasks as it knows the sessions serving them;
 own (:then), each sent once the turn the one before it starts ended,
 which it schedules with it or not at all, and its jobs name the prompt
 a follower waits for the turn of (:fo of :w, see
-`drover-schedule-add-followers').  Told with them,
+`drover-schedule-add-followers'); \"stall\": it watches its sessions for
+stalls (see `drover-stall-mode'), its records telling the choice of each
+conversation (:unwatched) and a command run past its timeout
+\(:overdue), and keeps the choice for its peers (action `stall-watch').
+Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -1080,6 +1085,9 @@ identifier cannot travel."
         (put :notify (and (drover-session-notify record) t))
         ;; Kept here: this host tells whether its work left running keeps it working.
         (put :background-work (and (drover-session-background-work record) t))
+        ;; Kept here: this host watches its sessions for stalls.
+        (put :unwatched (and (drover-session-unwatched record) t))
+        (put :overdue (drover-remote--plain (drover-session-overdue record)))
         ;; What its turn tells, when that choice shows another status.
         (put :turn (and (drover-session-turn record) (symbol-name (drover-session-turn record))))
         ;; Found here, from its worktree and first prompt (see `drover-task').
@@ -1129,7 +1137,7 @@ greys out what its access forbids, and this host checks it again."
                  (and (drover-wrap-up-p record) "wrap-up")
                  ;; Its choices of notifications and of work left running,
                  ;; which this host keeps.
-                 "notify" "background-work"
+                 "notify" "background-work" "stall-watch"
                  (and (drover-supports-p record :fork-hidden) "fork")
                  (and (drover-supports-p record :compact) "compact")))
      (drover-remote--unrecorded-ops record))))
@@ -1326,6 +1334,8 @@ minus this host's.  Nil when DATA names no session."
         :changes (drover-remote--decode-totals (plist-get data :changes))
         :notify (eq (plist-get data :notify) t)
         :background-work (eq (plist-get data :background-work) t)
+        :unwatched (eq (plist-get data :unwatched) t)
+        :overdue (drover-remote--line (plist-get data :overdue))
         :turn (and (stringp (plist-get data :turn)) (drover-remote--status (plist-get data :turn)))
         :task-id (drover-remote--task-id (plist-get data :task))
         :brief-session (let ((story (plist-get data :brief-session)))
@@ -2406,7 +2416,7 @@ last drops the sessions it did not list."
 
 (defconst drover-remote--actions
   '("interrupt" "mark-seen" "archive" "unarchive" "delete" "rename" "answer" "send" "options"
-    "wrap-up" "notify" "background-work" "dismiss" "fork" "compact" "withdraw" "summarize")
+    "wrap-up" "notify" "background-work" "stall-watch" "dismiss" "fork" "compact" "withdraw" "summarize")
   "The actions on its sessions a host performs for its peers.")
 
 (defun drover-remote--note-ops (peer key data)
@@ -2839,6 +2849,7 @@ PENDING maps the owner's keys to the kinds asked, as
     (:send . "send") (:submit . "send")
     (:requests . "answer") (:answer . "answer") (:apply-options . "options")
     (:wrap-up . "wrap-up") (:set-notify . "notify") (:set-background-work . "background-work")
+    (:set-stall-watch . "stall-watch")
     (:dismiss . "dismiss") (:fork . "fork") (:fork-hidden . "fork") (:compact . "compact")
     (:edit-pending . "withdraw") (:summarize . "summarize"))
   "The operations of a peer's proxy forwarded to the owner, by action.
@@ -2857,6 +2868,7 @@ OBJECT is \"it\" or \"its sessions\", which the phrase ends with."
       ("wrap-up" (format "wrap %s up" object))
       ("notify" (format "keep a choice of notifications for %s" object))
       ("background-work" (format "keep a choice of %s work left running for %s" its object))
+      ("stall-watch" (format "keep a choice of watching %s for stalls" object))
       ("withdraw" (format "take back the prompts %s unsent" (if (equal object "it") "it holds" "they hold")))
       ("summarize" (format "summarize %s anew" object))
       (_ (format "%s %s" action object)))))
@@ -3751,7 +3763,7 @@ A string tells why they do not fit."
     (pcase action
       ("rename" (let ((title (drover-remote--line (plist-get args :title))))
                   (if title (list :title title) "no title")))
-      ((or "notify" "background-work")
+      ((or "notify" "background-work" "stall-watch")
        (if (memq (plist-get args :on) '(t :false))
            (list :on (eq (plist-get args :on) t))
          "neither on nor off"))
@@ -3983,6 +3995,7 @@ Nothing shows a window nor asks."
       ("rename" (drover-backend-call record :rename (plist-get args :title)) (then))
       ("notify" (drover-set-notify record (plist-get args :on)) (then))
       ("background-work" (drover-set-background-work record (plist-get args :on)) (then))
+      ("stall-watch" (drover-set-stall-watch record (plist-get args :on)) (then))
       ("send"
        (if (and (eq (plist-get args :pending) 'dismiss) (drover-pending-p record))
            ;; The requests go first, so that the prompt does not wait behind them.
@@ -7963,6 +7976,10 @@ See `drover-remote-ask'."
      :set-background-work (lambda (session on then else)
                             (drover-remote--act name "background-work" session
                                                 (list :on (if on t :false)) then else))
+     ;; The owner watches its sessions for stalls, and keeps the choice.
+     :set-stall-watch (lambda (session on then else)
+                        (drover-remote--act name "stall-watch" session
+                                            (list :on (if on t :false)) then else))
      :respond (lambda (session) (drover-remote--respond name session))
      ;; Asked here, as of a session of this host; the owner dismisses or queues.
      :check #'drover-pending-check

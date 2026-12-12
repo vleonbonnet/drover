@@ -150,6 +150,22 @@ Its notification goes once it no longer does."
                                       (drover-test-session "b" :status 'done :since (float-time))))
     (should (equal drover-notify-test--removed '("drover:fake:a")))))
 
+(ert-deftest drover-notify-test-overdue-told-unchosen ()
+  "A session running a command past its timeout is told, though not chosen, as overdue.
+Its record tells it as the watch of stalls gives it, not run here."
+  (let ((drover-stall-function nil))
+    (drover-notify-test-with (list (drover-test-session "a" :status 'working))
+      (drover-notify-test--change
+       (list (drover-test-session "a" :status 'failed :turn 'working :since (float-time)
+                                  :detail "Running past its 10 min timeout since 14:32: make test"
+                                  :overdue "Running past its 10 min timeout since 14:32: make test")))
+      (should (equal (drover-notify-test--told-ids) '("a")))
+      (should (equal (plist-get (car drover-notify-test--told) :body)
+                     "Overdue: Running past its 10 min timeout since 14:32: make test"))
+      ;; Seen, the command runs on: removed.
+      (drover-notify-test--change (list (drover-test-session "a" :status 'working)))
+      (should (equal drover-notify-test--removed '("drover:fake:a"))))))
+
 (ert-deftest drover-notify-test-requests ()
   "A request is told as such; another status replaces its notification."
   (drover-notify-test-with (list (drover-test-session "a" :status 'working))

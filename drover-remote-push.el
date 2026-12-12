@@ -302,11 +302,12 @@ Its status, and the kinds and summaries of its requests (see
   "Return the record of this host's session KEY when it needs the user, else nil.
 A session needing the user, as the desktop is told (see
 `drover-index-needing'), of this host's own backends, those it serves
-to peers, and notifying the user, as the user chose for its tree (see
-`drover-notify-p').  A session of another host is its owner's to push."
+to peers, and notifying the user, as the user chose for its tree, or
+running a command past its timeout (see `drover-notify-told-p').  A
+session of another host is its owner's to push."
   (when-let* ((record (drover-index-needing key))
               ((drover-own-session-p record))
-              ((drover-notify-p record)))
+              ((drover-notify-told-p record)))
     record))
 
 (defun drover-remote-push--follow (state keys)
