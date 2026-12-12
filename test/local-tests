@@ -503,6 +503,19 @@ drover-conversation-test-follow
 drover-conversation-test-long-lines
 drover-conversation-test-not-ascii
 drover-conversation-test-unread
+drover-drafts-test-agent-changes
+drover-drafts-test-agent-sends-what-was-approved
+drover-drafts-test-approved-by-prompt
+drover-drafts-test-approved-in-claude-code
+drover-drafts-test-create-and-keep
+drover-drafts-test-edit-buffer
+drover-drafts-test-email-new
+drover-drafts-test-email-reply
+drover-drafts-test-prompt-grammar
+drover-drafts-test-sent-from-its-host
+drover-drafts-test-slack-command
+drover-drafts-test-user-sends
+drover-drafts-test-where-it-goes
 drover-fanout-test-estimate
 drover-fanout-test-file-checked
 drover-fanout-test-last-choice-prefilled
@@ -1026,6 +1039,7 @@ drover-opencode-test-default-options
 drover-opencode-test-default-variant
 drover-opencode-test-deleted-noted
 drover-opencode-test-directory-action
+drover-opencode-test-drafts-edited-in-place
 drover-opencode-test-engine-registered
 drover-opencode-test-engine-unregistered
 drover-opencode-test-every-entry-in-order
