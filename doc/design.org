@@ -1027,6 +1027,18 @@ A session's totals show in its details and in the field =cost=, hidden by defaul
 
 Each host totals its own usage, priced as it prices it: a peer asks with the request =usage=, the capability of the same name, for a period and the dimensions it wants, and the owner answers rows of those, summed over the others, =drover-usage-remote-rows= at most, each checked and bounded as it comes (=drover-usage-decode-row=); the report asks each peer connected once a minute, sooner while it still reads its own, and a session of another host asks its host for each session's totals ever.  What a peer sent is kept in memory, as last received, and shows by host, as of then.
 
+** The turn a prompt started
+
+The usage is kept by session and day, which cannot tell what one turn cost.  =drover-turns-read= reads a conversation's turns again from what its engine records, for the prompts it is given, each by its time and text, or, of OpenCode, by its message's identifier, which an automation names (=msg_<automation>_<run>=):
+
+| Engine      | The prompt                                    | The turn's end                                 | Its steps                                       |
+|-------------+-----------------------------------------------+------------------------------------------------+-------------------------------------------------|
+| OpenCode    | the user's message, by identifier, else found | the next message =idle=                        | the assistant's messages between                |
+| Claude Code | the user's record, found                      | the next record =turn_duration=, or prompt     | the replies between, each message once          |
+| Codex       | the event =user_message=, found               | the next event =task_complete=, or prompt      | the counts of tokens between, a total once      |
+
+A prompt is found within two minutes before the time it was told it went and fifteen after, its opening alike, blanks and pasted text's tags aside, or by its time alone, within two minutes, when one of them tells no text.  A prompt sent while a turn ran joined it (=:joined=), and shares its steps; a turn with no end yet is =:open=.  The steps are priced as the usage prices them (=drover-usage--pricer=), included usage apart.  What the subagents the turn started cost is told apart, as =:work=: OpenCode's sessions under it made while it ran, their trees whole; Claude Code's transcripts beside the conversation begun while it ran.  A child session an automation starts for each run is the run's whole.  A transcript is halved down to the first prompt's time before it is read, so that a conversation of months costs a few reads of 64 kB before its period; then read in slices from timers.
+
 ** Measures
 
 =make bench-usage= writes OpenCode's database of 2500 sessions, 1000 at the top of their trees, 30 steps each of the size OpenCode keeps them, and 120 Claude Code transcripts, 20 of 2 MB, in batch:
