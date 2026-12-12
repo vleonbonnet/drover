@@ -55,7 +55,7 @@
 (require 'drover-ui)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 50))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-drafts-list "drover-remote-drafts" (key))
