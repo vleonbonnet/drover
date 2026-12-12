@@ -1353,7 +1353,7 @@ Runs missed while Emacs did not run, or while the machine slept, are never sent 
 | a number      | that one copy goes only when the latest missed run is at most that many seconds old |
 | =nil=         | no copy goes; the prompt waits for its next run                                     |
 
-A run whose copy before has not gone yet is skipped too, rather than stacked. A timer that fires up to two minutes late is on time. The list counts the runs skipped. The queue keeps the newest copies that went or failed, =drover-schedule-recurrence-keep= (5) of them, and removes the older ones.
+A run whose copy before has not gone yet is skipped too, rather than stacked. A timer that fires up to two minutes late is on time. The list counts the runs skipped. The queue keeps the newest copies that went or failed, =drover-schedule-recurrence-keep= (5) of them, and removes the older ones. A ledger keeps every delivery longer: each prompt the queue sent, failed or cancelled, each run a recurring prompt skipped, and each recurring prompt or watch that ended, one line of JSON each, in =schedule-runs.jsonl= of =drover-state-directory=. Past =drover-schedule-ledger-size= (4 MB) it starts a new file, and keeps the one before. A review of what prompts did over weeks reads it.
 
 =r= on a recurring prompt sends a copy now and keeps the schedule. =r= on one you cancelled has it recur again from its next run, with nothing caught up.
 

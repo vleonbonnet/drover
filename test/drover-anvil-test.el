@@ -530,6 +530,7 @@ noted in `drover-anvil-test-requested'."
             (should (equal (plist-get job :every) '(:days (1 2 3 4 5) :at (7 . 0))))
             (should (eq (plist-get job :hidden) t))
             (should (equal (plist-get job :by) "agent fake/me"))
+            (should (equal (plist-get job :by-link) "agent-session:opencode/ses_me"))
             (should (equal (plist-get job :link) "agent-session:opencode/ses_peer"))))
         ;; Its own session, though its turn runs: the prompt goes once it is over.
         (let ((answer (drover-anvil-test-json
@@ -564,7 +565,8 @@ noted in `drover-anvil-test-requested'."
         (should-error (drover-anvil--tool-schedule "fake/me" "" "in 1h"))
         (let ((anvil-server-request-meta nil))
           (let ((answer (drover-anvil-test-json (drover-anvil--tool-schedule "fake/me" "Hi" "in 1h"))))
-            (should (equal (plist-get (drover-schedule--job (alist-get 'id answer)) :by) "agent"))))
+            (should (equal (plist-get (drover-schedule--job (alist-get 'id answer)) :by) "agent"))
+            (should-not (plist-get (drover-schedule--job (alist-get 'id answer)) :by-link))))
         (should (length= (drover-schedule--jobs) 2))))))
 
 (ert-deftest drover-anvil-test-schedule-claude-code-caller ()

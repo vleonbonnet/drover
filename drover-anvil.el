@@ -2082,6 +2082,14 @@ events, the text is left for it to read."
   "Return how a prompt the session CALLER schedules names who scheduled it."
   (if caller (concat "agent " (drover-anvil--key-of caller)) "agent"))
 
+(defun drover-anvil--by-link (caller)
+  "Return the link of the conversation of the session CALLER, or nil.
+A prompt keeps it as :by-link, which names who scheduled it whatever
+key the session has later."
+  (when-let* ((record (and caller (drover-index-session caller)))
+              (conversation (drover-links-conversation record)))
+    (drover-links-link conversation)))
+
 (defun drover-anvil--tool-schedule (key prompt when &optional argument override)
   "Have drover send PROMPT to the session KEY later.
 Once, recurring, or after an event: WHEN tells when, as the user's own
@@ -2174,7 +2182,9 @@ call gives to act on work another session owns.  See
            (let ((job (condition-case err
                           (drover-quietly
                             (drover-schedule-for-session session when prompt
-                                                         (list :hidden t :by (drover-anvil--by caller))
+                                                         (append (list :hidden t :by (drover-anvil--by caller))
+                                                                 (when-let* ((link (drover-anvil--by-link caller)))
+                                                                   (list :by-link link)))
                                                          argument))
                         (error (drover-anvil--refuse-job id (drover-error-message err))
                                nil))))

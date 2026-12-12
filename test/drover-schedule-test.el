@@ -2054,6 +2054,87 @@ prompt or a delivery leading back to the queue would print it all again."
         (should (equal (car (drover-schedule-read-when)) '(:every (:interval 3600)))))
       (should (equal (car prompts) "Send when (no time zone Mars/Olympus_Mons here): ")))))
 
+;;;; The ledger of deliveries
+
+(defun drover-schedule-test-sent (job)
+  "Finish JOB's delivery as sent, as its session took it."
+  (let ((run (list :deadline (+ (float-time) 100))))
+    (puthash (plist-get job :id) run (drover-schedule--active))
+    (drover-schedule--finish job run 'sent)))
+
+(ert-deftest drover-schedule-test-ledger ()
+  "Each delivery, run skipped and end goes to the ledger, which outlives the queue's copies."
+  (drover-schedule-test-state
+    (let* ((drover-schedule-recurrence-keep 1)
+           (since (- (float-time) 60))
+           (once (drover-schedule-add (append (drover-schedule-test-target)
+                                              (list :by "agent fake/fixture"
+                                                    :by-link "agent-session:claude-code/fixture-session"))
+                                      (time-add (current-time) 3600) "check once"))
+           (job (drover-schedule-test-recurring '(:interval 1800) "package watch")))
+      (drover-schedule-test-sent once)
+      (drover-schedule-forget (plist-get once :id))
+      (dotimes (_ 3)
+        (drover-schedule-test-due job 1)
+        (drover-schedule-test-sent (car (drover-schedule-test-copies job))))
+      ;; Its copy not gone, the next run is skipped.
+      (drover-schedule-test-due job 1)
+      (drover-schedule-test-due job 1)
+      (drover-schedule-cancel job)
+      (should (length< (drover-schedule-test-copies job) 3))
+      (let ((entries (drover-schedule-ledger since (+ (float-time) 1))))
+        (should (equal (mapcar (lambda (entry) (list (plist-get entry :kind) (plist-get entry :status)
+                                                     (plist-get entry :count)))
+                               entries)
+                       '(("once" "sent" nil)
+                         ("copy" "sent" nil) ("copy" "sent" nil) ("copy" "sent" nil)
+                         ("recurring" "skipped" 1)
+                         ("recurring" "cancelled" nil))))
+        (let ((first (car entries)))
+          (should (equal (plist-get first :id) (plist-get once :id)))
+          (should (equal (plist-get first :series) (plist-get once :id)))
+          (should (equal (plist-get first :by-link) "agent-session:claude-code/fixture-session"))
+          (should (equal (plist-get first :by) "agent fake/fixture"))
+          (should (equal (plist-get first :prompt) "check once"))
+          (should (equal (plist-get first :link) "agent-session:claude-code/fixture-session"))
+          (should (numberp (plist-get first :sent))))
+        (dolist (entry (cdr entries))
+          (should (equal (plist-get entry :series) (plist-get job :id))))
+        (should (equal (plist-get (car (last entries)) :when) "every 30 minutes")))
+      (should-not (drover-schedule-ledger (+ (float-time) 1) (+ (float-time) 2))))))
+
+(ert-deftest drover-schedule-test-ledger-rotated ()
+  "Past its size the ledger starts a new file; both are read, a line that does not read left out."
+  (drover-schedule-test-state
+    (let ((drover-schedule-ledger-size 10)
+          (since (- (float-time) 60))
+          (first (drover-schedule-test-job))
+          (second (drover-schedule-test-job)))
+      (drover-schedule-test-sent first)
+      (drover-schedule-test-sent second)
+      (should (file-exists-p (concat (drover-schedule-ledger-file) ".1")))
+      (write-region "{\"t\": 1" nil (drover-schedule-ledger-file) t 'silent)
+      (should (equal (mapcar (lambda (entry) (plist-get entry :id))
+                             (drover-schedule-ledger since (+ (float-time) 1)))
+                     (list (plist-get first :id) (plist-get second :id)))))))
+
+(ert-deftest drover-schedule-test-ledger-watch-and-restart ()
+  "A watch's copies and its event called off are told; a submission Emacs stopped in, as interrupted."
+  (drover-schedule-test-state
+    (drover-schedule-test-with-restarts
+      (let* ((since (- (float-time) 60))
+             (waiting (drover-schedule-add-after-trigger (drover-schedule-test-target) 'emacs-restart "after it"))
+             (job (drover-schedule-test-job)))
+        (drover-schedule-fire-event 'emacs-restart "dismissed")
+        (should (eq (plist-get waiting :status) 'cancelled))
+        (setf (plist-get job :status) 'sending)
+        (drover-schedule--save)
+        (drover-schedule-test-reload)
+        (should (equal (mapcar (lambda (entry) (list (plist-get entry :id) (plist-get entry :status)))
+                               (drover-schedule-ledger since (+ (float-time) 1)))
+                       (list (list (plist-get waiting :id) "cancelled")
+                             (list (plist-get job :id) "interrupted"))))))))
+
 ;;;; Callers nobody watches
 
 (ert-deftest drover-schedule-test-when-text ()
