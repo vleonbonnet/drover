@@ -381,7 +381,8 @@ CHOICES are offered as those chosen last, and started as they are."
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (_prompt collection &rest _)
                      (push (all-completions "" collection) offered)
-                     (if (member "Start" (car offered)) "Start" "Remove attempt 3"))))
+                     (if (member "Start" (car offered)) "Start" "Remove attempt 3")))
+                  ((symbol-function 'drover-usage-estimate) #'ignore))
           (should (equal (drover-fanout--read-choices 'parallel "/tmp/" (append choices choices) 1 3 1 nil)
                          (append choices (list (car choices))))))))))
 

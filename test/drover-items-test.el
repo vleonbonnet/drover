@@ -507,41 +507,42 @@ ITEMS is a list of alists, as JSON objects arrive."
 Drover lists the newest of OpenCode's sessions alone: its service keeps
 the others, archived ones too, and finds them by identifier."
   (drover-items-test-with-tools
-    (let ((asked nil))
-      (drover-test-register-engine
-       'opencode :directory (lambda (id then else)
-                              (push id asked)
-                              (if (equal id "ses_old")
-                                  (funcall then "/work/")
-                                (funcall else (format "No OpenCode session %s: Not found (HTTP 404)" id)))))
-      (let ((why (drover-items-test-refusal
-                  '(((title . "Old") (status . "open") (link . "agent-session:opencode/ses_old"))
-                    ((title . "None") (status . "open") (link . "[[agent-session:opencode/ses_none][gone]]"))
-                    ((title . "Elsewhere") (status . "open") (link . "agent-session://farhost/opencode/ses_far"))))))
-        (should (string-search "#2 \"None\" link agent-session:opencode/ses_none names a session drover does not know: No OpenCode session ses_none: Not found (HTTP 404)" why))
-        ;; Another host's conversation, of no peer, is not asked of this host's engine.
-        (should (string-search "#3 \"Elsewhere\" link agent-session://farhost/opencode/ses_far names a session drover does not know" why))
-        (should-not (string-search "#1" why))
-        (should (equal (sort asked #'string<) '("ses_none" "ses_old"))))
-      ;; Known to its engine, it is kept.
-      (setq asked nil)
-      (let ((items (drover-items-test-items
-                    (drover-items-test-set '(((title . "Old") (status . "open") (link . "agent-session:opencode/ses_old")))))))
-        (should (equal asked '("ses_old")))
-        (should (equal (alist-get 'link (alist-get 1 items)) "[[agent-session:opencode/ses_old]]")))
-      ;; The service answers later, as OpenCode's does: the check waits for it, Emacs not.
-      (drover-test-register-engine
-       'opencode :directory (lambda (id _then else)
-                              (run-at-time 0.01 nil else (format "No OpenCode session %s" id))))
-      (let ((checked nil))
-        (drover-items-check (drover-index-session '(fake . "me"))
-                            '((:index 1 :title "Later" :status "open" :link "agent-session:opencode/ses_later"))
-                            (lambda (result) (setq checked result)))
-        (should-not checked)
-        (with-timeout (5 (error "Not checked in time"))
-          (while (not checked) (accept-process-output nil 0.01)))
-        (should (equal (cdr checked)
-                       '("#1 \"Later\" link agent-session:opencode/ses_later names a session drover does not know: No OpenCode session ses_later")))))))
+    (drover-test-with-engines
+      (let ((asked nil))
+        (drover-test-register-engine
+         'opencode :directory (lambda (id then else)
+                                (push id asked)
+                                (if (equal id "ses_old")
+                                    (funcall then "/work/")
+                                  (funcall else (format "No OpenCode session %s: Not found (HTTP 404)" id)))))
+        (let ((why (drover-items-test-refusal
+                    '(((title . "Old") (status . "open") (link . "agent-session:opencode/ses_old"))
+                      ((title . "None") (status . "open") (link . "[[agent-session:opencode/ses_none][gone]]"))
+                      ((title . "Elsewhere") (status . "open") (link . "agent-session://farhost/opencode/ses_far"))))))
+          (should (string-search "#2 \"None\" link agent-session:opencode/ses_none names a session drover does not know: No OpenCode session ses_none: Not found (HTTP 404)" why))
+          ;; Another host's conversation, of no peer, is not asked of this host's engine.
+          (should (string-search "#3 \"Elsewhere\" link agent-session://farhost/opencode/ses_far names a session drover does not know" why))
+          (should-not (string-search "#1" why))
+          (should (equal (sort asked #'string<) '("ses_none" "ses_old"))))
+        ;; Known to its engine, it is kept.
+        (setq asked nil)
+        (let ((items (drover-items-test-items
+                      (drover-items-test-set '(((title . "Old") (status . "open") (link . "agent-session:opencode/ses_old")))))))
+          (should (equal asked '("ses_old")))
+          (should (equal (alist-get 'link (alist-get 1 items)) "[[agent-session:opencode/ses_old]]")))
+        ;; The service answers later, as OpenCode's does: the check waits for it, Emacs not.
+        (drover-test-register-engine
+         'opencode :directory (lambda (id _then else)
+                                (run-at-time 0.01 nil else (format "No OpenCode session %s" id))))
+        (let ((checked nil))
+          (drover-items-check (drover-index-session '(fake . "me"))
+                              '((:index 1 :title "Later" :status "open" :link "agent-session:opencode/ses_later"))
+                              (lambda (result) (setq checked result)))
+          (should-not checked)
+          (with-timeout (5 (error "Not checked in time"))
+            (while (not checked) (accept-process-output nil 0.01)))
+          (should (equal (cdr checked)
+                         '("#1 \"Later\" link agent-session:opencode/ses_later names a session drover does not know: No OpenCode session ses_later"))))))))
 
 (ert-deftest drover-items-test-links ()
   "A link that cannot be what it says is refused, each item named; web links and none pass."

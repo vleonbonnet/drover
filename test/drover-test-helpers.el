@@ -95,10 +95,13 @@ Emacs exit."
                                       (funcall callback (list :failure "no model in tests"))))
 
 ;; Nor the conversations the engines recorded: their homes are empty
-;; directories, but in the tests binding others.
+;; directories, but in the tests binding others.  OpenCode's database
+;; too, which XDG_DATA_HOME may otherwise place.
+(defvar drover-opencode-database)
 (let ((home (drover-test-temporary-file "drover-test-home" t)))
   (setopt drover-claude-code-home (expand-file-name "claude" home)
           drover-codex-home (expand-file-name "codex" home)
+          drover-opencode-database (expand-file-name "opencode/opencode.db" home)
           drover-claude-code-agents-interval nil))
 
 ;;;; The fake backend
@@ -258,9 +261,15 @@ sessions as reported."
   (setq drover-test-sessions sessions)
   (drover-backend-changed 'fake))
 
-(defmacro drover-test-with-backend (sessions &rest body)
-  "Run BODY with the fake backend alone registered, serving SESSIONS."
-  (declare (indent 1) (debug t))
+(defmacro drover-test-with-core (&rest body)
+  "Run BODY with drover's core state fresh, no backend registered.
+What drover notes of sessions as it runs starts empty: the index, the
+activity it sorts by, the sessions seen, interrupted, aged or crashed,
+the fetches, the archive and the notices, and the change and bulk jobs,
+whose timers are cancelled afterwards.  Every test of the core runs in
+it, through `drover-test-with-backend' or a backend's own macro, so that
+none sees what another left.  Options stay as they are."
+  (declare (indent 0) (debug t))
   `(let ((drover--backends nil)
          (drover--started nil)
          (drover--running nil)
@@ -275,8 +284,6 @@ sessions as reported."
          (drover--interrupted (make-hash-table :test #'equal))
          (drover--aged (make-hash-table :test #'eq))
          (drover--crashes (make-hash-table :test #'equal))
-         (drover-history-days nil)
-         (drover-sort-activity-tolerance 60)
          (drover-changed-hook nil)
          (drover-start-hook nil)
          (drover--closing nil)
@@ -284,16 +291,7 @@ sessions as reported."
          (drover--closing-deferred nil)
          (drover--closing-restored t)
          (drover--closing-written 'unread)
-         (drover-show-subagents 'active)
-         (drover-filter nil)
-         ;; Not the defaults: most tests read the groups of statuses and
-         ;; the order of urgency, and say so here once.
-         (drover-group-by 'status)
-         (drover-sort-by 'urgency)
-         (drover-sort-descending nil)
-         (drover-show-history nil)
          (drover--history nil)
-         (drover-show-archived nil)
          (drover--archived nil)
          (drover--fetched-serial 0)
          (drover--fetch-generations nil)
@@ -309,25 +307,44 @@ sessions as reported."
          (drover--bulk-timer nil)
          (drover--bulk-due nil)
          (drover--notify-on (make-hash-table :test #'equal))
-         (drover--notices nil)
-         (drover-test-sessions ,sessions)
-         (drover-test-calls nil)
-         (drover-test-backend-engines '(fake))
-         (drover-test-create-error nil)
-         (drover-test-check-result 'fake-token)
-         (drover-test-options nil)
-         (drover-test-prefetched nil)
-         (drover-test-recaps nil)
-         (drover-test-recap-calls nil)
-         (drover-test-recap-later nil)
-         (drover-test-recap-pending nil)
-         (drover-test-settable nil))
+         (drover--notices nil))
      (unwind-protect
-         (progn (drover-test-register) ,@body)
+         (progn ,@body)
        (when (timerp drover--change-timer)
          (cancel-timer drover--change-timer))
        (when (timerp drover--bulk-timer)
          (cancel-timer drover--bulk-timer)))))
+
+(defmacro drover-test-with-backend (sessions &rest body)
+  "Run BODY with the fake backend alone registered, serving SESSIONS.
+Drover's core state is fresh (`drover-test-with-core')."
+  (declare (indent 1) (debug t))
+  `(drover-test-with-core
+     (let ((drover-history-days nil)
+           (drover-sort-activity-tolerance 60)
+           (drover-show-subagents 'active)
+           (drover-filter nil)
+           ;; Not the defaults: most tests read the groups of statuses and
+           ;; the order of urgency, and say so here once.
+           (drover-group-by 'status)
+           (drover-sort-by 'urgency)
+           (drover-sort-descending nil)
+           (drover-show-history nil)
+           (drover-show-archived nil)
+           (drover-test-sessions ,sessions)
+           (drover-test-calls nil)
+           (drover-test-backend-engines '(fake))
+           (drover-test-create-error nil)
+           (drover-test-check-result 'fake-token)
+           (drover-test-options nil)
+           (drover-test-prefetched nil)
+           (drover-test-recaps nil)
+           (drover-test-recap-calls nil)
+           (drover-test-recap-later nil)
+           (drover-test-recap-pending nil)
+           (drover-test-settable nil))
+       (drover-test-register)
+       ,@body)))
 
 ;;;; Drover's state
 
@@ -710,7 +727,10 @@ No garbage is collected meanwhile, the weak tables printing whole too."
   "Return what drover keeps, as (NAME . OBJECT).
 Those are the values of the variables `drover-test-kept-regexp' matches,
 global and local to any buffer, the timers running functions other than
-Emacs's own, and the filters, sentinels and properties of processes."
+Emacs's own, and the filters, sentinels and properties of processes.
+Garbage is collected first: a weak table then holds only what something
+else keeps, not what tests run before left behind."
+  (garbage-collect)
   (let ((kept nil))
     (mapatoms (lambda (symbol)
                 (when (and (boundp symbol)

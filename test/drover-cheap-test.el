@@ -808,6 +808,10 @@ models listed, or an `opencode-error'.  Nil lists Reaver's models.")
 (defvar drover-cheap-test-reads nil
   "The directories whose models the stubbed service was asked, newest first.")
 
+(defconst drover-cheap-test-oc (expand-file-name "/oc/")
+  "The service's configuration directory, /oc/, as this system names it.
+On Windows, with its drive.")
+
 (defvar drover-cheap-test-timers nil
   "The timers the code under test started, newest first, never run but by the test.")
 
@@ -948,7 +952,7 @@ kept in `drover-cheap-test-timers', for the test to run."
                              '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna"))))
         (should (equal (list (opencode-error-tag error) drover-cheap-test-reads)
                        (list (opencode-error-tag error)
-                             (and (equal (opencode-error-tag error) "ModelNotFoundError") '("/oc/")))))
+                             (and (equal (opencode-error-tag error) "ModelNotFoundError") (list drover-cheap-test-oc)))))
         (should-not drover-cheap-test-timers)
         (should (equal results '((:text "feat: add it" :model "ai-gateway-openai/gpt-6-luna" :name "gpt-6-luna"))))))))
 
@@ -994,11 +998,11 @@ kept in `drover-cheap-test-timers', for the test to run."
           (if (= (cl-incf asked) 1) (drover-cheap-test-error "ModelNotFoundError" 404) "feat: add it"))
       (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
       ;; The location of the service's configuration, where generations run.
-      (should (equal drover-cheap-test-reads '("/oc/")))
+      (should (equal drover-cheap-test-reads (list drover-cheap-test-oc)))
       (should (length= drover-cheap-test-timers 1))
       (should-not results)
       (drover-cheap-test-fire)
-      (should (equal drover-cheap-test-reads '("/oc/" "/oc/")))
+      (should (equal drover-cheap-test-reads (list drover-cheap-test-oc drover-cheap-test-oc)))
       (should-not drover-cheap-test-timers)
       (should (equal (drover-cheap-test-asked-models)
                      '("github-copilot/claude-haiku-5.5" "github-copilot/claude-haiku-5.5")))
@@ -1016,7 +1020,7 @@ kept in `drover-cheap-test-timers', for the test to run."
         (should (length= drover-cheap-test-timers 1))
         (sleep-for 0.1)
         (drover-cheap-test-fire))
-      (should (equal drover-cheap-test-reads '("/oc/" "/oc/")))
+      (should (equal drover-cheap-test-reads (list drover-cheap-test-oc drover-cheap-test-oc)))
       (should-not drover-cheap-test-timers)
       (should (equal (drover-cheap-test-asked-models)
                      '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna"
@@ -1031,7 +1035,7 @@ kept in `drover-cheap-test-timers', for the test to run."
               (drover-cheap-test-error "ModelNotFoundError" 404)
             "feat: add it"))
       (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
-      (should (equal drover-cheap-test-reads '("/oc/")))
+      (should (equal drover-cheap-test-reads (list drover-cheap-test-oc)))
       (should (equal (drover-cheap-test-asked-models)
                      '("github-copilot/claude-haiku-5.5" "github-copilot/claude-haiku-5.5"
                        "ai-gateway-openai/gpt-6-luna")))
@@ -1046,7 +1050,7 @@ kept in `drover-cheap-test-timers', for the test to run."
               (drover-cheap-test-error "ModelNotFoundError" 404)
             "feat: add it"))
       (drover-cheap-generate "Changes" nil (lambda (result) (push result results)))
-      (should (equal drover-cheap-test-reads '("/oc/")))
+      (should (equal drover-cheap-test-reads (list drover-cheap-test-oc)))
       (should (equal (drover-cheap-test-asked-models)
                      '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna")))
       (should (equal (plist-get (car results) :model) "ai-gateway-openai/gpt-6-luna")))))
@@ -1061,7 +1065,7 @@ kept in `drover-cheap-test-timers', for the test to run."
         (should (length= drover-cheap-test-timers 1))
         (funcall cancel)
         (drover-cheap-test-fire)
-        (should (equal drover-cheap-test-reads '("/oc/")))
+        (should (equal drover-cheap-test-reads (list drover-cheap-test-oc)))
         (should (length= drover-cheap-test-asked 1))
         (should-not results)))))
 

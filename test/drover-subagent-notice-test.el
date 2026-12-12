@@ -268,3 +268,6 @@
     (drover-subagent-notice-test-change
      (list (drover-subagent-notice-test-parent) (drover-subagent-notice-test-child)))
     (should (length= (drover-subagent-notice-test-notices) 1))))
+
+(provide 'drover-subagent-notice-test)
+;;; drover-subagent-notice-test.el ends here
