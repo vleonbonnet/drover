@@ -799,6 +799,26 @@ A task belongs to the host running its sessions, =DROVER_HOST=: =C-u C-' n= star
       :branch-prefix "val.leon/"))))
 #+end_src
 
+* Drafts of messages
+
+An agent never sends a Slack message or an email itself: it writes a draft with the tool =drover-draft-create= (see [[*Agents][Agents]]), and drover keeps it for the session, numbered #1, #2… in =drafts.eld= of =drover-state-directory=.  You read and edit the draft where the session shows:
+
+- in an OpenCode buffer, under the call that wrote it: its text is editable in place, the rest of the transcript read-only; your edits are kept as you leave the text, or after a second idle;
+- in the side list (=*=), above the session's items, for every harness, Claude Code in a terminal among them, whose terminal also prints the draft;
+- in a buffer of its own, =C-c '= on it (=drover-drafts-edit=): =C-x C-s= keeps the text, =C-c '= keeps it and closes, =C-c C-k= closes.
+
+On a draft, =C-c C-c= sends it now, as it stands, and tells the session how it went; =C-c C-a= approves it, which locks it against the agent, for the agent to send with =drover-draft-send=, or withdraws the approval; =C-c C-k= discards it.  A prompt whose first line says only =send #3=, =post #3 and #4=, =send= or =go ahead= approves the drafts it names, =send= and =go ahead= the one draft waiting.  =drover-draft-send= refuses a draft you did not approve, and sends the text as it stands then, your edits included.  While you edit a draft and have not kept your edits, the agent cannot change it; once you changed it, the agent must read it again before it changes it.
+
+| Option                             | What it does                                                                                                         |
+|------------------------------------+----------------------------------------------------------------------------------------------------------------------|
+| =drover-drafts-hosts=              | the host each kind of draft goes from, such as =((slack . "reaver"))= on hosts without your Slack                    |
+| =drover-drafts-slack-command=      | the command posting a Slack message, such as slack-mcp's =send=; nil on a host without Slack                          |
+| =drover-drafts-senders=            | the function sending each kind; email goes through mu4e (=drover-drafts-mail-send=)                                   |
+| =drover-drafts-mail-hooks-left-out= | the functions of =message-sent-hook= not run as a draft is sent, such as one asking you to capture the message in Org |
+| =drover-drafts-mail-cite=          | whether a reply cites the message it replies to                                                                      |
+
+A reply by email goes to all the recipients of the message it replies to, in its thread, from the mu4e context that message came to, which is restored afterwards; its outcome is the message's =mu4e:msgid:= link.  The drafts of a session of another host are read and acted on there, and a draft goes from the host its kind goes from (see [[*Other hosts][Other hosts]]).
+
 * The items of a session
 
 A long session collects items: actions, decisions, follow-ups.  Its agent gives their list to drover with the tool =drover-session-items-set= (see [[*Agents][Agents]]), instead of printing it in the conversation, where a compaction can lose it.  Drover keeps the list of each conversation in =items.eld= of =drover-state-directory=.  It writes the file as the list changes, so the list survives a restart or a crash of Emacs.  A list holds every item its agent gives, however many: nothing counts the items of a list, and no item makes room for another.  Drover bounds each text only: a title to 200 characters, a next step to 300, a note to 20 lines and 2000 characters, a link to 1000.
@@ -998,6 +1018,23 @@ The row is drawn again at once, the icon of the place after its status, and poin
 =C-' "= on rows of the table quotes their items as the side list does (see [[*Quoting items][Quoting items]]): each item whole, whatever the renderer drew of its row, and whatever part of the rows the region holds.
 
 In a Claude Code terminal, a hook shows the table (see [[*The items hook of Claude Code][The items hook of Claude Code]]).  The terminal shows the list as the call kept it, once: it is not drawn again as the list changes.  That table is a message of Claude Code, which takes no key: say where its items go in the side list (=*=), which shows the list of the session you are on, and apply there.
+
+*** The drafts hook of Claude Code
+
+The hook program =etc/drover-drafts-hook.mjs= prints a draft an agent wrote in a Claude Code terminal, with how to act on it in Emacs, and needs Node.js alone.  The notice hook (see [[*Notices][Notices]]) writes down the prompts typed there that approve drafts, for drover to read.
+
+#+begin_src json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__anvil-tools__drover-draft-create|mcp__anvil-tools__drover-draft-update",
+        "hooks": [{"type": "command", "command": "node ~/.emacs.d/elpaca/sources/drover/etc/drover-drafts-hook.mjs", "timeout": 10}]
+      }
+    ]
+  }
+}
+#+end_src
 
 *** The items hook of Claude Code
 
@@ -1615,7 +1652,7 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 
 * Agents
 
-=drover-anvil= gives agents, through [[https://github.com/zawatton/anvil.el][Anvil]]'s MCP server in your Emacs, the sessions you have, of every harness and host: they list and read them, start sessions, fork them and prompt them, start the tasks of Org headings, wait for their turns to end, answer their questions, interrupt and archive them, keep the lists of their items, and read the prompts you sent.  =drover-anvil-enable= registers the tools with Anvil:
+=drover-anvil= gives agents, through [[https://github.com/zawatton/anvil.el][Anvil]]'s MCP server in your Emacs, the sessions you have, of every harness and host: they list and read them, start sessions, fork them and prompt them, start the tasks of Org headings, wait for their turns to end, answer their questions, interrupt and archive them, keep the lists of their items, write drafts of messages for you to approve, and read the prompts you sent.  =drover-anvil-enable= registers the tools with Anvil:
 
 #+begin_src emacs-lisp
   (with-eval-after-load 'anvil
@@ -1641,6 +1678,11 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 | =drover-prompts=           | Returns the prompts you sent over a period, every host's, oldest first (see [[*Prompts][Prompts]])                                                           |
 | =drover-session-items-set= | Keeps the list of a session's items (=items=), the caller's by default (=key=); returns the list as kept, and =show=, whether drover shows it in the session's view (see below).  =review= is accepted and ignored |
 | =drover-session-items=     | Returns a session's list (=key=, the caller's by default): each item's number, title, status, link, next step, note, heading, sessions and where you said it goes |
+| =drover-draft-create=      | Writes a draft of a Slack message or an email for the caller's session, numbered by drover, which shows it to you (see [[*Drafts of messages][Drafts of messages]]) |
+| =drover-draft-update=      | Changes a draft's text or where it goes; refused once you approved it, while you edit it, or when you changed it since the agent read it   |
+| =drover-draft-get=, =-list= | Return the caller's drafts as they stand, your edits included                                                                                 |
+| =drover-draft-send=        | Sends a draft you approved, as it stands; returns its link, a Slack permalink or a =mu4e:msgid:= link                                       |
+| =drover-draft-discard=     | Discards a draft that should not go                                                                                                          |
 | =drover-job=               | Returns the answer of a job a tool answered with, for clients that cannot wait                                                                 |
 
 Agents may do everything the tools offer, on every session of every host, whoever started it and wherever it runs, but take over work another session owns (see [[*One owner per item][One owner per item]]).  Otherwise drover refuses only what cannot be done, such as a prompt to a session whose buffer holds a draft, or a directory that does not exist.  What a harness lets its agents call is that harness's permissions to say.  The caller is the session whose agent calls, as its client tells it: OpenCode names it in each call, and Claude Code records the conversation of the process that started Anvil's bridge (with an Anvil whose bridge binds =anvil-server-transport-pid=); a caller not told does the same, but for what needs to know it, such as following itself up.  No session waits for itself, for a session above it, whose turn waits for its own, nor for one waiting for it: such a wait would only end at its timeout.  Every call is logged in =anvil.log= of =drover-state-directory= (=drover-anvil-log-file=); a log that cannot be written is warned about, and the call goes on.  A prompt an agent schedules joins your queue, where you see and cancel it, and is delivered out of every window.  Agents start sessions of any harness starting sessions here or on a peer (with =drover-remote-mode=), OpenCode's by default, without showing them; a session of a peer is scheduled in that peer's queue, which reads the time with its own clock and events.
