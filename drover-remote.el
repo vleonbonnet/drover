@@ -114,6 +114,9 @@
 (declare-function drover-remote-items-follow "drover-remote-items" (peer))
 (declare-function drover-remote-handoff-answer "drover-remote-handoff" (state peer message reply))
 (declare-function drover-remote-owners-answer "drover-remote-owners" (peer message reply))
+(declare-function drover-remote-drafts-answer "drover-remote-drafts" (state peer connection message reply))
+(declare-function drover-remote-drafts-on-message "drover-remote-drafts" (peer message))
+(declare-function drover-remote-drafts-follow "drover-remote-drafts" (peer))
 (declare-function drover-remote-handoff-expand "drover-remote-handoff" (text))
 (declare-function drover-remote-schedule-answer "drover-remote-schedule"
                   (state peer connection key message reply))
@@ -365,7 +368,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall")
+    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -528,8 +531,13 @@ a follower waits for the turn of (:fo of :w, see
 `drover-schedule-add-followers'); \"stall\": it watches its sessions for
 stalls (see `drover-stall-mode'), its records telling the choice of each
 conversation (:unwatched) and a command run past its timeout
-\(:overdue), and keeps the choice for its peers (action `stall-watch').
-Told with them,
+\(:overdue), and keeps the choice for its peers (action `stall-watch');
+\"drafts\": it tells the drafts of messages its sessions' agents wrote
+\(request `drafts', each list as it changes in a message `drafts'),
+does what the peer's user does to one, editing, approving, discarding
+or sending it (`drafts-act'), and sends from here a draft written on
+the peer (`draft-deliver'), as a Slack message goes from the host whose
+Slack works (see `drover-remote-drafts').  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -1937,7 +1945,9 @@ lost with it."
       (drover-remote-goal-follow peer))
     (unless (eq (drover-remote--peer-granted peer) 'none)
       (require 'drover-remote-items)
-      (drover-remote-items-follow peer))
+      (drover-remote-items-follow peer)
+      (require 'drover-remote-drafts)
+      (drover-remote-drafts-follow peer))
     ;; Its queue, while this host's scheduling has a use for it.
     (when (and (featurep 'drover-schedule)
                (not (eq (drover-remote--peer-granted peer) 'none)))
@@ -7464,6 +7474,9 @@ here once listed, or told once started when the wait was stopped."
    ((equal type "items")
     (when (featurep 'drover-remote-items)
       (drover-remote-items-on-message peer message)))
+   ((equal type "drafts")
+    (when (featurep 'drover-remote-drafts)
+      (drover-remote-drafts-on-message peer message)))
    ((equal type "fg")
     (when (featurep 'drover-remote-push)
       (drover-remote-push-foreground peer (eq (plist-get message :on) t))))
@@ -7577,6 +7590,9 @@ message `chg'."
         ("owners"
          (require 'drover-remote-owners)
          (drover-remote-owners-answer peer message reply))
+        ((or "drafts" "drafts-act" "draft-deliver")
+         (require 'drover-remote-drafts)
+         (drover-remote-drafts-answer state peer connection message reply))
         ("cv" (drover-remote--on-cv connection key message reply))
         ("cvs" (drover-remote--on-cvs peer connection key message reply))
         ("dirs" (drover-remote--on-dirs peer message reply))

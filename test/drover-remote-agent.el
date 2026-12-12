@@ -118,6 +118,11 @@
 (defvar drover-remote-items-check-delay)
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
 (declare-function drover-items-set "drover-items" (session items))
+(declare-function drover-drafts-create "drover-drafts" (session kind to text))
+(declare-function drover-drafts--key "drover-drafts" (session))
+(declare-function drover-drafts-seen "drover-drafts" (key numbers))
+(declare-function drover-drafts-revise "drover-drafts" (key number to text))
+(declare-function drover-drafts-list-of "drover-drafts" (session))
 (declare-function drover-items-list-of "drover-items" (session))
 (declare-function drover-items-session-link "drover-items" (session))
 (declare-function drover-claude-code-notice-file "drover-claude-code" (id))
@@ -763,6 +768,20 @@ noted, and their cancellations."
   "Return VALUE, a plist parsed from JSON, with false as nil."
   (cl-loop for (k v) on value by #'cddr nconc (list k (if (eq v :false) nil v))))
 
+(defvar drover-drafts-senders)
+
+(defvar drover-remote-agent--drafts-sent nil
+  "The texts of the drafts the agent's test sender sent, newest first.")
+
+(defun drover-remote-agent--drafts-sender ()
+  "Have the agent send its drafts, and those of its peers, through a test sender.
+It keeps what it sent, and answers a link of its own."
+  (setq drover-drafts-senders
+        (list (cons 'slack (lambda (draft callback)
+                             (push (plist-get draft :text) drover-remote-agent--drafts-sent)
+                             (funcall callback (list :link (format "https://agent.slack.com/archives/C1/p%d"
+                                                                   (length drover-remote-agent--drafts-sent)))))))))
+
 (defun drover-remote-agent--command (_connection message reply)
   "Run MESSAGE, a command, and answer through REPLY."
   (setq drover-remote-agent--last-command (float-time))
@@ -990,6 +1009,43 @@ noted, and their cancellations."
        (let ((record (drover-index-session (cons 'fake (plist-get args :id)))))
          (drover-items-tell record (drover-items--key record)))
        (funcall reply (list :ok t)))
+      ("draft-create"
+       ;; A draft of session ID, as its agent writes it: a Slack message
+       ;; of TEXT to CHANNEL.  Its drafts are sent by the agent's test
+       ;; sender, which keeps what it sent (see "drafts-sent").
+       (require 'drover-drafts)
+       (drover-remote-agent--drafts-sender)
+       (drover-changed-now)
+       (let ((draft (drover-drafts-create (drover-index-session (cons 'fake (plist-get args :id)))
+                                          'slack (list :channel (plist-get args :channel))
+                                          (plist-get args :text))))
+         (funcall reply (list :n (plist-get draft :id)))))
+      ("draft-revise"
+       ;; The agent of session ID changes its draft N to TEXT.
+       (require 'drover-drafts)
+       (let ((key (drover-drafts--key (drover-index-session (cons 'fake (plist-get args :id))))))
+         (drover-drafts-seen key (list (plist-get args :n)))
+         (drover-drafts-revise key (plist-get args :n) nil (plist-get args :text))
+         (funcall reply (list :ok t))))
+      ("drafts"
+       ;; The drafts of session ID as it keeps them: each as
+       ;; [NUMBER STATUS TEXT BY].
+       (require 'drover-drafts)
+       (let ((list (drover-drafts-list-of (drover-index-session (cons 'fake (plist-get args :id))))))
+         (funcall reply
+                  (list :drafts (vconcat (mapcar (lambda (draft)
+                                                   (vector (plist-get draft :id) (symbol-name (plist-get draft :status))
+                                                           (plist-get draft :text) (symbol-name (plist-get draft :by))))
+                                                 (plist-get list :drafts)))
+                        :notices (vconcat (mapcar (lambda (notice) (plist-get notice :text))
+                                                  (drover-notices-pending
+                                                   (drover--conversation-key
+                                                    (drover-index-session (cons 'fake (plist-get args :id)))))))))))
+      ("drafts-sent"
+       ;; The texts the agent's test sender sent, oldest first.
+       (require 'drover-drafts)
+       (drover-remote-agent--drafts-sender)
+       (funcall reply (list :sent (vconcat (reverse drover-remote-agent--drafts-sent)))))
       ("items-set"
        ;; The list of session ID given ITEMS, as its agent gives them,
        ;; each [TITLE STATUS HEADING NUMBER], the last two when it has a

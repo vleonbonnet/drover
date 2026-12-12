@@ -898,7 +898,8 @@ ran."
 Then call CALLBACK.  OP is \"edit\" (:text), \"approve\",
 \"unapprove\", \"discard\", \"send\", \"editing\" (:token, :on) or
 \"prompt\" (:text).  The drafts of a session of another host are acted
-on there.  CALLBACK gets the draft, or (:failure MESSAGE)."
+on there.  CALLBACK gets the draft, (:prompt-approved NUMBERS) for a
+prompt, or (:failure MESSAGE)."
   (if (drover-drafts--there-p key)
       (if (require 'drover-remote-drafts nil t)
           (drover-remote-drafts-act key number op arguments callback)
@@ -912,7 +913,7 @@ on there.  CALLBACK gets the draft, or (:failure MESSAGE)."
           ("send" (drover-drafts-send key number 'user callback))
           ("editing" (drover-drafts-editing key number (plist-get arguments :token) (plist-get arguments :on))
            (funcall callback (drover-drafts-get key number)))
-          ("prompt" (funcall callback (list :approved (drover-drafts-approve-by-prompt key (plist-get arguments :text)))))
+          ("prompt" (funcall callback (list :prompt-approved (drover-drafts-approve-by-prompt key (plist-get arguments :text)))))
           (_ (funcall callback (list :failure (format "Unknown action %s" op)))))
       (error (funcall callback (list :failure (drover-error-message err)))))))
 
