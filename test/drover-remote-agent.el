@@ -42,7 +42,9 @@
 ;; terminals and shells are; opening a session without one starts one,
 ;; as a front end resuming a conversation would, displayed as front ends
 ;; display them.  DROVER_AGENT_UNSHARE is `drover-remote-unshare-delay',
-;; DROVER_AGENT_PERMISSIONS `drover-permissions-directory'.
+;; DROVER_AGENT_PERMISSIONS `drover-permissions-directory', and
+;; DROVER_AGENT_OPENCODE_DB `drover-opencode-database', by default a
+;; file of its directory that does not exist, never the user's.
 ;; DROVER_AGENT_HEARTBEAT, INTERVAL,TIMEOUT, is `drover-remote-heartbeat'.
 ;; With DROVER_AGENT_EVENTS set, it waits for its timers and processes
 ;; as Emacs's command loop does, through `read-event', which runs the
@@ -107,6 +109,7 @@
 (defvar drover-codex-home)
 (defvar drover-codex-history-days)
 (defvar drover-prompts-engines)
+(defvar drover-opencode-database)
 (defvar drover-summary-delay)
 (defvar drover-summary-catch-up)
 (defvar drover-summary-generate-function)
@@ -1606,6 +1609,9 @@ With DROVER_AGENT_EVENTS, as the command loop waits for input."
     (when-let* ((ledger (getenv "DROVER_AGENT_PERMISSIONS")))
       (require 'drover-permissions)
       (setq drover-permissions-directory ledger))
+    ;; Its OpenCode's database is the one a test made, never the user's.
+    (setopt drover-opencode-database (or (getenv "DROVER_AGENT_OPENCODE_DB")
+                                         (expand-file-name "no-opencode/opencode.db" dir)))
     (when-let* ((dial (getenv "DROVER_AGENT_DIAL")))
       (setq drover-remote-peers (mapcar (lambda (entry) (append entry (list :dial t :local dial)))
                                         drover-remote-peers)))
