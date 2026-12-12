@@ -162,6 +162,52 @@ defined here, and nothing is known yet of the agent's queue."
       (should (string-match-p "not connected"
                               (cadr (should-error (drover-schedule-session-target session) :type 'user-error)))))))
 
+(defun drover-remote-schedule-test-sent (id)
+  "Return the texts the agent submitted to its session ID, oldest first."
+  (seq-keep (lambda (call) (and (equal (aref call 0) "send") (equal (aref call 1) id) (aref call 2)))
+            (append (plist-get (drover-remote-test-command "calls") :calls) nil)))
+
+(ert-deftest drover-remote-schedule-test-chain-there ()
+  "A chain for a session there is kept there: the second prompt goes after the turn the first starts."
+  (drover-remote-schedule-test-with
+    (let* ((session (drover-remote-test-session "s1"))
+           (threads (drover-schedule-chain session '("/threads" "/turns"))))
+      ;; Kept there, not here; its session works, so neither went.
+      (should (equal (plist-get threads :host) "agent"))
+      (should-not (drover-schedule--jobs))
+      (let* ((views (drover-remote-schedule-test-views (lambda (view) (plist-get view :follows))))
+             (turns (seq-find (lambda (view) (plist-get view :follows)) views)))
+        (should (equal (plist-get turns :prompt) "/turns"))
+        (should (equal (drover-schedule-view-when turns) "after the turn /threads starts"))
+        (should (eq (drover-schedule-view-kind turns) 'turn))
+        (should-not (drover-remote-schedule-test-sent "s1"))
+        ;; Its turn ended: /threads goes, and /turns waits for the turn it starts.
+        (drover-remote-test-command "change" :ids ["s1"] :status "idle" :now t)
+        (should (drover-remote-test-wait (lambda () (drover-remote-schedule-test-sent "s1")) 30))
+        (drover-remote-test-wait (lambda () (eq (plist-get (drover-remote-schedule-test-view (plist-get threads :id))
+                                                           :status)
+                                                'sent))
+                                 20)
+        (drover-remote-test-command "change" :ids ["s1"] :status "idle" :now t)
+        (sleep-for 0.5)
+        (should (equal (drover-remote-schedule-test-sent "s1") '("/threads")))
+        (drover-remote-test-command "change" :ids ["s1"] :status "working" :now t)
+        (drover-remote-test-command "change" :ids ["s1"] :status "done" :now t)
+        (should (drover-remote-test-wait (lambda () (length= (drover-remote-schedule-test-sent "s1") 2)) 30))
+        (should (equal (drover-remote-schedule-test-sent "s1") '("/threads" "/turns")))
+        (drover-remote-test-wait (lambda () (eq (plist-get (drover-remote-schedule-test-view (plist-get turns :id))
+                                                           :status)
+                                                'sent))
+                                 20)
+        (should (eq (plist-get (drover-remote-schedule-test-view (plist-get turns :id)) :status) 'sent))
+        ;; A chain of no known shape is refused, nothing scheduled.
+        (pcase-let ((`(,_reply ,error)
+                     (drover-remote--wait (drover-remote--peer "agent")
+                                          (list :op "schedule" :id "viewer-chain-bad" :key (drover-remote--wire-key session)
+                                                :text "/threads" :w "when turn ends" :then "/turns")
+                                          10)))
+          (should (string-match-p "no known shape" error)))))))
+
 (ert-deftest drover-remote-schedule-test-shared-event ()
   "A prompt sent there offers to wait for what it names; the shared event, seen here, releases it there."
   (drover-remote-schedule-test-with

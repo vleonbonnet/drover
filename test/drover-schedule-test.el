@@ -1639,6 +1639,233 @@ backends does nothing."
           (should-not (drover-schedule--turn-waiting-p service))
           (should (drover-schedule--turn-waiting-p unloaded)))))))
 
+;;;; Chains: a prompt after the turn another starts
+
+(defmacro drover-schedule-test-chain (state &rest body)
+  "Run BODY with drover listing the fixture's session as STATE tells.
+STATE is a variable holding (STATUS SINCE): the status of the session,
+nil for a session drover does not list, and when it began.  The
+fixture's session is served with a buffer, which takes prompts.
+Starting drover's backends does nothing."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'drover-start) #'ignore)
+             ((symbol-function 'drover-known-sessions)
+              (lambda (&rest _)
+                (and (car ,state)
+                     (list (drover-test-session "fixture" :engine 'claude-code :engine-id "fixture-session"
+                                                :status (car ,state) :since (cadr ,state)))))))
+     (drover-schedule-test-session)
+     (drover-schedule-test-buffer)
+     ,@body))
+
+(defun drover-schedule-test-turn (state status)
+  "Have the session STATE describes be STATUS from now, and drover hear of it."
+  (setcar state status)
+  (setcar (cdr state) (float-time))
+  (drover-schedule--turn-check))
+
+(defun drover-schedule-test-go (job)
+  "Deliver JOB, due, as its timer would: submitted to the fixture's buffer.
+Return the text submitted, its front end not having answered yet."
+  (should (numberp (plist-get job :due)))
+  (drover-schedule--run (plist-get job :id))
+  (when-let* ((run (gethash (plist-get job :id) (drover-schedule--active))))
+    (drover-schedule--poll job run))
+  (should (eq (plist-get job :status) 'sending))
+  (nth 1 (car drover-schedule-test-submitted)))
+
+(defun drover-schedule-test-took ()
+  "Have the fixture's front end take the prompt submitted last."
+  (funcall (nth 2 (car drover-schedule-test-submitted))))
+
+(ert-deftest drover-schedule-test-chain-after-the-turn-started ()
+  "The second prompt goes once the turn the first starts ran and ended, never before."
+  (drover-schedule-test-state
+    (let ((state (list 'idle (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
+                                                                   '("/threads" "/turns") "when turn ends")))
+          ;; Idle: the first goes at once; the second waits for it.
+          (should (numberp (plist-get threads :due)))
+          (should (drover-schedule--turn-waiting-p turns))
+          (should (equal (plist-get turns :follows) (plist-get threads :id)))
+          (should (equal (drover-schedule--when turns) "after the turn /threads starts"))
+          (should (equal (drover-schedule-test-go threads) "/threads"))
+          ;; Submitted: the session idle still, the turn not reported yet.
+          (should (numberp (plist-get turns :went)))
+          (drover-schedule--turn-check)
+          (should (drover-schedule--turn-waiting-p turns))
+          (drover-schedule-test-took)
+          (should (eq (plist-get threads :status) 'sent))
+          (drover-schedule--turn-check)
+          (should (drover-schedule--turn-waiting-p turns))
+          ;; The turn of /threads runs, asks, then ends.
+          (drover-schedule-test-turn state 'working)
+          (should (numberp (plist-get turns :started)))
+          (drover-schedule-test-turn state 'waiting)
+          (should (drover-schedule--turn-waiting-p turns))
+          (should (length= drover-schedule-test-submitted 1))
+          (drover-schedule-test-turn state 'idle)
+          (should-not (drover-schedule--turn-waiting-p turns))
+          (should (equal (drover-schedule-test-go turns) "/turns"))
+          (drover-schedule-test-took)
+          (should (eq (plist-get turns :status) 'sent))
+          (should (equal (mapcar #'cadr drover-schedule-test-submitted) '("/turns" "/threads"))))))))
+
+(ert-deftest drover-schedule-test-chain-short-turn ()
+  "A turn too short to be seen running ends the wait once it ended unseen, never once seen alone."
+  (drover-schedule-test-state
+    (let ((state (list 'done (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
+                                                                   '("/threads" "/turns"))))
+          (drover-schedule-test-go threads)
+          ;; The turn before, seen meanwhile, tells nothing.
+          (drover-schedule-test-turn state 'idle)
+          (drover-schedule-test-took)
+          (drover-schedule--turn-check)
+          (should (drover-schedule--turn-waiting-p turns))
+          ;; Done since /threads went: its turn ran, unseen.
+          (drover-schedule-test-turn state 'done)
+          (should-not (drover-schedule--turn-waiting-p turns)))))))
+
+(ert-deftest drover-schedule-test-chain-after-a-running-turn ()
+  "A session at work gets the first prompt once its turn ended, the second after the turn that one starts."
+  (drover-schedule-test-state
+    (let ((state (list 'working (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
+                                                                   '("/threads" "/turns"))))
+          (should (drover-schedule--turn-waiting-p threads))
+          (should (drover-schedule--turn-waiting-p turns))
+          ;; The running turn is not the one /turns waits for.
+          (drover-schedule-test-turn state 'retrying)
+          (should (drover-schedule--turn-waiting-p threads))
+          (should-not (plist-get turns :started))
+          (drover-schedule-test-turn state 'idle)
+          (should-not (drover-schedule--turn-waiting-p threads))
+          (should (drover-schedule--turn-waiting-p turns))
+          (drover-schedule-test-go threads)
+          (drover-schedule-test-took)
+          (drover-schedule-test-turn state 'working)
+          (drover-schedule-test-turn state 'done)
+          (should-not (drover-schedule--turn-waiting-p turns))
+          (should (equal (drover-schedule-test-go turns) "/turns")))))))
+
+(ert-deftest drover-schedule-test-chain-turn-told-before-taken ()
+  "A turn the service tells before it answers the submission is the one the next prompt waits for."
+  (drover-schedule-test-state
+    (let ((state (list 'idle (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
+                                                                   '("/threads" "/turns"))))
+          (drover-schedule-test-go threads)
+          (drover-schedule-test-turn state 'working)
+          (should (numberp (plist-get turns :started)))
+          (drover-schedule-test-took)
+          (drover-schedule-test-turn state 'idle)
+          (should-not (drover-schedule--turn-waiting-p turns)))))))
+
+(ert-deftest drover-schedule-test-chain-through-restarts ()
+  "The chain is kept in the queue's file: before the first went, and while its turn runs."
+  (drover-schedule-test-state
+    (let ((state (list 'working (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (drover-schedule-add-chain (drover-schedule-test-target) '("/threads" "/turns"))
+        (cl-flet ((jobs () (let ((jobs (drover-schedule--jobs)))
+                             (list (seq-find (lambda (job) (equal (plist-get job :prompt) "/threads")) jobs)
+                                   (seq-find (lambda (job) (equal (plist-get job :prompt) "/turns")) jobs)))))
+          (drover-schedule-test-reload)
+          (pcase-let ((`(,threads ,turns) (jobs)))
+            (should (drover-schedule--turn-waiting-p threads))
+            (should (equal (plist-get turns :follows) (plist-get threads :id)))
+            (drover-schedule-test-turn state 'idle)
+            (drover-schedule-test-go threads)
+            (drover-schedule-test-took)
+            (drover-schedule-test-turn state 'working))
+          (drover-schedule-test-reload)
+          (pcase-let ((`(,threads ,turns) (jobs)))
+            (should (eq (plist-get threads :status) 'sent))
+            (should (numberp (plist-get turns :went)))
+            (should (numberp (plist-get turns :started)))
+            (should (drover-schedule--turn-waiting-p turns))
+            ;; The turn ended while Emacs did not run: restored, the prompt goes.
+            (setcar state 'idle)
+            (drover-schedule-test-reload)
+            (setq turns (cadr (jobs)))
+            (should-not (drover-schedule--turn-waiting-p turns))
+            (should (gethash (plist-get turns :id) (drover-schedule--timers)))))))))
+
+(ert-deftest drover-schedule-test-chain-cancelled ()
+  "Cancelling a prompt cancels those following it; one failing leaves them waiting for it."
+  (drover-schedule-test-state
+    (let ((state (list 'working (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (pcase-let ((`(,first ,second ,third)
+                     (drover-schedule-add-chain (drover-schedule-test-target) '("/threads" "/turns" "/wrap"))))
+          (should (equal (plist-get third :follows) (plist-get second :id)))
+          (should (equal (drover-schedule--when third) "after the turn /turns starts"))
+          (drover-schedule-cancel first)
+          (should (eq (plist-get second :status) 'cancelled))
+          (should (eq (plist-get third :status) 'cancelled))
+          (should (string-search "/threads" (plist-get second :error))))
+        (setcar state 'idle)
+        (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
+                                                                   '("/threads" "/turns"))))
+          (drover-schedule-test-go threads)
+          (funcall (nth 3 (car drover-schedule-test-submitted)) "refused" t)
+          (should (eq (plist-get threads :status) 'failed))
+          (drover-schedule-test-turn state 'working)
+          (drover-schedule-test-turn state 'idle)
+          (should (drover-schedule--turn-waiting-p turns))
+          (should-not (plist-get turns :started))
+          ;; Retried, it goes, and the next waits for its turn.
+          (drover-schedule-retry-job threads)
+          (drover-schedule-test-go threads)
+          (drover-schedule-test-took)
+          (drover-schedule-test-turn state 'working)
+          (drover-schedule-test-turn state 'idle)
+          (should-not (drover-schedule--turn-waiting-p turns)))
+        ;; A prompt waiting for an event, followed; the event called off.
+        (drover-schedule-define-trigger 'restart "Emacs restart" :request (lambda () "test:restart"))
+        (let* ((first (drover-schedule-add-after-trigger (drover-schedule-test-target) 'restart "/threads"))
+               (next (car (drover-schedule-add-followers first '("/turns")))))
+          (should (equal (drover-schedule--when next) "after the turn /threads starts"))
+          (drover-schedule-fire "test:restart" "dismissed")
+          (drover-schedule--turn-check)
+          (should (eq (plist-get next :status) 'cancelled)))))))
+
+(ert-deftest drover-schedule-test-chain-of-a-session ()
+  "A chain for a session goes out of every window, its commands run as the front end runs them."
+  (drover-schedule-test-state
+    (let ((state (list 'idle (- (float-time) 600)))
+          (ran nil)
+          (displayed nil))
+      (drover-schedule-test-chain state
+        (apply #'drover-register-backend 'fake
+               :commands (lambda (_session callback) (funcall callback '("threads" "turns")))
+               :command (lambda (session name arguments options)
+                          (push (list (drover-session-id session) name arguments) ran)
+                          (funcall (plist-get options :then)))
+               (alist-get 'fake drover--backends))
+        (let* ((drover-schedule-display-function (lambda (&rest _) (setq displayed t) (selected-window)))
+               (threads (drover-schedule-chain (drover-find 'fake "fixture") '("/threads" "/turns")))
+               (turns (seq-find (lambda (job) (plist-get job :follows)) (drover-schedule--jobs))))
+          (should (plist-get threads :hidden))
+          (should (plist-get turns :hidden))
+          (drover-schedule--run (plist-get threads :id))
+          (drover-schedule--poll threads (gethash (plist-get threads :id) (drover-schedule--active)))
+          (should (eq (plist-get threads :status) 'sent))
+          (drover-schedule-test-turn state 'working)
+          (drover-schedule-test-turn state 'idle)
+          (drover-schedule--run (plist-get turns :id))
+          (drover-schedule--poll turns (gethash (plist-get turns :id) (drover-schedule--active)))
+          (should (eq (plist-get turns :status) 'sent))
+          (should (equal ran '(("fixture" "turns" "") ("fixture" "threads" ""))))
+          (should-not drover-schedule-test-submitted)
+          (should-not displayed))
+        (should-error (drover-schedule-chain (drover-find 'fake "fixture") nil) :type 'user-error)))))
+
 ;;;; The list
 
 (ert-deftest drover-schedule-test-queue-view ()

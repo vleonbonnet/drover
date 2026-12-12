@@ -120,6 +120,7 @@
 (autoload 'drover-handoff-last-reply "drover-handoff" nil t)
 (autoload 'drover-handoff-quote-here "drover-handoff")
 (autoload 'drover-items "drover-items" nil t)
+(autoload 'drover-items-work-through "drover-items" nil t)
 (autoload 'drover-goal-list "drover-goal" nil t)
 (autoload 'drover-fanout "drover-fanout" nil t)
 (autoload 'drover-search "drover-search" nil t)
@@ -764,6 +765,7 @@ other lists."
   "<tab>" #'drover-build-and-go
   "h" #'drover-handoff
   "*" #'drover-items
+  "U" #'drover-items-work-through
   "E" #'drover-edit-pending-prompt
   "K" #'drover-interrupt
   "s" #'drover-mark-seen
@@ -2779,6 +2781,9 @@ key, then h, hands off as \\[universal-argument] after it does."
            ("." "Last answer" drover-prompt-last-answer
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'last-answer)))
            ("*" drover-items :description drover--dispatch-items-description)
+           ("U" "Work through" drover-items-work-through
+            :advice* drover--dispatch-in-list
+            :inapt-if-not (lambda () (drover-dispatch-session :submit)))
            ("O" "Open link" drover-prompt-open-link :if drover-dispatch-prompt-buffer-p
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'open-link)))]
           ["Session"

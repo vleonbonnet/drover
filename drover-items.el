@@ -142,6 +142,16 @@ heading the item has, and reports to nobody."
   :type 'string
   :group 'drover)
 
+(defcustom drover-items-work-through-prompts '("/threads" "/turns")
+  "The prompts `drover-items-work-through' sends a session, in order.
+The first has its agent hand drover the session's list of items, the
+next have it work through them; each goes once the turn the one before
+it starts ended.  A prompt beginning with a command of the session runs
+it, as typed.  By default the user's commands: /threads lists the
+items, /turns works through them, one a turn."
+  :type '(repeat string)
+  :group 'drover)
+
 (defcustom drover-items-destination-icons
   '((keep . "\U000F07D9")               ; nf-md-map_marker_outline
     (subagent . "\U000F167A")           ; nf-md-robot_outline
@@ -2926,6 +2936,7 @@ than the click it starts with, as in the sidebar."
   "<left>" #'drover-items-goes-previous
   "RET" #'drover-items-follow
   "C-c C-c" #'drover-items-apply
+  "U" #'drover-items-work-through
   "q" #'drover-items-quit
   "*" #'drover-items
   "g" #'revert-buffer
@@ -2954,6 +2965,9 @@ session, to a fork of the session, or is saved for later; one done or
 decided goes nowhere.  The icon of where it goes shows highlighted
 while the session is still to be told, which \\[drover-items-apply] does,
 asking where the heading of each item saved for later goes.
+\\[drover-items-work-through] has the session list its items, then work
+through them: it sends /threads, then /turns once the turn of /threads
+ended (see `drover-items-work-through-prompts').
 \\[magit-section-toggle] shows the details of an item under its line,
 \\[drover-items-follow] its heading, else opens its link, \\[revert-buffer] reads the
 headings again, and \\[drover-items-quit] hides the side list, the choices kept.
@@ -3036,6 +3050,20 @@ each change."
              (select-window (drover-items--show-side))))
           (window (drover-items--hide-side window))
           (t (drover-items--show-side)))))
+
+;;;###autoload
+(defun drover-items-work-through (session)
+  "Have SESSION list its items, then work through them.
+Send it the prompts of `drover-items-work-through-prompts', /threads
+then /turns by default, one after the other: the first once its running
+turn ended, at once when none runs, the next once the turn the first
+starts ended, whatever the session showed meanwhile, so that the side
+list shows the items between the two.  Both are scheduled prompts (see
+`drover-schedule-chain'): listed in the queue, kept through a restart
+of Emacs, and sent out of every window.  A session of another host has
+its host keep and send them."
+  (interactive (list (drover-session-at-point)))
+  (drover-schedule-chain session drover-items-work-through-prompts))
 
 ;;;; Applying
 

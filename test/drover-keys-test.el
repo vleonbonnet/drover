@@ -154,7 +154,7 @@ The value is (PREFIX-OBJECT . SUFFIXES)."
                             ("u" . drover-open-parent) ("c" . drover-open-subagent)
                             ("r" . drover-rename) ("x" . drover-delete) ("z" . drover-archive-toggle)
                             ("Z" . drover-wrap-up) ("g" . drover-refresh) ("+" . drover-new-session) ("v" . drover-peek)
-                            ("R" . drover-review) ("V" . drover-view)))
+                            ("R" . drover-review) ("V" . drover-view) ("U" . drover-items-work-through)))
                          (lambda (a b) (string< (car a) (car b))))))
     (dolist (binding bindings)
       (should (commandp (cdr binding))))))
@@ -808,7 +808,7 @@ Both through the remote layer, never in this host's directory."
     ("Task" ("n" "F" "I" "&" "W"))
     ("Prompt runs" ("a" "m" "P" "e" "d"))
     ("Input" ("RET"))
-    ("Conversation" ("C" "f" "H" "." "*"))
+    ("Conversation" ("C" "f" "H" "." "*" "U"))
     ("Session" ("o" "u" "c" "v" "R" "A" "<tab>" "K" "s") ("+" "g" "r" "x" "z" "Z" "D" "G" "h")))
   "The groups of `drover-dispatch' outside lists, and the keys of their columns.
 Neither the view settings, which apply while a list is in sight, nor the
@@ -846,13 +846,13 @@ prompt buffers."
                          drover-keys-test-dispatch-view-layout))
           ;; In a list, the Input group holds Send alone.
           (should (equal (assoc "Input" groups) '("Input" ("M-RET"))))
-          (should (equal (assoc "Conversation" groups) '("Conversation" ("C" "f" "H" "." "*"))))))
+          (should (equal (assoc "Conversation" groups) '("Conversation" ("C" "f" "H" "." "*" "U"))))))
       (drover-keys-test-in 'prompt "s"
         (let ((groups (layout (drover-keys-test-menu 'drover-dispatch))))
           (should (equal (assoc "Input" groups)
                          '("Input" ("RET" "S-<return>" "i" "k") ("/" "@" "y"))))
           (should (equal (assoc "Conversation" groups)
-                         '("Conversation" ("t" "T" "C" "f" "H" "." "*" "O"))))
+                         '("Conversation" ("t" "T" "C" "f" "H" "." "*" "U" "O"))))
           (should-not (assoc "Field" groups)))))))
 
 (defun drover-keys-test-layout-suffixes (layout)
@@ -1780,7 +1780,7 @@ table's title, the names one column in."
               (should (seq-find (lambda (line) (string-search "=p drover" line)) lines)))))))))
 
 (defconst drover-keys-test-menu-heights
-  '((view 160 16) (view 240 13) (prompt-list 160 18) (prompt-list 240 14)
+  '((view 160 17) (view 240 13) (prompt-list 160 19) (prompt-list 240 14)
     (elsewhere 160 10) (elsewhere 240 10) (view-menu 160 8))
   "The most lines each menu takes, where, as wide: (WHERE WIDTH LINES).
 In one of drover's lists, in a prompt buffer with a list in sight, in
@@ -1789,7 +1789,10 @@ title.  The menus took 18 and 14 lines in a list at 160 and 240
 columns, 17 and 13 in a prompt buffer and in another buffer, the View
 menu 8.  A prompt buffer with a list in sight
 shows the List group's entry opening sessions by number, a line more
-at 160 columns.")
+at 160 columns.  Work through, U, made the Conversation group a line
+longer, and the menus at 160 columns a line longer, 17 lines in a list
+and 19 in a prompt buffer with a list in sight: every column was
+full.")
 
 (ert-deftest drover-keys-test-menu-heights ()
   "The menus take few lines: the settings of a field share a row."

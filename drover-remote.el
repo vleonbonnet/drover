@@ -364,7 +364,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff" "automations" "owners")
+    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -519,8 +519,12 @@ deletes it or replaces it with one changed for those of full access
 \(request `automation', see `drover-remote-automations'); \"owners\":
 it tells who owns the open work it holds that a peer's agent would act
 on (request `owners', see `drover-remote-owners'): the items of its
-lists a session took, the tasks as it knows the sessions serving them.
-Told with them,
+lists a session took, the tasks as it knows the sessions serving them;
+\"jobs-chain\": a request `schedule' may name prompts to follow its
+own (:then), each sent once the turn the one before it starts ended,
+which it schedules with it or not at all, and its jobs name the prompt
+a follower waits for the turn of (:fo of :w, see
+`drover-schedule-add-followers').  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 

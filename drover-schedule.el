@@ -107,9 +107,9 @@
 (declare-function drover-remote-schedule-target "drover-remote-schedule" (session))
 (declare-function drover-remote-schedule-events "drover-remote-schedule" (name))
 (declare-function drover-remote-schedule-now "drover-remote-schedule"
-                  (session when text argument &optional by options))
+                  (session when text argument &optional by options then))
 (declare-function drover-remote-schedule-ask "drover-remote-schedule"
-                  (session when text argument by options callback &optional once))
+                  (session when text argument by options callback &optional once then))
 (declare-function drover-remote-schedule-views "drover-remote-schedule" ())
 (declare-function drover-remote-schedule-act "drover-remote-schedule" (view action &optional now))
 (declare-function drover-remote-schedule-follow-all "drover-remote-schedule" (&optional again))
@@ -334,6 +334,11 @@ of other hosts key theirs."
        (or (null (plist-get job :skipped)) (natnump (plist-get job :skipped)))
        (or (null (plist-get job :recurrence)) (stringp (plist-get job :recurrence)))
        (memq (plist-get job :handoff-lines) '(nil t))
+       ;; A follower waits for the end of the turn the prompt it follows starts.
+       (or (null (plist-get job :follows))
+           (and (stringp (plist-get job :follows)) (eq (plist-get job :turn) t)))
+       (or (null (plist-get job :went)) (numberp (plist-get job :went)))
+       (or (null (plist-get job :started)) (numberp (plist-get job :started)))
        (memq (plist-get job :status) drover-schedule--statuses)))
 
 (defun drover-schedule--model-in (model)
@@ -512,9 +517,12 @@ that does not read is reported, not signalled."
     (drover-schedule--start)))
 
 (defun drover-schedule--status (job status &optional error)
-  "Note STATUS and ERROR, a message or nil, of JOB, and save the queue."
+  "Note STATUS and ERROR, a message or nil, of JOB, and save the queue.
+The prompts following JOB follow it in the same write (see
+`drover-schedule--lead')."
   (setf (plist-get job :status) status
         (plist-get job :error) (and error (drover-bound-line error)))
+  (drover-schedule--lead job status)
   (drover-schedule--save)
   (drover-schedule--refresh))
 
@@ -925,18 +933,30 @@ A session listed ended it once its turn is out of
 sees: when its buffer ran the agent (:runs-in-buffer), its turn ended
 with it; a service's session, once the backend lists every session the
 service runs (:ready).  A backend not loaded tells nothing yet, nor
-does another host not listing the session, as while not connected."
-  (let ((key (drover-schedule--key job)))
-    (if-let* ((session (seq-find (lambda (session) (equal (drover-session-engine-key session) key))
-                                 sessions)))
+does another host not listing the session, as while not connected.
+A prompt following another waits for the turn that one starts (see
+`drover-schedule--follower-over-p')."
+  (if (plist-get job :follows)
+      (drover-schedule--follower-over-p job sessions)
+    (if-let* ((session (drover-schedule--session-of job sessions)))
         (not (memq (drover-session-turn-status session) drover-active-statuses))
-      (let ((backend (plist-get job :backend)))
-        (cond ((drover-schedule--host job) nil)
-              ((not (memq backend (drover-backends))) nil)
-              ((drover-backend-property backend :runs-in-buffer) t)
-              ((functionp (drover-backend-property backend :ready))
-               (funcall (drover-backend-property backend :ready)))
-              (t t))))))
+      (drover-schedule--unlisted-over-p job))))
+
+(defun drover-schedule--session-of (job sessions)
+  "Return the session of JOB's conversation among drover's SESSIONS, or nil."
+  (let ((key (drover-schedule--key job)))
+    (seq-find (lambda (session) (equal (drover-session-engine-key session) key)) sessions)))
+
+(defun drover-schedule--unlisted-over-p (job)
+  "Return non-nil when the turn of JOB's session ended, drover not listing it.
+See `drover-schedule--turn-over-p'."
+  (let ((backend (plist-get job :backend)))
+    (cond ((drover-schedule--host job) nil)
+          ((not (memq backend (drover-backends))) nil)
+          ((drover-backend-property backend :runs-in-buffer) t)
+          ((functionp (drover-backend-property backend :ready))
+           (funcall (drover-backend-property backend :ready)))
+          (t t))))
 
 (defun drover-schedule--sessions ()
   "Return the sessions a scheduled prompt may go to, as drover lists them.
@@ -953,6 +973,7 @@ On `drover-changed-hook', which runs once backends reported changes."
                                 (seq-filter #'drover-schedule--turn-waiting-p
                                             (drover-schedule--queue-jobs queue)))))
         (let* ((sessions (drover-schedule--sessions))
+               (waiting (drover-schedule--follow-turns waiting sessions))
                (ended (seq-filter (lambda (job) (drover-schedule--turn-over-p job sessions)) waiting)))
           (when ended
             (dolist (job ended)
@@ -965,6 +986,105 @@ On `drover-changed-hook', which runs once backends reported changes."
             (dolist (job ended)
               (drover-schedule--arm job 0))
             (drover-schedule--refresh)))))))
+
+;;;; Following the turn another prompt starts
+
+(defun drover-schedule--leader (job)
+  "Return the prompt JOB follows, or nil.
+Nil when JOB follows none, or the one it follows left the queue."
+  (when-let* ((id (plist-get job :follows)))
+    (drover-schedule--job id)))
+
+(defun drover-schedule--followers (job)
+  "Return the prompts waiting for the end of the turn JOB starts."
+  (let ((id (plist-get job :id)))
+    (seq-filter (lambda (other)
+                  (and (equal (plist-get other :follows) id) (drover-schedule--turn-waiting-p other)))
+                (drover-schedule--jobs))))
+
+(defun drover-schedule--lead (job status)
+  "Bring the prompts following JOB in line with STATUS, JOB's new one.
+Before the queue is saved with it.  As JOB is submitted, each waits
+from now for its session's turn to start, then to end: its :went is
+now, its :started none yet.  As JOB is cancelled, each is cancelled,
+and those following them.  Failed or interrupted, JOB may be retried,
+and they wait: submitted again, the turn they wait for starts then."
+  (pcase status
+    ('sending
+     (let ((now (float-time)))
+       (dolist (follower (drover-schedule--followers job))
+         (setf (plist-get follower :went) now
+               (plist-get follower :started) nil))))
+    ('cancelled
+     (let ((line (drover-schedule--prompt-line (plist-get job :prompt))))
+       (dolist (follower (drover-schedule--followers job))
+         (setf (plist-get follower :status) 'cancelled
+               (plist-get follower :error)
+               (drover-bound-line (format "The prompt it followed, %s, was cancelled" line)))
+         (drover-schedule--lead follower 'cancelled))))))
+
+(defun drover-schedule--leader-went-p (job)
+  "Return non-nil when the prompt JOB follows went.
+The turn it starts is the one JOB waits for: that prompt was submitted
+\(:went), and its front end took it, or it left the queue since."
+  (and (plist-get job :went)
+       (let ((leader (drover-schedule--leader job)))
+         (or (null leader) (eq (plist-get leader :status) 'sent)))))
+
+(defun drover-schedule--follow-turns (waiting sessions)
+  "Note how the turns the prompts WAITING follow stand; return those waiting.
+SESSIONS are drover's.  A prompt following another notes, once that one
+was submitted, that its session's turn started (:started), as SESSIONS
+show it running: once the front end took the prompt, or, while it is
+being taken, a turn that began since it was submitted, as a service
+tells the turn before answering the request.  One whose prompt before
+was cancelled, or left the queue before it went, is cancelled.  The
+queue is saved when any changed."
+  (let ((changed nil)
+        (now (float-time)))
+    (dolist (job waiting)
+      (when (plist-get job :follows)
+        (let ((leader (drover-schedule--leader job))
+              (went (plist-get job :went)))
+          (cond
+           ((and (null leader) (null went))
+            (setf (plist-get job :status) 'cancelled
+                  (plist-get job :error) "The prompt it followed left the queue before it went")
+            (setq changed t))
+           ;; Cancelled otherwise than through its status, as by its event.
+           ((and leader (eq (plist-get leader :status) 'cancelled))
+            (drover-schedule--lead leader 'cancelled)
+            (setq changed t))
+           ((and went (null (plist-get job :started))
+                 (when-let* ((session (drover-schedule--session-of job sessions)))
+                   (and (drover-session-turn-active-p session)
+                        (or (drover-schedule--leader-went-p job)
+                            (and (eq (plist-get leader :status) 'sending)
+                                 (>= (or (drover-session-since session) 0) went))))))
+            (setf (plist-get job :started) now)
+            (setq changed t))))))
+    (when changed
+      (drover-schedule--save)
+      (drover-schedule--refresh))
+    (seq-filter #'drover-schedule--turn-waiting-p waiting)))
+
+(defun drover-schedule--follower-over-p (job sessions)
+  "Return non-nil when the turn the prompt before JOB started ended.
+SESSIONS are drover's.  Once that prompt went (see
+`drover-schedule--leader-went-p'): the turn seen running since, now out
+of `drover-active-statuses'; or, never seen running, a turn ended since
+it went, unseen, done or failed, as one too short to be seen, or one
+run while Emacs did not.  A turn ended and seen, idle, tells nothing
+alone: a turn ended before may have been seen meanwhile.  A session
+drover does not list tells as for any prompt waiting for a turn (see
+`drover-schedule--turn-over-p'), once its turn was seen running."
+  (and (drover-schedule--leader-went-p job)
+       (if-let* ((session (drover-schedule--session-of job sessions)))
+           (and (not (drover-session-turn-active-p session))
+                (or (plist-get job :started)
+                    (and (memq (drover-session-turn-status session) '(done failed))
+                         (> (or (drover-session-since session) 0) (plist-get job :went)))))
+         (and (plist-get job :started) (drover-schedule--unlisted-over-p job)))))
 
 ;;;; Adding prompts
 
@@ -1055,6 +1175,114 @@ See `drover-schedule-add' for TARGET and INSTRUCTION.  Return the prompt."
     ;; The turn may have ended while the time was read.
     (drover-schedule--turn-check)
     job))
+
+(defconst drover-schedule-chain-limit 8
+  "Prompts at most of a chain, the first included.
+See `drover-schedule-add-chain'.")
+
+(defconst drover-schedule--target-keys '(:link :backend :directory :title :options :hidden :by)
+  "The keys of a prompt telling where and how it goes.
+The prompts following it share them.")
+
+(defun drover-schedule--following (leader prompts)
+  "Return new prompts of PROMPTS, each following the one before it.
+The first follows LEADER.  Not saved.  Each waits for the end of the
+turn the one before it starts, going where LEADER goes, as LEADER goes
+\(`drover-schedule--target-keys')."
+  (unless (and (consp prompts)
+               (seq-every-p (lambda (prompt) (and (stringp prompt) (not (string-blank-p prompt)))) prompts))
+    (error "Need nonempty prompts"))
+  (when (length> prompts (1- drover-schedule-chain-limit))
+    (error "A chain holds %d prompts at most" drover-schedule-chain-limit))
+  (let ((target (cl-loop for key in drover-schedule--target-keys
+                         when (plist-member leader key)
+                         append (list key (plist-get leader key))))
+        (previous leader))
+    (mapcar (lambda (prompt)
+              (setq previous (drover-schedule--new-job
+                              target prompt
+                              (format "after the turn %s starts"
+                                      (drover-schedule--prompt-line (plist-get previous :prompt)))
+                              :turn t :follows (plist-get previous :id) :went nil :started nil)))
+            prompts)))
+
+(defun drover-schedule--push-all (jobs)
+  "Add JOBS to the queue and save it, all of them or none; return JOBS.
+Signal an error when one is not valid, or the queue was not saved."
+  (unless (seq-every-p #'drover-schedule-job-valid-p jobs)
+    (error "Invalid scheduled prompt"))
+  (let* ((queue (drover-schedule-load))
+         (before (drover-schedule--queue-jobs queue)))
+    (setf (drover-schedule--queue-jobs queue) (append (reverse jobs) before))
+    (condition-case err
+        (drover-schedule--save)
+      (error (setf (drover-schedule--queue-jobs queue) before)
+             (signal (car err) (cdr err))))
+    jobs))
+
+(defun drover-schedule-add-followers (leader prompts)
+  "Schedule PROMPTS to follow LEADER, a prompt of the queue, one after another.
+Each goes once the turn the one before it starts ended: the first once
+LEADER's turn ended, the next once the first's did.  They go where
+LEADER goes, as LEADER goes, its agent, model and effort applied.  All
+are saved together, or none; LEADER may wait for anything, a time, a
+turn or an event.  Return them, in order."
+  (let ((followers (drover-schedule--push-all (drover-schedule--following leader prompts))))
+    (drover-schedule--refresh)
+    followers))
+
+(defun drover-schedule-add-chain (target prompts &optional instruction)
+  "Schedule PROMPTS for TARGET one after the other; return them, in order.
+The first goes once its session's running turn ended, at once when
+none runs; each next once the turn the one before it starts ended (see
+`drover-schedule-add-followers'), so that one prompt's turn runs whole
+before the next goes, whatever the user does between.  See
+`drover-schedule-add' for TARGET, and INSTRUCTION, what the first's
+time was read from.  All are saved together, or none."
+  (unless (and (consp prompts) (stringp (car prompts)) (not (string-blank-p (car prompts))))
+    (error "Need nonempty prompts"))
+  (let* ((leader (drover-schedule--new-job target (car prompts) instruction :turn t))
+         (jobs (drover-schedule--push-all
+                (cons leader (and (cdr prompts) (drover-schedule--following leader (cdr prompts)))))))
+    (drover-schedule--refresh)
+    (drover-message "Scheduled %s — %s"
+                    (mapconcat (lambda (job) (format "%S" (drover-schedule--prompt-line (plist-get job :prompt))))
+                               jobs ", then ")
+                    (plist-get leader :title))
+    ;; The turn may have ended already: the first goes at once.
+    (drover-schedule--turn-check)
+    jobs))
+
+(defun drover-schedule-chain (session prompts)
+  "Send PROMPTS to SESSION one after another, each once the turn before ended.
+The first goes once SESSION's running turn ended, at once when none
+runs, the next once the turn the first starts ended, and so on (see
+`drover-schedule-add-chain'), each out of every window, as a front end
+takes a prompt typed: one beginning with a command of the session runs
+it.  The chain is kept in the queue of scheduled prompts, through
+restarts of Emacs, and listed there.  A session of another host has its
+host keep it (see `drover-remote-schedule-now').  Return the first
+prompt, a plist, as the queue holds it, or as `drover-schedule-view'
+describes one of another host.  Signal a `user-error' when SESSION
+takes no prompt here, or its host refuses."
+  (unless (and (consp prompts)
+               (seq-every-p (lambda (prompt) (and (stringp prompt) (not (string-blank-p prompt)))) prompts))
+    (user-error "No prompts to send"))
+  (when (length> prompts drover-schedule-chain-limit)
+    (user-error "A chain holds %d prompts at most" drover-schedule-chain-limit))
+  (drover-schedule--start)
+  (let ((target (drover-schedule-session-target session)))
+    (if (plist-get target :host)
+        (progn
+          (require 'drover-remote-schedule)
+          (let ((view (drover-remote-schedule-now (plist-get target :session) "when turn ends" (car prompts)
+                                                  nil nil nil (cdr prompts))))
+            (drover-message "Scheduled %s — %s on %s"
+                            (mapconcat (lambda (prompt) (format "%S" (drover-schedule--prompt-line prompt)))
+                                       prompts ", then ")
+                            (plist-get view :title) (drover-host-label (plist-get view :host)))
+            view))
+      (car (drover-schedule-add-chain (append target (list :hidden t)) prompts "when turn ends")))))
 
 (defun drover-schedule-enqueue (target chosen text)
   "Schedule TEXT for TARGET when CHOSEN tells, and return the prompt.
@@ -2607,14 +2835,16 @@ conversation; :title; :prompt, and its full :length; :status, one of
 `drover-schedule--statuses'; :error; :by, who scheduled it; :created
 and :sent, when it went; :next, when it goes, or next runs; :every,
 how it recurs, described; :turn, non-nil when it goes after its
-session's turn; :after, the label of the event it waits for, :trigger,
-the event's name, :argument, what the event concerns, described, and
-:value, as the event takes it; :each, non-nil for a watch; :fired and
-:skipped, the copies a watch or a recurring prompt sent and the runs
-it skipped; :expires, when a watch ends; :options, the agent, model
-and effort it applies, described.  The prompts of other hosts are told
-in this shape (see `drover-remote-schedule-views'), for the list to show
-and act on both alike."
+session's turn; :follows, the prompt before it, on a line, when that
+turn is the one that prompt starts; :after, the label of the event it
+waits for, :trigger, the event's name, :argument, what the event
+concerns, described, and :value, as the event takes it; :each, non-nil
+for a watch; :fired and :skipped, the copies a watch or a recurring
+prompt sent and the runs it skipped; :expires, when a watch ends;
+:options, the agent, model and effort it applies, described.  The
+prompts of other hosts are told in this shape (see
+`drover-remote-schedule-views'), for the list to show and act on both
+alike."
   (let* ((trigger (plist-get job :trigger))
          (trigger (and trigger (symbolp trigger) trigger))
          (every (plist-get job :every))
@@ -2627,6 +2857,7 @@ and act on both alike."
           :next (plist-get job :due)
           :every (and every (drover-schedule-describe-recurrence every))
           :turn (eq (plist-get job :turn) t)
+          :follows (drover-schedule--follows-line job)
           :after (and trigger (drover-schedule--trigger-label trigger))
           :trigger (and trigger (symbol-name trigger))
           :argument (and trigger (drover-schedule--describe-argument trigger (plist-get job :argument)))
@@ -2681,9 +2912,24 @@ For an automation, when it runs."
            (format "%s, next %s" every (drover-schedule--time-text next)))
           (every)
           (next (drover-schedule--time-text next))
-          ((plist-get view :turn) (format "after the turn of %s" (plist-get view :title)))
+          ((plist-get view :turn) (drover-schedule--turn-line view))
           ((plist-get view :after) (drover-schedule--event-line view))
           (t ""))))
+
+(defun drover-schedule--follows-line (job)
+  "Return the prompt JOB follows, on a line, or nil when it follows none.
+\"the prompt before\" when that one left the queue."
+  (when (plist-get job :follows)
+    (if-let* ((leader (drover-schedule--leader job)))
+        (drover-schedule--prompt-line (plist-get leader :prompt))
+      "the prompt before")))
+
+(defun drover-schedule--turn-line (view)
+  "Return which turn VIEW, a prompt waiting for one, waits for, as a line.
+That of its session, or the one the prompt before it starts."
+  (if-let* ((follows (plist-get view :follows)))
+      (format "after the turn %s starts" follows)
+    (format "after the turn of %s" (plist-get view :title))))
 
 (defun drover-schedule-view-status (view)
   "Return the status of VIEW, as the list shows it.
@@ -2923,7 +3169,7 @@ now.  Signal a `user-error' when VIEW cannot be retried."
     ('recurring (cons (format "Send a copy now, still recurring %s? " (plist-get view :every)) t))
     ('watch (cons (format "Send a copy now, still waiting for each %s? " (plist-get view :after)) t))
     ('event (cons (format "Send now instead of after the %s? " (plist-get view :after)) t))
-    ('turn (cons (format "Send now instead of after the turn of %s? " (plist-get view :title)) t))
+    ('turn (cons (format "Send now instead of %s? " (drover-schedule--turn-line view)) t))
     (_ (pcase (plist-get view :status)
          ('interrupted (cons "Delivery was uncertain.  Send the prompt again? " nil))
          ((or 'failed 'cancelled) (cons nil nil))
@@ -3007,8 +3253,7 @@ and how its last run went (see `drover-automations-inspect')."
                                          (and next (drover-schedule--time-text
                                                     next (if (plist-get view :every) "next %F %T %Z" "%F %T %Z")))
                                          (and (plist-get view :after) (drover-schedule--event-line view))
-                                         (and (plist-get view :turn)
-                                              (format "after the turn of %s" (plist-get view :title)))))
+                                         (and (plist-get view :turn) (drover-schedule--turn-line view))))
                          ", ")
                         (concat (drover-schedule-view-status view)
                                 (drover-schedule--watch-facts view))

@@ -38,6 +38,9 @@
 ;; telling `jobs-handoff', it tells the sessions such a prompt quotes,
 ;; which the request names with their pieces, once the prompt went, as
 ;; it tells those its own user's prompt quotes (see `drover-handoff').
+;; Telling `jobs-chain', it schedules the prompts a request names to
+;; follow the one asked, each once the turn the one before it starts
+;; ended (:then, see `drover-schedule-add-followers').
 ;;
 ;; The viewer follows the queue of each peer telling `jobs' as the peer
 ;; grants it access, and gives `drover-schedule-list' the prompts told,
@@ -129,7 +132,10 @@ them, found anew when nil."
            :w (cond ((plist-get view :next)
                      (append (list :at (plist-get view :next))
                              (and (plist-get view :every) (list :ev (plist-get view :every)))))
-                    ((plist-get view :turn) (list :turn t))
+                    ((plist-get view :turn)
+                     (append (list :turn t)
+                             (and (plist-get view :follows)
+                                  (list :fo (drover-bound-line (plist-get view :follows) 200)))))
                     (t (append (list :after (plist-get view :after) :tr (or (plist-get view :trigger) ""))
                                (and (plist-get view :each) (list :ea t))
                                (and (plist-get view :argument) (list :ar (plist-get view :argument)))
@@ -254,6 +260,23 @@ could not name; nothing is then scheduled.  A piece is cut to
                   (push (list :conversation conversation :piece piece) sources)))))))
         (nreverse sources))))))
 
+(defun drover-remote-schedule--then (value)
+  "Return the prompts VALUE names to follow a prompt scheduled, or why not.
+VALUE is the :then of a request `schedule', what a peer sent: a vector
+of prompts, each of `drover-remote-prompt-limit' characters at most,
+fewer than `drover-schedule-chain-limit'; false, or none, for none.
+Returned as a list, or a line telling why it does not fit."
+  (cond
+   ((memq value '(nil :false)) nil)
+   ((not (vectorp value)) "prompts to follow of no known shape")
+   ((length> value (1- drover-schedule-chain-limit))
+    (format "more than %d prompts to follow" (1- drover-schedule-chain-limit)))
+   ((seq-every-p (lambda (prompt) (and (stringp prompt) (not (string-blank-p prompt))
+                                       (<= (length prompt) drover-remote-prompt-limit)))
+                 value)
+    (mapcar #'substring-no-properties value))
+   (t "a prompt to follow is empty, too long, or no text")))
+
 (defun drover-remote-schedule--on-schedule (state peer key message reply)
   "Schedule for PEER the prompt MESSAGE describes for session KEY, in STATE.
 MESSAGE's :text, then :at, an absolute time of this host's clock in
@@ -263,7 +286,10 @@ here, with :ar, what an event concerns; :o, the options to apply
 first, and :by, who asked on PEER.  With :handoff true, the lines
 /handoff of the prompt are replaced with this host's instruction as the
 prompt goes, each copy of one that recurs alike (:handoff-lines of the
-prompt kept, see `drover-schedule--going').  With :tell, the sessions
+prompt kept, see `drover-schedule--going').  With :then, prompts follow
+it, each once the turn the one before it starts ended (see
+`drover-remote-schedule--then' and `drover-schedule-add-followers'),
+scheduled with it or not at all.  With :tell, the sessions
 the prompt quotes, each with its piece, they are told once the prompt
 went that their pieces were handed over, as this host tells those its
 own user's scheduled prompt quotes (see `drover-remote-schedule--told'
@@ -298,6 +324,7 @@ scheduled, or why it was not."
              (by (drover-remote--line (plist-get message :by) 200))
              (lines (eq (plist-get message :handoff) t))
              (told (and record (drover-remote-schedule--told record (plist-get message :tell))))
+             (then (drover-remote-schedule--then (plist-get message :then)))
              (options (let ((o (plist-get message :o)))
                         (if (and (consp o) (keywordp (car o)))
                             (drover-remote--check-options (list :agent (plist-get o :a) :model (plist-get o :m)
@@ -314,6 +341,7 @@ scheduled, or why it was not."
                    ((stringp options) options)
                    ((not conversation) "its conversation is not known yet")
                    ((stringp told) told)
+                   ((stringp then) then)
                    ((stringp chosen) chosen)
                    ((not (or at turn trigger chosen)) "no time, turn nor event")
                    ((and at (<= at (float-time))) "a time already past")
@@ -335,7 +363,15 @@ scheduled, or why it was not."
                                                 (at (drover-schedule-add target (seconds-to-time at) text instruction))
                                                 (turn (drover-schedule-add-after-turn target text instruction))
                                                 (t (drover-schedule-add-after-trigger target trigger text instruction))))))
-                               (drover-remote--event peer 'schedule "scheduled a prompt for %s" (plist-get job :title))
+                               ;; Followed by its chain, or not scheduled at all.
+                               (when then
+                                 (condition-case err
+                                     (drover-quietly (drover-schedule-add-followers job then))
+                                   (error (ignore-errors (drover-quietly (drover-schedule--cancel-job job)))
+                                          (signal (car err) (cdr err)))))
+                               (drover-remote--event peer 'schedule "scheduled %s for %s"
+                                                     (if then (format "%d prompts" (1+ (length then))) "a prompt")
+                                                     (plist-get job :title))
                                (list :job (drover-remote-schedule--wire-job job)))
                            (error (list :failure (or (drover-bound-line (drover-error-message err)) "failed"))))))
             (let ((entry (gethash id (drover-remote--state-outcomes state))))
@@ -521,6 +557,7 @@ NAME's clock being that far ahead."
               :next (drover-remote--time (plist-get w :at) offset)
               :every (drover-remote--line (plist-get w :ev) 200)
               :turn (eq (plist-get w :turn) t)
+              :follows (drover-remote--line (plist-get w :fo) 200)
               :after (drover-remote--line (plist-get w :after) 200)
               :trigger (drover-remote--line (plist-get w :tr) 100)
               :argument (drover-remote--line (plist-get w :ar) 200)
@@ -662,9 +699,10 @@ connection, waited for in the command: none when NAME does not answer."
             (puthash name (cons connection events) drover-remote-schedule--events)
             events)))))))
 
-(defun drover-remote-schedule--request (session when text argument by options)
+(defun drover-remote-schedule--request (session when text argument by options &optional then)
   "Return the request `schedule' of TEXT for SESSION, as (PEER MESSAGE).
 WHEN, ARGUMENT, BY and OPTIONS are as `drover-remote-schedule-later'
+takes them; THEN, prompts following TEXT, as `drover-remote-schedule-now'
 takes them.  A line telling why it cannot be asked, instead."
   (let* ((name (drover-session-host session))
          (peer (drover-remote--peer name))
@@ -681,17 +719,19 @@ takes them.  A line telling why it cannot be asked, instead."
                       (list :w text-when))
                     (and argument (list :ar argument))
                     (and by (list :by by))
-                    (and options (list :o (drover-remote-schedule--wire-options options)))))))))
+                    (and options (list :o (drover-remote-schedule--wire-options options)))
+                    (and then (list :then (vconcat (mapcar #'substring-no-properties then))))))))))
 
 ;;;###autoload
-(defun drover-remote-schedule-ask (session when text argument by options callback &optional once)
+(defun drover-remote-schedule-ask (session when text argument by options callback &optional once then)
   "Have the host of SESSION schedule TEXT for it; call CALLBACK once it answered.
 WHEN, ARGUMENT, BY and OPTIONS are as `drover-remote-schedule-later'
-takes them.  CALLBACK gets (VIEW ERROR): the prompt scheduled, as
-`drover-remote-schedule-views' gives them, kept among those the host
-told, or nil and a line.  With ONCE, the request is not asked again
-after its stream ended.  Return the peer asked, or nil."
-  (let ((request (drover-remote-schedule--request session when text argument by options)))
+takes them, THEN as `drover-remote-schedule-now' does.  CALLBACK gets
+\(VIEW ERROR): the prompt scheduled, as `drover-remote-schedule-views'
+gives them, kept among those the host told, or nil and a line.  With
+ONCE, the request is not asked again after its stream ended.  Return
+the peer asked, or nil."
+  (let ((request (drover-remote-schedule--request session when text argument by options then)))
     (if (stringp request)
         (progn (funcall callback nil request) nil)
       (pcase-let ((`(,peer ,message) request))
@@ -712,16 +752,18 @@ after its stream ended.  Return the peer asked, or nil."
         peer))))
 
 ;;;###autoload
-(defun drover-remote-schedule-now (session when text argument &optional by options)
+(defun drover-remote-schedule-now (session when text argument &optional by options then)
   "Have the host of SESSION, a peer's, schedule TEXT for it, waited for.
 WHEN, ARGUMENT, BY and OPTIONS are as `drover-remote-schedule-later'
-takes them.  For a command: return the prompt scheduled, as
-`drover-remote-schedule-views' gives them, or signal a `user-error'
-telling why it was not."
+takes them.  THEN, a list of prompts, follow TEXT there, each once the
+turn the one before it starts ended (see `drover-schedule-chain'),
+scheduled with it or not at all.  For a command: return the prompt
+scheduled, as `drover-remote-schedule-views' gives them, or signal a
+`user-error' telling why it was not."
   (let* ((answer nil)
          (peer (drover-remote-schedule-ask session when text argument by options
                                             (lambda (view error) (setq answer (list view error)))
-                                            t)))
+                                            t then)))
     (when (and peer (not answer))
       (let ((outcome (drover-remote--await peer (lambda () answer) drover-remote-request-timeout)))
         (unless answer
@@ -751,6 +793,7 @@ TIME :when LINE), TIME on this host's clock or nil, or (:failure WHY)."
                       :title (plist-get view :title)
                       :next (plist-get view :next)
                       :when (cond ((plist-get view :every))
+                                  ((plist-get view :follows) (drover-schedule--turn-line view))
                                   ((plist-get view :turn) "when its turn ends")
                                   ((plist-get view :after) (concat "after the next " (plist-get view :after)))
                                   ((plist-get view :next) "once"))))))))
