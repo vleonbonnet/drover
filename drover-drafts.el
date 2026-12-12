@@ -64,7 +64,7 @@
 (declare-function drover-remote-drafts-deliver "drover-remote-drafts" (host draft callback))
 (declare-function drover-remote-drafts-refusal "drover-remote-drafts" (key))
 (declare-function drover-remote-drafts-host-refusal "drover-remote-drafts" (host))
-(declare-function drover-drafts-mail-send "drover-drafts-mail" (draft callback))
+(autoload 'drover-drafts-mail-send "drover-drafts-mail")
 (declare-function drover-command-run "drover-command" (name command callback &optional directory tail))
 
 ;;;; Options

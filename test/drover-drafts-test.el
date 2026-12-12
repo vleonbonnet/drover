@@ -31,8 +31,14 @@
 ;; Its fixtures: the caller of the tools.
 (require 'drover-anvil-test)
 (require 'drover-drafts)
+(require 'drover-drafts-mail)
 
 ;;;; Fixtures
+
+(defvar mu4e-contexts)
+(defvar mu4e-mu-binary)
+(defvar mu4e-compose-pre-hook)
+(defvar message-sent-hook)
 
 (defvar drover-drafts-test-sent nil
   "The drafts the test's sender was given, newest first.")
@@ -329,6 +335,101 @@ me's conversation is conv-me; other is a session drover knows."
             (result nil))
         (drover-drafts-slack-send '(:to (:channel "C1") :text "x") (lambda (outcome) (setq result outcome)))
         (should (string-match-p "has no Slack" (plist-get result :failure)))))))
+
+;;;; Emails
+
+(defmacro drover-drafts-test-with-mu4e (&rest body)
+  "Run BODY with mu4e stood in for: its internals, contexts and sending recorded.
+`switched' lists the contexts switched to, newest first, and `sent'
+what was sent: the message's text, and `message-sent-hook' then."
+  (declare (indent 0) (debug t))
+  `(let ((switched nil)
+         (sent nil)
+         (current 'home)
+         (mu4e-contexts '(home work))
+         (mu4e-mu-binary "mu")
+         (mu4e-compose-pre-hook nil)
+         (message-sent-hook '(drover-drafts-test-asks drover-drafts-test-quiet))
+         (drover-drafts-mail-hooks-left-out '(drover-drafts-test-asks)))
+     (require 'message)
+     (cl-letf (((symbol-function 'require)
+                (let ((require (symbol-function 'require)))
+                  (lambda (feature &rest more) (or (eq feature 'mu4e) (apply require feature more)))))
+               ((symbol-function 'mu4e-context-current) (lambda (&rest _) current))
+               ((symbol-function 'mu4e-context-name) #'symbol-name)
+               ((symbol-function 'mu4e-context-vars)
+                (lambda (context) (list (cons 'user-mail-address (format "me@%s.example" context)))))
+               ((symbol-function 'mu4e-context-switch)
+                (lambda (_force name) (push name switched) (setq current (intern name))))
+               ((symbol-function 'mu4e-context-determine) (lambda (_message _policy) 'work))
+               ((symbol-function 'mu4e--prepare-draft) #'ignore)
+               ((symbol-function 'mu4e--prepare-draft-buffer)
+                (lambda (_type _parent) (message-add-header "Message-ID: <new@me.example>")))
+               ((symbol-function 'mu4e--message-call)
+                (lambda (function &rest arguments)
+                  (cl-letf (((symbol-function 'message-pop-to-buffer)
+                             (lambda (name &rest _) (set-buffer (get-buffer-create name)) (erase-buffer))))
+                    (apply function arguments)
+                    (current-buffer))))
+               ((symbol-function 'mu4e--decoded-message)
+                (lambda (_message &rest _)
+                  "From: Ann <ann@x.example>\nTo: me@work.example\nCc: bob@x.example\nSubject: Lunch\nMessage-ID: <orig@x.example>\n\nShall we?\n"))
+               ((symbol-function 'mu4e--compose-cite) (lambda (&rest _) "> Shall we?\n"))
+               ((symbol-function 'message-send-and-exit)
+                (lambda (&rest _)
+                  (push (list (buffer-substring-no-properties (point-min) (point-max))
+                              (default-value 'message-sent-hook))
+                        sent)
+                  (set-buffer-modified-p nil)
+                  (kill-buffer (current-buffer)))))
+       ,@body)))
+
+(ert-deftest drover-drafts-test-email-new ()
+  "A new email goes from the context of its From address, without the hooks that ask."
+  (drover-drafts-test-with-mu4e
+    (let ((outcome nil))
+      (drover-drafts-mail-send '(:kind email :to (:to "ann@x.example" :cc "bob@x.example" :subject "Lunch"
+                                                       :from "me@work.example")
+                                       :text "Shall we have lunch?")
+                               (lambda (result) (setq outcome result)))
+      (should (equal (plist-get outcome :link) "mu4e:msgid:new@me.example"))
+      (pcase-let ((`(,text ,hook) (car sent)))
+        (should (string-match-p "^To: ann@x.example$" text))
+        (should (string-match-p "^Cc: bob@x.example$" text))
+        (should (string-match-p "^Subject: Lunch$" text))
+        (should (string-match-p "^From: me@work.example$" text))
+        (should (string-match-p "Shall we have lunch\\?" text))
+        (should (equal hook '(drover-drafts-test-quiet))))
+      ;; The user's context and hooks back.
+      (should (equal switched '("home" "work")))
+      (should (equal message-sent-hook '(drover-drafts-test-asks drover-drafts-test-quiet))))))
+
+(ert-deftest drover-drafts-test-email-reply ()
+  "A reply goes to all, in its thread, from the context its message came to, citing it."
+  (drover-drafts-test-with-mu4e
+    (let ((outcome nil)
+          (found nil))
+      (cl-letf (((symbol-function 'drover-command-run)
+                 (lambda (_name command callback &rest _)
+                   (setq found command)
+                   (funcall callback (list :exit 0 :output "(:path \"/m/1\" :message-id \"orig@x.example\" :subject \"Lunch\")\n")))))
+        (drover-drafts-mail-send '(:kind email :to (:reply "orig@x.example") :text "Yes, at noon.")
+                                 (lambda (result) (setq outcome result))))
+      (should (member "msgid:orig@x.example" found))
+      (should (equal (plist-get outcome :link) "mu4e:msgid:new@me.example"))
+      (let ((text (car (car sent))))
+        (should (string-match-p "^To: .*ann@x.example" text))
+        (should (string-match-p "bob@x.example" text))
+        (should (string-match-p "^In-Reply-To: .*orig@x.example" text))
+        (should (string-match-p "Yes, at noon\\.\n\n> Shall we\\?" text)))
+      (should (equal switched '("home" "work"))))
+    ;; Not found: said so.
+    (let ((outcome nil))
+      (cl-letf (((symbol-function 'drover-command-run)
+                 (lambda (_name _command callback &rest _) (funcall callback (list :exit 4 :output "")))))
+        (drover-drafts-mail-send '(:kind email :to (:reply "none@x.example") :text "Hm")
+                                 (lambda (result) (setq outcome result))))
+      (should (string-match-p "no message of Message-ID none@x.example" (plist-get outcome :failure))))))
 
 ;;;; The buffer editing a draft
 
