@@ -645,6 +645,38 @@ runs; :link, :title, :when, :prompt, cut, and, when known, :created,
     (append (drover-schedule--ledger-read (concat file ".1") since until)
             (drover-schedule--ledger-read file since until))))
 
+(defun drover-schedule-deliveries (since until)
+  "Return the prompts the queue sent their sessions from SINCE to UNTIL.
+Each is a plist: :id, the prompt's; :link, its conversation's; :time,
+when it was submitted; :prompt, its text, cut as the ledger keeps it;
+:kind, as `drover-schedule-job-kind' names it; :origin and :by, when
+known.  From the ledger, and from the queue, once read, the prompts it
+still holds that the ledger does not tell, sent before it began."
+  (let ((seen (make-hash-table :test #'equal))
+        (deliveries nil))
+    (dolist (entry (drover-schedule-ledger since until))
+      (when (and (equal (plist-get entry :status) "sent") (numberp (plist-get entry :sent)))
+        (puthash (plist-get entry :id) t seen)
+        (push (list :id (plist-get entry :id) :link (plist-get entry :link) :time (plist-get entry :sent)
+                    :prompt (plist-get entry :prompt) :kind (plist-get entry :kind)
+                    :origin (plist-get entry :origin) :by (plist-get entry :by))
+              deliveries)))
+    (dolist (job (drover-schedule--jobs-if-read))
+      (let ((time (plist-get job :sent-at)))
+        (when (and (eq (plist-get job :status) 'sent) (numberp time) (<= since time) (< time until)
+                   (not (gethash (plist-get job :id) seen)))
+          (push (list :id (plist-get job :id) :link (plist-get job :link) :time time
+                      :prompt (plist-get job :prompt) :kind (symbol-name (drover-schedule-job-kind job))
+                      :origin (plist-get job :origin) :by (plist-get job :by))
+                deliveries))))
+    (sort deliveries :key (lambda (delivery) (plist-get delivery :time)) :in-place t)))
+
+(defun drover-schedule--jobs-if-read ()
+  "Return the prompts of the queue, or nil when it was not read, reading nothing."
+  (and (drover-layout-current-p drover-schedule--queue 'drover-schedule--queue)
+       (drover-schedule--queue-loaded drover-schedule--queue)
+       (drover-schedule--queue-jobs drover-schedule--queue)))
+
 ;;;; Events prompts wait for
 
 (defun drover-schedule-define-trigger (name label &rest properties)
