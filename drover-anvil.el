@@ -1955,6 +1955,7 @@ MCP Parameters:
 (declare-function drover-prompts-gather "drover-prompts" (since until callback &optional seconds))
 (defvar drover-prompts-text-limit)
 (defvar drover-prompts-limit)
+(defvar drover-prompts-left-out-reasons)
 (defvar drover-prompts-timeout)
 
 (defun drover-anvil--host-match-p (host wanted)
@@ -1987,6 +1988,10 @@ Its text is cut to TEXT-LIMIT characters."
        (text . ,(if (length> text text-limit) (concat (substring text 0 text-limit) "…") text))
        (cut . ,cut)))))
 
+(defun drover-anvil--left-out-data (left)
+  "Return LEFT, counts of prompts left out by reason, as data, or nil."
+  (and left (mapcar (lambda (entry) (cons (car entry) (cdr entry))) left)))
+
 (defun drover-anvil--hosts-data (hosts)
   "Return HOSTS, as `drover-prompts-gather' tells how each answered, as data."
   (vconcat (mapcar (lambda (entry)
@@ -1996,6 +2001,7 @@ Its text is cut to TEXT-LIMIT characters."
                         (status . ,(symbol-name (plist-get entry :status)))
                         (count . ,(plist-get entry :count))
                         (cut . ,(and (> (or (plist-get entry :cut) 0) 0) (plist-get entry :cut)))
+                        (left_out . ,(drover-anvil--left-out-data (plist-get entry :left)))
                         (message . ,(drover-anvil--line (plist-get entry :message) 300))
                         (failures . ,(and (plist-get entry :failures)
                                           (vconcat (mapcar (lambda (failure)
@@ -2004,13 +2010,24 @@ Its text is cut to TEXT-LIMIT characters."
                                                            (seq-take (plist-get entry :failures) 20))))))))
                    hosts)))
 
+(defun drover-anvil--left-out-total (hosts)
+  "Return the counts of prompts HOSTS left out, summed by reason, or nil."
+  (let ((total nil))
+    (dolist (host hosts)
+      (pcase-dolist (`(,reason . ,count) (plist-get host :left))
+        (setf (alist-get reason total) (+ count (alist-get reason total 0)))))
+    (seq-keep (lambda (entry) (assq (car entry) total)) drover-prompts-left-out-reasons)))
+
 (defun drover-anvil--tool-prompts (&optional since until host offset limit text_limit)
   "Return the prompts the user sent agents between SINCE and UNTIL, of every host.
 HOST, OFFSET, LIMIT and TEXT_LIMIT narrow the answer, as the parameters
-below tell.  Each host reads its own engines; the prompts of subagents,
-of programs and of other agents sent through these tools, and what the
-engines add as the user are left out, and so are those the user's
-configuration leaves out.
+below tell.  Each host reads its own engines; the prompts of subagents
+and of programs, and what the engines add as the user, are none.  Left
+out and counted, by host and reason: those an automation of an agent
+service sent, those drover's queue sent (runs of recurring prompts and
+watches, prompts agents scheduled, goals'), those other agents sent
+through these tools, those drover sent of its own accord, and those the
+user's configuration leaves out.
 
 MCP Parameters:
   since - Start of the period, seconds since the epoch or ISO 8601;
@@ -2054,6 +2071,11 @@ MCP Parameters:
                            (count . ,(length prompts))
                            (offset . ,offset)
                            (truncated . ,(and (> (length prompts) (+ offset limit)) t))
+                           (left_out . ,(drover-anvil--left-out-data
+                                         (drover-anvil--left-out-total
+                                          (seq-filter (lambda (entry)
+                                                        (drover-anvil--host-match-p (plist-get entry :host) host))
+                                                      (plist-get result :hosts)))))
                            (hosts . ,(drover-anvil--hosts-data
                                       (seq-filter (lambda (entry)
                                                     (drover-anvil--host-match-p (plist-get entry :host) host))
@@ -3561,7 +3583,7 @@ MCP Parameters:
      :description "List the prompts scheduled for later, of every host, the newest first: when each goes, recurring or not, its status, its host and session, who scheduled it.  Beside them, in automations, the automations agent services run by themselves, such as OpenCode's: each one's name, when it runs, what it runs (a prompt, code or a shell command), its status, its host, the session that created it, and how its last run went.")
     (drover-anvil--tool-prompts
      :id "drover-prompts" :read-only t
-     :description "Return the prompts the user sent agents over a period (seven days by default, 31 at most), of every harness and host, oldest first: host, engine, conversation, its link, title, directory, time and text.  Subagents' prompts, programs', other agents' sent through drover's tools and what engines add as the user are left out.  For reviews of how the user works with agents.")
+     :description "Return the prompts the user typed to agents over a period (seven days by default, 31 at most), of every harness and host, oldest first: host, engine, conversation, its link, title, directory, time and text.  Subagents' prompts, programs' and what engines add as the user are none.  Left out, and counted in left_out by reason, of all hosts and of each in hosts: automation (an automation of an agent service, such as OpenCode's, sent it), queue (drover's queue sent it: a run of a recurring prompt or a watch, a prompt an agent scheduled, a goal's), agent (another agent sent it through drover's tools), drover (drover sent it of its own accord) and configured (the user's configuration leaves it out).  A host on an older drover tells no left_out.  For reviews of how the user works with agents.")
     (drover-anvil--tool-permissions
      :id "drover-permissions" :read-only t
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")

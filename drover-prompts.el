@@ -40,11 +40,16 @@
 ;;
 ;; Only the user's prompts count: not those of subagents, nor what the
 ;; engines add as the user, nor the conversations a program ran
-;; (\"claude -p\", \"codex exec\"), nor those other agents sent through
-;; drover's tools, which name their sender first, nor drover's own, such
-;; as the prompt waking a stalled session.  The configuration leaves out more
-;; (`drover-prompts-ignore-regexps', `drover-prompts-ignore-directories'),
-;; such as the prompts its own automation sends.  Every text is bounded
+;; (\"claude -p\", \"codex exec\").  Those the engines record as the
+;; user's that others sent are left out, and counted by reason
+;; (`drover-prompts-left-out-reasons'): an automation's, as OpenCode's
+;; metadata names it; drover's queue's, as its ledger and the queue
+;; tell its deliveries (`drover-schedule-deliveries'), found in their
+;; conversations as the routines find a run's turn; other agents' sent
+;; through drover's tools, which name their sender first; drover's own,
+;; such as the prompt waking a stalled session; and those the
+;; configuration leaves out (`drover-prompts-ignore-regexps',
+;; `drover-prompts-ignore-directories').  Every text is bounded
 ;; as it is read.  `drover-prompts-gather' asks every host; agents ask
 ;; through `drover-anvil''s tool drover-prompts.  This file loads with
 ;; drover's core alone, as a host answering does.
@@ -55,6 +60,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'drover-core)
+(require 'drover-links)
 (require 'drover-transcript)
 (require 'drover-conversation)
 (require 'drover-claude-code)
@@ -130,12 +136,58 @@ wrote them, their fields decide (see `drover-prompts--claude-added-p').")
 (defconst drover-prompts--pasted-regexp "</?pasted_content\\(?: [^>\n]*\\)?>\n?"
   "Regexp matching the tags Claude Code wraps around text pasted into its prompt.")
 
+(defconst drover-prompts-left-out-reasons
+  '((automation . "an automation of an agent service, such as OpenCode's, sent it")
+    (queue . "drover's queue sent it: a run of a recurring prompt or a watch, a prompt an agent scheduled, or a goal's")
+    (agent . "another agent sent it through drover's tools")
+    (drover . "drover sent it of its own accord")
+    (configured . "the configuration leaves it out"))
+  "Why a prompt an engine records as the user's is left out, by reason.")
+
+;;;; Matching a prompt sent with its record
+
+;; A prompt drover sent a session, as its queue does, is recorded by
+;; the session's engine as the user's, at about the time it went, with
+;; its text: the same prompt.
+
+(defconst drover-prompts-match-before 120
+  "Seconds a prompt's record may come before the time it was told it went.")
+
+(defconst drover-prompts-match-after 900
+  "Seconds a prompt's record may come after the time it was told it went.
+A scheduled prompt waits up to `drover-schedule-wait-seconds' for its
+session; the time it went is when it was submitted.")
+
+(defun drover-prompts-normal (text)
+  "Return the opening of TEXT, a prompt, its blanks collapsed, or nil."
+  (when (stringp text)
+    (let ((text (string-trim
+                 (replace-regexp-in-string
+                  "[ \t\n\r]+" " "
+                  (replace-regexp-in-string "</?pasted_content\\(?: [^>\n]*\\)?>" "" text)))))
+      (unless (string-empty-p text)
+        (string-limit text 80)))))
+
+(defun drover-prompts-same-p (wanted text)
+  "Return non-nil when TEXT, a prompt recorded, is the prompt WANTED.
+They open alike: a prompt may come cut, or followed by what an event
+told.  Of a short one, the whole."
+  (let ((a (drover-prompts-normal wanted))
+        (b (drover-prompts-normal text)))
+    (and a b
+         (let ((length (min (length a) (length b))))
+           (if (< length 20)
+               (string= a b)
+             (string= (substring a 0 length) (substring b 0 length)))))))
+
 ;;;; Prompts
 
 ;; A prompt is a plist: :engine, a symbol; :id, the engine's identifier
 ;; of its conversation; :time, a float time; :text, bounded, and :cut,
 ;; its whole length when cut; :directory and :title of its conversation,
-;; when known; :host, the name of the host it is of, nil for this one.
+;; when known; :host, the name of the host it is of, nil for this one;
+;; while read, :left, why it is left out, among
+;; `drover-prompts-left-out-reasons', or nil.
 
 (defun drover-prompts--bound (text)
   "Return TEXT, a prompt's, trimmed and bounded, as (TEXT . LENGTH), or nil.
@@ -185,42 +237,105 @@ See `drover-anvil--signature'.")
   "Predicates of the prompts drover sends of its own accord, left out.
 A predicate whose file is not loaded is skipped.")
 
-(defun drover-prompts--ignored-p (text directory)
-  "Return non-nil when the prompt TEXT, of a session in DIRECTORY, is left out.
-A prompt another agent sent, which names its sender first, is, and so is
-one drover sent of its own accord (see `drover-prompts--own')."
-  (or (string-match-p drover-prompts--agent-regexp text)
-      (seq-some (lambda (own) (and (fboundp own) (funcall own text))) drover-prompts--own)
-      (drover-prompts--under-p directory drover-prompts-ignore-directories)
-      (seq-some (lambda (regexp) (and (stringp regexp) (string-match-p regexp text)))
-                drover-prompts-ignore-regexps)))
+(defun drover-prompts--left-reason (text directory)
+  "Return why the prompt TEXT, of a session in DIRECTORY, is left out, or nil.
+A prompt another agent sent, which names its sender first, is, `agent';
+one drover sent of its own accord (see `drover-prompts--own'),
+`drover'; one the configuration leaves out, `configured'."
+  (cond ((string-match-p drover-prompts--agent-regexp text) 'agent)
+        ((seq-some (lambda (own) (and (fboundp own) (funcall own text))) drover-prompts--own) 'drover)
+        ((or (drover-prompts--under-p directory drover-prompts-ignore-directories)
+             (seq-some (lambda (regexp) (and (stringp regexp) (string-match-p regexp text)))
+                       drover-prompts-ignore-regexps))
+         'configured)))
 
-(defun drover-prompts--make (engine id time text cut directory title)
-  "Return the prompt TEXT of ENGINE's conversation ID at TIME, or nil.
-Nil when the prompt is left out.  CUT is TEXT's whole length when cut;
-DIRECTORY and TITLE are its conversation's, or nil."
-  (unless (drover-prompts--ignored-p text directory)
-    (list :engine engine :id id :time time :text text :cut cut
-          :directory (and (stringp directory) (not (string-empty-p directory))
-                          (drover-bound-line directory 1024))
-          :title (drover-bound-line title 300))))
+(defun drover-prompts--make (engine id time text cut directory title &optional left)
+  "Return the prompt TEXT of ENGINE's conversation ID at TIME.
+CUT is TEXT's whole length when cut; DIRECTORY and TITLE are its
+conversation's, or nil.  A prompt left out tells why, as :left: LEFT,
+else what `drover-prompts--left-reason' tells."
+  (list :engine engine :id id :time time :text text :cut cut
+        :directory (and (stringp directory) (not (string-empty-p directory))
+                        (drover-bound-line directory 1024))
+        :title (drover-bound-line title 300)
+        :left (or left (drover-prompts--left-reason text directory))))
 
-(defun drover-prompts--finish (prompts)
+(defun drover-prompts--queued-p (delivery)
+  "Return non-nil when DELIVERY, a prompt the queue sent, is not the user's.
+A run of a recurring prompt or a watch, a prompt an agent scheduled,
+and a goal's, are not; a prompt the user scheduled, or typed while its
+session was busy, or sent from another host, is the user's."
+  (let ((origin (plist-get delivery :origin))
+        (by (plist-get delivery :by)))
+    (or (equal (plist-get delivery :kind) "copy")
+        (and (stringp origin) (string-prefix-p "goal " origin))
+        (and (null origin) (stringp by) (string-prefix-p "agent" by)))))
+
+(defun drover-prompts--deliveries (since until)
+  "Return what drover's queue sent from SINCE to UNTIL that is not the user's.
+As (ENGINE ID TIME TEXT), the conversation's engine and identifier,
+when the prompt went and its text.  Those of the moments around the
+period too, whose records may fall in it.  Nil where drover's queue
+cannot be read."
+  (when (and (require 'drover-schedule nil t) (fboundp 'drover-schedule-deliveries))
+    (let ((prefix (concat drover-links-type ":")))
+      (seq-keep (lambda (delivery)
+                  (when-let* (((drover-prompts--queued-p delivery))
+                              (link (plist-get delivery :link))
+                              ((string-prefix-p prefix link))
+                              (conversation (drover-links-parse (substring link (length prefix))))
+                              ((null (plist-get conversation :host))))
+                    (list (plist-get conversation :engine) (plist-get conversation :id)
+                          (plist-get delivery :time) (plist-get delivery :prompt))))
+                (drover-schedule-deliveries (- since drover-prompts-match-after)
+                                            (+ until drover-prompts-match-before))))))
+
+(defun drover-prompts--match-deliveries (prompts deliveries)
+  "Mark the PROMPTS DELIVERIES sent as left out, by the queue.
+PROMPTS are plists, oldest first; DELIVERIES as
+`drover-prompts--deliveries' gives them.  Each delivery is the first
+prompt not left out of its conversation recorded in its window with
+its text: one typed with the same text at another time stays."
+  (dolist (delivery deliveries)
+    (pcase-let ((`(,engine ,id ,time ,text) delivery))
+      (when-let* ((prompt (seq-find (lambda (prompt)
+                                      (and (null (plist-get prompt :left))
+                                           (eq (plist-get prompt :engine) engine)
+                                           (equal (plist-get prompt :id) id)
+                                           (<= (- time drover-prompts-match-before) (plist-get prompt :time)
+                                               (+ time drover-prompts-match-after))
+                                           (drover-prompts-same-p text (plist-get prompt :text))))
+                                    prompts)))
+        (plist-put prompt :left 'queue)))))
+
+(defun drover-prompts--finish (prompts &optional deliveries)
   "Return PROMPTS, without those read twice, oldest first, within the limit.
-A value (PROMPTS . CUT), CUT how many of the oldest were left out.  A
-conversation forked or resumed into another file copies its history: a
-prompt of an engine at one time with one text is the same prompt."
+A plist of :prompts, those kept; :cut, how many of the oldest were left
+out past the limit; :left, an alist (REASON . COUNT) of those left out
+for a reason of `drover-prompts-left-out-reasons', DELIVERIES, as
+`drover-prompts--deliveries' gives them, telling those drover's queue
+sent.  A conversation forked or resumed into another file copies its
+history: a prompt of an engine at one time with one text is the same
+prompt."
   (let ((seen (make-hash-table :test #'equal))
-        (kept nil))
+        (unique nil))
     (dolist (prompt prompts)
       (let ((key (list (plist-get prompt :engine) (round (* 1000 (plist-get prompt :time)))
                        (plist-get prompt :text))))
         (unless (gethash key seen)
           (puthash key t seen)
-          (push prompt kept))))
-    (let* ((sorted (sort kept :key (lambda (prompt) (plist-get prompt :time)) :in-place t))
-           (cut (max 0 (- (length sorted) drover-prompts-limit))))
-      (cons (nthcdr cut sorted) cut))))
+          (push prompt unique))))
+    (setq unique (sort unique :key (lambda (prompt) (plist-get prompt :time)) :in-place t))
+    (drover-prompts--match-deliveries unique deliveries)
+    (let* ((kept (seq-remove (lambda (prompt) (plist-get prompt :left)) unique))
+           (cut (max 0 (- (length kept) drover-prompts-limit))))
+      (list :prompts (mapcar (lambda (prompt) (plist-put prompt :left nil)) (nthcdr cut kept))
+            :cut cut
+            :left (seq-keep (lambda (entry)
+                              (let ((count (seq-count (lambda (prompt) (eq (plist-get prompt :left) (car entry)))
+                                                      unique)))
+                                (and (> count 0) (cons (car entry) count))))
+                            drover-prompts-left-out-reasons)))))
 
 ;;;; OpenCode
 
@@ -234,13 +349,14 @@ prompt of an engine at one time with one text is the same prompt."
 (defun drover-prompts--opencode-query (db from until)
   "Return a page of the user's messages of DB after FROM, before UNTIL.
 FROM is (MILLISECONDS . ID), UNTIL in milliseconds.  Each row is (ID
-SESSION CREATED TEXT LENGTH DIRECTORY TITLE PARENT), TEXT cut past
-`drover-prompts-text-limit'."
+SESSION CREATED TEXT LENGTH DIRECTORY TITLE PARENT AUTOMATION), TEXT
+cut past `drover-prompts-text-limit', AUTOMATION the automation that
+sent the message, as its metadata names it, or nil."
   (sqlite-select
    db
    (format (concat "SELECT m.id, m.session_id, m.time_created, "
                    "substr(json_extract(m.data, '$.text'), 1, %d), length(json_extract(m.data, '$.text')), "
-                   "s.directory, s.title, s.parent_id "
+                   "s.directory, s.title, s.parent_id, json_extract(m.data, '$.metadata.automation.id') "
                    "FROM session_message m LEFT JOIN session_v2 s ON s.id = m.session_id "
                    "WHERE m.type = 'user' AND (m.time_created > ?1 OR (m.time_created = ?1 AND m.id > ?2)) "
                    "AND m.time_created < ?3 ORDER BY m.time_created, m.id LIMIT %d")
@@ -249,8 +365,8 @@ SESSION CREATED TEXT LENGTH DIRECTORY TITLE PARENT), TEXT cut past
 
 (defun drover-prompts--opencode-row (row)
   "Return the prompt of ROW, a message of the user read, or nil.
-Messages of subagents are left out."
-  (pcase-let ((`(,_id ,session ,created ,text ,length ,directory ,title ,parent) row))
+Messages of subagents are none; one an automation sent is left out."
+  (pcase-let ((`(,_id ,session ,created ,text ,length ,directory ,title ,parent ,automation) row))
     (when-let* (((stringp session))
                 ((numberp created))
                 ((not (and (stringp parent) (not (string-empty-p parent)))))
@@ -258,7 +374,7 @@ Messages of subagents are left out."
       (drover-prompts--make 'opencode session (/ created 1000.0) (car bounded)
                             (and (or (cdr bounded) (and (numberp length) (> length drover-prompts-text-limit)))
                                  (if (numberp length) length (cdr bounded)))
-                            directory title))))
+                            directory title (and automation 'automation)))))
 
 (defun drover-prompts--opencode (since until add done)
   "Read OpenCode's prompts between SINCE and UNTIL, in slices from timers.
@@ -483,12 +599,11 @@ function stopping the reading."
                                  (pcase (plist-get entry :y)
                                    ("old" (setq old t))
                                    ("user"
-                                    (when-let* ((prompt (drover-prompts--make
-                                                         engine id (plist-get entry :t) (plist-get entry :x)
-                                                         (plist-get entry :c)
-                                                         (or (plist-get entry :d) (plist-get conversation :directory))
-                                                         title)))
-                                      (funcall add prompt)))))
+                                    (funcall add (drover-prompts--make
+                                                  engine id (plist-get entry :t) (plist-get entry :x)
+                                                  (plist-get entry :c)
+                                                  (or (plist-get entry :d) (plist-get conversation :directory))
+                                                  title)))))
                                (if (or old (not (plist-get result :more)))
                                    (progn (setq stopped t) (funcall done nil))
                                  (page (plist-get result :from)))))))
@@ -512,13 +627,21 @@ function stopping the reading."
 SINCE and UNTIL are float times, the period at most
 `drover-prompts-days-limit' days long.  CALLBACK gets, once, a plist:
 :prompts, oldest first, as described above; :cut, how many of the
-oldest were left out past `drover-prompts-limit'; :failures, a list of
-\(ENGINE . MESSAGE) for the engines or conversations that could not be
-read.  The files and the database are read in slices from timers,
-`drover-slice-delay' apart.  Return a function stopping the reading."
+oldest were left out past `drover-prompts-limit'; :left, an alist
+\(REASON . COUNT) of the prompts the engines record as the user's
+that were left out, by a reason of `drover-prompts-left-out-reasons';
+:failures, a list of (ENGINE . MESSAGE) for the engines or
+conversations that could not be read.  The files and the database are
+read in slices from timers, `drover-slice-delay' apart.  Return a
+function stopping the reading."
   (drover-prompts--check-period since until)
   (setq drover-prompts--truenames (make-hash-table :test #'equal))
-  (let* ((prompts nil)
+  (let* ((deliveries (condition-case err
+                         (drover-prompts--deliveries since until)
+                       (error (drover-warn "Prompts drover's queue sent are not told apart: %s"
+                                           (drover-error-message err))
+                              nil)))
+         (prompts nil)
          (failures nil)
          (stop nil)
          (stopped nil)
@@ -537,8 +660,8 @@ read.  The files and the database are read in slices from timers,
            (unless stopped
              (if (null sources)
                  (progn (setq stopped t)
-                        (pcase-let ((`(,kept . ,cut) (drover-prompts--finish prompts)))
-                          (funcall callback (list :prompts kept :cut cut :failures (nreverse failures)))))
+                        (funcall callback (append (drover-prompts--finish prompts deliveries)
+                                                  (list :failures (nreverse failures)))))
                (pcase-let ((`(,engine . ,source) (pop sources)))
                  (let ((ended nil))
                    (setq stop (condition-case err
@@ -582,10 +705,15 @@ first, counted with those cut already."
       (setq total (- total (pop sizes))
             cut (1+ cut))
       (pop wires))
-    (list :p (vconcat wires) :cut cut
-          :f (vconcat (mapcar (lambda (failure)
-                                (list :g (symbol-name (car failure)) :m (drover-bound-line (cdr failure) 300)))
-                              (plist-get result :failures))))))
+    (append
+     (list :p (vconcat wires) :cut cut
+           :f (vconcat (mapcar (lambda (failure)
+                                 (list :g (symbol-name (car failure)) :m (drover-bound-line (cdr failure) 300)))
+                               (plist-get result :failures))))
+     ;; An older drover reads none of it.
+     (and (plist-get result :left)
+          (list :lo (mapcan (lambda (entry) (list (intern (concat ":" (symbol-name (car entry)))) (cdr entry)))
+                            (plist-get result :left)))))))
 
 (defun drover-prompts--name (value limit)
   "Return VALUE when a string, a line of LIMIT characters at most, else nil."
@@ -613,9 +741,20 @@ Nothing is interned."
               :title (drover-prompts--name (plist-get wire :ti) 300)
               :host host)))))
 
+(defun drover-prompts--decode-left (told)
+  "Return TOLD, the counts of prompts left out a peer sent, as an alist, or nil.
+Of the reasons of `drover-prompts-left-out-reasons' alone, each a
+natural number; nil when the peer, an older drover, told none."
+  (when (and (consp told) (keywordp (car told)))
+    (seq-keep (lambda (entry)
+                (let ((count (plist-get told (intern (concat ":" (symbol-name (car entry)))))))
+                  (and (natnump count) (> count 0) (cons (car entry) count))))
+              drover-prompts-left-out-reasons)))
+
 (defun drover-prompts--decode (reply host)
   "Return REPLY, the prompts a peer HOST sent, checked and bounded, as a plist.
-Of :prompts, :cut and :failures, as `drover-prompts-collect' gives them."
+Of :prompts, :cut, :left and :failures, as `drover-prompts-collect'
+gives them."
   (let ((prompts nil)
         (failures nil)
         (wires (plist-get reply :p))
@@ -631,6 +770,7 @@ Of :prompts, :cut and :failures, as `drover-prompts-collect' gives them."
             (push (cons engine (or (drover-prompts--name (plist-get failure :m) 300) "failed")) failures)))))
     (list :prompts (nreverse prompts)
           :cut (let ((cut (plist-get reply :cut))) (if (natnump cut) cut 0))
+          :left (drover-prompts--decode-left (plist-get reply :lo))
           :failures (nreverse failures))))
 
 (defun drover-prompts-remote-answer (message reply)
@@ -658,8 +798,10 @@ Each host reads its own; a peer has SECONDS, by default
 :prompts, every host's, oldest first, each with its :host, nil for
 this one; :hosts, a list of plists telling how each host answered: its
 :host, :label, :status (`ok', `failed', `offline' for a peer not
-connected), :count, :cut, :failures and :message.  Return a function
-stopping the reading, after which CALLBACK is not called."
+connected), :count, :cut, :left, the prompts left out by reason, as
+`drover-prompts-collect' tells them, nil from an older drover, which
+tells none, :failures and :message.  Return a function stopping the
+reading, after which CALLBACK is not called."
   (drover-prompts--check-period since until)
   (drover-prompts-gather-hosts
    :prompts #'drover-prompts-collect
@@ -670,8 +812,8 @@ stopping the reading, after which CALLBACK is not called."
 (defun drover-prompts-gather-hosts (key collect hosts ask decode since until callback &optional seconds)
   "Read what COLLECT reads from SINCE to UNTIL, on this host and its peers.
 KEY names the list read, such as :prompts.  COLLECT is called with
-SINCE, UNTIL and a callback of a plist holding KEY's list, :cut and
-:failures, and returns a function stopping it.  HOSTS, nil or a
+SINCE, UNTIL and a callback of a plist holding KEY's list, :cut,
+:failures and maybe :left, and returns a function stopping it.  HOSTS, nil or a
 function, returns the peers as (NAME LABEL STATE), STATE `ready' for
 one to ask; ASK, called with a peer's NAME, a plist of :since and
 :until, a callback of (REPLY ERROR) and SECONDS, asks it, and may
@@ -705,7 +847,7 @@ is not called."
                (finish))))
          (settle-result (host result)
            (settle host 'ok :items (plist-get result key) :cut (plist-get result :cut)
-                   :failures (plist-get result :failures)))
+                   :left (plist-get result :left) :failures (plist-get result :failures)))
          (finish ()
            (unless finished
              (stop)
@@ -718,6 +860,7 @@ is not called."
                                :status (if late 'failed status)
                                :count (length (plist-get properties :items))
                                :cut (or (plist-get properties :cut) 0)
+                               :left (plist-get properties :left)
                                :failures (plist-get properties :failures)
                                :message (or (plist-get properties :message)
                                             (and late (format "did not answer within %d seconds" seconds))))

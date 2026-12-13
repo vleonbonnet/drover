@@ -1135,6 +1135,23 @@ The prompts are compared whole, engine, conversation, time, text, length cut and
 
 A peer asks with the request =prompts= (see =doc/remote.org=, Prompts the user sent): its host reads its own and answers once read, within 2 MB, the oldest left out first.  =drover-prompts-gather= asks every peer connected at once and waits =drover-prompts-timeout= seconds at most, telling by host whether each answered, failed, was not connected, or runs a drover reading no prompts.  The host stops reading once no one waits for the answer: the stream that asked ended, or the peer stopped asking (see =doc/remote.org=, Readings for peers).
 
+** Prompts nobody typed
+
+Engines record as the user's the prompts others sent a session: an automation of OpenCode's, drover's queue, another agent through drover's tools, drover of its own accord.  A week of the user's OpenCode prompts held 42 automations' of 405, a watchdog's every 30 minutes and a package watch's every 8 hours among them, which a review read as what the user keeps asking.  They are left out, each prompt read keeping why (=:left=), and counted by reason (=drover-prompts-left-out-reasons=) once the period is read (=drover-prompts--finish=), as a host's =:left=, an alist, so that what is left out shows:
+
+| Reason       | Told by                                                                                                                  |
+|--------------+--------------------------------------------------------------------------------------------------------------------------|
+| =automation= | the message's =metadata.automation=, which OpenCode writes on each prompt an automation sends, read in the same query    |
+| =queue=      | a delivery of the queue's ledger, or of the queue still holding it, matched with the prompt recorded in its conversation |
+| =agent=      | the opening an agent's prompt sent through drover's tools begins with (=drover-prompts--agent-regexp=)                   |
+| =drover=     | the predicates of the prompts drover sends of its own accord (=drover-prompts--own=)                                     |
+| =configured= | the user's options, =drover-prompts-ignore-regexps= and =drover-prompts-ignore-directories=                              |
+
+The queue's deliveries come from =drover-schedule-deliveries=, those of the period and the 15 minutes before it, from the ledger and from the queue once read: it holds the copies sent before the ledger began.  Not every delivery is someone else's: a run of a recurring prompt or a watch is (kind =copy=), and so is a prompt an agent scheduled (=:by= =agent ...=) and a goal's (=:origin= =goal ...=); a prompt the user scheduled, typed while the session was busy (=queued behind its requests=), handed off, or sent from another host is the user's.  Each delivery takes, of its conversation, the first prompt not left out recorded from two minutes before it went to fifteen after, whose opening is its own, as the routines find the turn a run started (=drover-prompts-same-p=, which =drover-turns= reads with): so a prompt the user types again, the same text at another time, stays.  The prompts are matched once read whole and the copies a fork made counted once, before the limit cuts the oldest.
+
+A peer tells its counts in its answer to =prompts=, as =lo=, which an older drover leaves out of its answer and ignores in a peer's: neither a capability nor a version is needed, and a peer telling none shows none.
+
+
 ** Slices that let Emacs read
 
 A long reading runs in slices from timers, and each slice schedules the next =drover-slice-delay= (5 ms) later, never at 0.  While Emacs waits for input, =wait_reading_process_output= runs the timers that are due, redisplays, and runs them again, as long as any timer ran, before it reads its processes and sockets.  A slice that schedules the next one at 0 is due at once, so a chain of such slices kept Emacs from reading for as long as the chain lasted.  Its timers still ran: spyglass's heartbeat found the peer silent and dropped the link, and the Emacs server answered no client.  On 2026-11-30, Core's Emacs read 30 days of prompts for Reaver this way: it read nothing for 60 s, and its heartbeat dropped the link after 20 s, so that Reaver's request failed with =the connection ended=; 7 and 14 days failed alike.
