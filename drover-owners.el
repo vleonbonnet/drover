@@ -34,6 +34,15 @@
 ;; there.  drover-anvil refuses a call whose caller is not the owner,
 ;; unless the call carries an override, which the harness asked the
 ;; user for.  What the user does is never checked.
+;;
+;; A bot is an agent with one job, each run of which starts a fresh
+;; session running that agent: the sessions of one host running one of
+;; its bots (`drover-owners-bot-agents') count as one owner, so that a
+;; run goes on with the work an earlier run took
+;; (`drover-owners-as-one-p').  Each host tells which of its sessions
+;; run a bot, as the agent it runs now.  So a session started running a
+;; bot's agent would own what the bot owns: only the bot's own runs
+;; start one (`drover-owners-start-check').
 
 ;;; Code:
 
@@ -47,6 +56,7 @@
 (require 'drover-items)
 
 (declare-function drover-remote-owners-gather "drover-remote-owners" (subject callback))
+(declare-function drover-remote-owners-bots "drover-remote-owners" (name callback))
 
 (defconst drover-owners-fetch-wait 10
   "Seconds at most a check waits for the archived sessions being fetched.
@@ -56,21 +66,53 @@ tells of it once fetched, which may never answer.")
 (defconst drover-owners-told 10
   "Pieces of work a refusal names at most; how many more it then tells.")
 
+(defcustom drover-owners-bot-agents nil
+  "The agents of this host that are bots, by name.
+A bot is an agent with one job, each run of which starts a fresh
+session running that agent, as an OpenCode agent of that name.  The
+sessions of this host running one of these agents count as one owner:
+any of them acts on the open work another of them owns, as that
+session would itself.  A session counts by the agent it runs at the
+time of the call, as `drover-session-agent' tells it: one switched to
+another agent since owns its work alone.  Sessions of other hosts are
+those hosts' bots, by their own lists.  So only the bot's own runs
+start a session running one of these agents through an agent's tool;
+another caller needs an override.  Empty, each session owns its work
+alone."
+  :type '(repeat (string :tag "Agent"))
+  :group 'drover)
+
 ;;;; Sessions
 
 ;; A session is named as an item keeps the session that took it (see
 ;; `drover-items-session-of'): :engine, :id and :host, its conversation,
 ;; :host nil for this host, and :key, its key here when drover lists
-;; it, :title; with :archived when it is archived, and :gone when
-;; drover lists it no more.
+;; it, :title; with :archived when it is archived, :gone when drover
+;; lists it no more, and :bot, the agent it runs, when its host lists
+;; that agent among its bots.
+
+(defun drover-owners-bots ()
+  "Return the agents of this host that are bots, names.
+Those of `drover-owners-bot-agents' that are names."
+  (seq-uniq (seq-filter (lambda (agent) (and (stringp agent) (not (string-empty-p agent))))
+                        drover-owners-bot-agents)))
+
+(defun drover-owners--agent-bot (agent bots)
+  "Return AGENT, the name of an agent, when BOTS, names of bots, hold it."
+  (and (stringp agent) (car (member agent bots))))
 
 (defun drover-owners-of-record (session)
-  "Return SESSION, a record, named as owners are."
-  (let ((named (drover-items-session-of session)))
+  "Return SESSION, a record, named as owners are.
+A session of this host running one of its bots tells it, as :bot."
+  (let ((named (drover-items-session-of session))
+        (host (drover-session-host session)))
     (append named
-            (and (not (plist-member named :host)) (list :host (drover-session-host session)))
+            (and (not (plist-member named :host)) (list :host host))
             (and (drover-session-backend session) (list :key (drover-session-key session)))
-            (and (drover-session-archived-p session) (list :archived t)))))
+            (and (drover-session-archived-p session) (list :archived t))
+            (when-let* (((drover-owners--same-host-p host nil))
+                        (bot (drover-owners--agent-bot (drover-session-agent session) (drover-owners-bots))))
+              (list :bot bot)))))
 
 (defun drover-owners--of-taken (taken)
   "Return TAKEN, the session an item records, named as owners are.
@@ -104,6 +146,30 @@ By their conversations when both tell one, else by their keys."
                 (equal (plist-get a :id) (plist-get b :id))
                 (drover-owners--same-host-p (plist-get a :host) (plist-get b :host)))
          (and (plist-get a :key) (equal (plist-get a :key) (plist-get b :key))))))
+
+(defun drover-owners-as-one-p (a b)
+  "Return non-nil when A and B, sessions named as owners are, count as one owner.
+One session, or two sessions of one host running one of its bots, as
+their :bot tells (see `drover-owners-bot-agents')."
+  (and a b
+       (or (drover-owners-same-p a b)
+           (and (stringp (plist-get a :bot))
+                (equal (plist-get a :bot) (plist-get b :bot))
+                (drover-owners--same-host-p (plist-get a :host) (plist-get b :host))))))
+
+(defun drover-owners--bot (owner told)
+  "Return the bot OWNER, a session named as owners are, runs, or nil.
+Its :bot, when it tells one.  Else, for a session of this host, the
+agent its record runs now, when `drover-owners-bot-agents' lists it;
+for a session of a peer, that agent as this host lists the session,
+when the peer told it among its bots: TOLD is an alist (HOST . AGENTS)
+of the bots each peer told."
+  (or (plist-get owner :bot)
+      (when-let* ((bots (if (drover-owners--same-host-p (plist-get owner :host) nil)
+                            (drover-owners-bots)
+                          (cdr (assoc-string (plist-get owner :host) told t))))
+                  (record (drover-owners-record owner)))
+        (drover-owners--agent-bot (drover-session-agent record) bots))))
 
 (defun drover-owners-record (session)
   "Return the record this host knows of SESSION, named as owners are, or nil."
@@ -307,9 +373,10 @@ told.  Nothing is waited for."
 ;;;; Checking a call
 
 (defun drover-owners--same-entry-p (a b)
-  "Return non-nil when the entries A and B tell the same work of one owner."
+  "Return non-nil when the entries A and B tell the same work of one owner.
+Sessions that count as one owner are one (see `drover-owners-as-one-p')."
   (and (eq (plist-get a :kind) (plist-get b :kind))
-       (drover-owners-same-p (plist-get a :owner) (plist-get b :owner))
+       (drover-owners-as-one-p (plist-get a :owner) (plist-get b :owner))
        (if (eq (plist-get a :kind) 'task)
            (equal (plist-get a :heading) (plist-get b :heading))
          (and (eql (plist-get a :number) (plist-get b :number))
@@ -335,11 +402,14 @@ through `drover-remote-owners-gather' when the remote layer runs.
 CALLBACK gets a plist: :owned, the work open that a session other than
 CALLER owns, entries; :unchecked, the hosts that could not tell, each
 \(LABEL . WHY); or :failure, why the host of SESSION, whose own lists
-and task tell most, could not tell, and nothing is known.
+and task tell most, could not tell, and nothing is known.  Another
+session of this host running the bot CALLER runs counts as CALLER, its
+work left out of :owned (see `drover-owners-as-one-p').
 
-An entry is a plist: :kind, `item' or `task'; :owner, its owner;
-:title and :status; for an item, :number and :list, the session whose
-list holds it, and :heading; for a task, :heading, its ID.  Nothing is
+An entry is a plist: :kind, `item' or `task'; :owner, its owner, with
+the bot it runs as its host tells it (see `drover-owners--bot'); :title
+and :status; for an item, :number and :list, the session whose list
+holds it, and :heading; for a task, :heading, its ID.  Nothing is
 waited for: CALLBACK is called at once when everything is known here."
   (let ((pending 2)
         (here nil)
@@ -367,10 +437,19 @@ waited for: CALLBACK is called at once when everything is known here."
                                              (plist-get entry :failure))))))))
                   (owned nil))
              (unless failed
-               (dolist (entry (append here (mapcan (lambda (host) (copy-sequence (plist-get host :owned))) there)))
-                 (unless (or (drover-owners-same-p (plist-get entry :owner) caller)
-                             (seq-some (lambda (other) (drover-owners--same-entry-p entry other)) owned))
-                   (push entry owned))))
+               (let ((told (seq-keep (lambda (host)
+                                       (when-let* ((bots (plist-get host :bots)))
+                                         (cons (plist-get host :host) bots)))
+                                     there)))
+                 (dolist (entry (append here (mapcan (lambda (host) (copy-sequence (plist-get host :owned))) there)))
+                   (let* ((owner (plist-get entry :owner))
+                          (bot (drover-owners--bot owner told))
+                          (entry (if (or (null bot) (plist-get owner :bot))
+                                     entry
+                                   (plist-put (copy-sequence entry) :owner (append (list :bot bot) owner)))))
+                     (unless (or (drover-owners-as-one-p (plist-get entry :owner) caller)
+                                 (seq-some (lambda (other) (drover-owners--same-entry-p entry other)) owned))
+                       (push entry owned))))))
              (funcall callback
                       (if failed
                           (list :failure failed)
@@ -388,11 +467,73 @@ waited for: CALLBACK is called at once when everything is known here."
           (drover-remote-owners-gather subject (lambda (hosts) (setq there hosts) (one)))
         (one)))))
 
+;;;; Starting a session running a bot's agent
+
+(defun drover-owners--start-why (agent host kept)
+  "Return why a session running AGENT, a bot's, is not started on HOST.
+HOST is a peer's name, or nil for this host; KEPT is non-nil when the
+session is a fork running the agent of the session it forks.  A
+refusal's first sentence, without what to do."
+  (format "Refused: %s is the agent of a bot%s, and only that bot's own runs start sessions of it%s"
+          agent
+          (if host (format " of %s" (drover-host-label host)) "")
+          (if kept ": a fork runs the agent of the session it forks, unless given another" "")))
+
+(defun drover-owners-start-check (start caller callback)
+  "Tell CALLBACK, once, whether CALLER may start the session START tells of.
+START is a plist: :agent, the agent the session asks to run, nil for
+its harness's default; :host, the host it starts on, nil for this one;
+:kept, non-nil when it is a fork running the agent of the session it
+forks.  A session running one of its host's bots counts as that bot
+\(see `drover-owners-bot-agents'), so only the bot's own runs start one:
+CALLER, the calling session named as owners are, or nil, may when it is
+a session of that host running that bot.
+
+CALLBACK gets nil when CALLER may, else (:why SENTENCE), the first
+sentence of a refusal.  The bots of another host are asked of it (see
+`drover-remote-owners-bots'): a host that cannot tell refuses, as the
+host of a session acted on that cannot tell who owns its work does.
+Nothing is waited for: CALLBACK is called at once for this host."
+  (let ((agent (plist-get start :agent))
+        (host (let ((host (plist-get start :host)))
+                (and host (not (drover-host-local-p host)) host)))
+        (kept (plist-get start :kept)))
+    (cl-flet ((judge (bots)
+                (when (and (drover-owners--agent-bot agent bots)
+                           (not (and (equal (plist-get caller :bot) agent)
+                                     (drover-owners--same-host-p (plist-get caller :host) host))))
+                  (list :why (drover-owners--start-why agent host kept)))))
+      (cond
+       ((not (and (stringp agent) (not (string-empty-p agent))))
+        (funcall callback nil))
+       ((null host)
+        (funcall callback (judge (drover-owners-bots))))
+       ((not (and (featurep 'drover-remote) (require 'drover-remote-owners nil t)))
+        (funcall callback (list :why (format "Refused: only a bot's own runs start sessions of its agent, and %s cannot be asked whether %s is one of its bots: drover-remote-mode is off"
+                                             (drover-host-label host) agent))))
+       (t
+        (drover-remote-owners-bots
+         host
+         (lambda (told)
+           (funcall callback
+                    (if-let* ((why (plist-get told :failure)))
+                        (list :why (format "Refused: only a bot's own runs start sessions of its agent, and %s could not tell whether %s is one of its bots: %s"
+                                           (drover-host-label host) agent why))
+                      (judge (plist-get told :bots)))))))))))
+
 ;;;; Telling an agent
+
+(defun drover-owners--owner-text (owner)
+  "Return OWNER, a session named as owners are, as a refusal names it.
+Its Org link, and the bot it runs, when it runs one."
+  (concat (drover-owners-link owner)
+          (if-let* ((bot (plist-get owner :bot)))
+              (format ", a session of the bot %s," (drover-bound-line bot 60))
+            "")))
 
 (defun drover-owners-describe (entry)
   "Return what ENTRY, owned work, tells, one line for a refusal."
-  (let ((owner (drover-owners-link (plist-get entry :owner)))
+  (let ((owner (drover-owners--owner-text (plist-get entry :owner)))
         (status (symbol-name (plist-get entry :status))))
     (pcase (plist-get entry :kind)
       ('task (format "%s owns the task %s (%s), as the first session serving it"

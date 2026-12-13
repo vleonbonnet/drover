@@ -54,9 +54,11 @@
 ;; as reading a large file would, the calls counted.
 ;; On command it keeps lists of items for its sessions, as their agents
 ;; give them, and writes Org files of its own for their headings and
-;; places, its ID locations and agenda its own; its cheap model answers
-;; what a command says, and it tells the notices pending for a session,
-;; which Claude Code's hooks take on command.  With DROVER_AGENT_ORG set,
+;; places, its ID locations and agenda its own; its sessions run the
+;; agents a command says, some of which it lists as its bots; its cheap
+;; model answers what a command says, and it tells the notices pending
+;; for a session, which Claude Code's hooks take on command.  With
+;; DROVER_AGENT_ORG set,
 ;; it loads Org and its modules before it listens: done by its first
 ;; command, that took Emacs 11 s with every processor busy, past the
 ;; heartbeat's timeout, and its peer dropped it.  With
@@ -119,6 +121,7 @@
 (defvar org-todo-keywords)
 (defvar drover-items-fresh-interval)
 (defvar drover-remote-items-check-delay)
+(defvar drover-owners-bot-agents)
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
 (declare-function drover-items-set "drover-items" (session items))
 (declare-function drover-drafts-create "drover-drafts" (session kind to text))
@@ -814,6 +817,7 @@ It keeps what it sent, and answers a link of its own."
              (let ((copy (copy-sequence session)))
                (when (plist-get args :title) (setf (drover-session-title copy) (plist-get args :title)))
                (when (plist-get args :directory) (setf (drover-session-directory copy) (plist-get args :directory)))
+               (when (plist-get args :agent) (setf (drover-session-agent copy) (plist-get args :agent)))
                (when (plist-get args :status)
                  (setf (drover-session-status copy) (intern (plist-get args :status))))
                (setf (drover-session-updated copy) (- (float-time) (* 86400 (or (plist-get args :days-ago) 0))))
@@ -1216,6 +1220,11 @@ It keeps what it sent, and answers a link of its own."
        ;; Session ID serves the task of the heading HEADING.
        (require 'drover-task)
        (drover-task-note-session (cons 'fake (plist-get args :id)) (plist-get args :heading))
+       (funcall reply (list :ok t)))
+      ("bots"
+       ;; The agents of this host that are bots, NAMES.
+       (require 'drover-owners)
+       (setq drover-owners-bot-agents (append (plist-get args :names) nil))
        (funcall reply (list :ok t)))
       ("hands-on-ret"
        ;; Terminal ID tells, as a claude-code-ide terminal does, that RET
