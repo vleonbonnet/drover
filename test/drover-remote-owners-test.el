@@ -140,5 +140,96 @@ of the fake engine, which links name here, and take prompts."
                                owned)
                        '((task "H-WAITING" "s1" "agent"))))))))
 
+;;;; Bots
+
+(defun drover-remote-owners-test-run (agents)
+  "Have this host's sessions run AGENTS, an alist (ID . AGENT), from now on."
+  (setq drover-test-sessions
+        (mapcar (lambda (session)
+                  (let ((copy (copy-sequence session)))
+                    (setf (drover-session-agent copy) (cdr (assoc (drover-session-id session) agents)))
+                    copy))
+                drover-test-sessions))
+  (drover-backend-changed 'fake)
+  (drover-changed-now))
+
+(defun drover-remote-owners-test-create-refusal (directory)
+  "Return why a session started in DIRECTORY on the heading H-WAITING is refused, its job waited for."
+  (cadr (should-error (drover-remote-items-test-tool #'drover-anvil--tool-create nil directory
+                                                     "Take [[id:H-WAITING][the vendor]] on."))))
+
+(ert-deftest drover-remote-owners-test-bot-here ()
+  "Sessions of one bot of this host count as one owner of the work another host holds."
+  (drover-remote-owners-test-with
+    (drover-remote-test-command "items-set" :id "s0" :items [["Cache key" "open"] ["Vendor" "open" "H-WAITING"]])
+    (dolist (number '(1 2))
+      (drover-remote-test-command "item-take" :id "s0" :n number :to "agent-session://viewer/fake/conv-u"
+                                  :title "Session u"))
+    (let ((drover-owners-bot-agents '("pr-watch" "triage"))
+          (item "[[agent-session:fake/conv-u][Session u]], a session of the bot pr-watch, owns item 1, “Cache key” (open), of the list of [[agent-session://agent/fake/s0][Session s0]], as the session that took it")
+          (heading "[[agent-session:fake/conv-u][Session u]], a session of the bot pr-watch, owns item 2, “Vendor” (blocked), of the list of [[agent-session://agent/fake/s0][Session s0]], as the session that took it"))
+      ;; t, another run of u's bot, prompts u, and starts a session on
+      ;; the heading of an item u took, both held there.
+      (drover-remote-owners-test-run '(("t" . "pr-watch") ("u" . "pr-watch")))
+      (should (equal (alist-get 'outcome (drover-remote-items-test-tool #'drover-anvil--tool-send "fake/u" "Go on"))
+                     "sent"))
+      (should (equal (alist-get 'outcome (drover-remote-items-test-tool #'drover-anvil--tool-create nil dir
+                                                                       "Take [[id:H-WAITING][the vendor]] on."))
+                     "started"))
+      ;; Another bot, and a session running no bot, are refused, u's bot named.
+      (dolist (agent '("triage" "build"))
+        (drover-remote-owners-test-run `(("t" . ,agent) ("u" . "pr-watch")))
+        (should (equal (drover-remote-owners-test-refusal "fake/u" "Go on")
+                       (concat "Refused: another session owns this open work, and only its owner acts on it: "
+                               item "; " heading drover-remote-owners-test-advice)))
+        (should (string-search heading (drover-remote-owners-test-create-refusal dir))))
+      (should (equal (mapcar #'cdr (seq-filter (lambda (call) (eq (car call) :submit)) drover-test-calls))
+                     (list (list "u" (drover-anvil-test-signed "Go on"))))))
+    ;; Not listed as a bot here, u owns its work alone.
+    (drover-remote-owners-test-run '(("t" . "pr-watch") ("u" . "pr-watch")))
+    (should (string-search "[[agent-session:fake/conv-u][Session u]] owns item 1, “Cache key” (open)"
+                           (drover-remote-owners-test-refusal "fake/u" "Go on")))
+    (should (string-search "[[agent-session:fake/conv-u][Session u]] owns item 2, “Vendor” (blocked)"
+                           (drover-remote-owners-test-create-refusal dir)))))
+
+(ert-deftest drover-remote-owners-test-bot-there ()
+  "A session of another host's bot is that host's: refused here, named with the bot that host tells."
+  (drover-remote-owners-test-with
+    (drover-remote-test-command "items-set" :id "s0" :items [["Cache key" "open"]])
+    (drover-remote-test-command "item-take" :id "s0" :n 1 :to "agent-session:fake/s1" :title "Session s1")
+    (drover-remote-test-command "change" :ids ["s1"] :agent "pr-watch" :status "idle" :now t)
+    (should (drover-remote-test-wait (lambda () (equal (drover-session-agent (drover-remote-test-session "s1"))
+                                                       "pr-watch"))))
+    ;; An item of this host's list that s1 took.
+    (drover-items-set (drover-find 'fake "u")
+                      (list (list :title "Port the parser" :status 'open
+                                  :session (list :engine 'fake :id "s1" :host "agent" :title "Session s1"))))
+    (drover-remote-owners-test-run '(("t" . "pr-watch")))
+    (let ((drover-owners-bot-agents '("pr-watch"))
+          (there "[[agent-session://agent/fake/s1][Session s1]]%s owns item 1, “Cache key” (open), of the list of [[agent-session://agent/fake/s0][Session s0]], as the session that took it")
+          (here "[[agent-session://agent/fake/s1][Session s1]]%s owns item 1, “Port the parser” (open), of the list of [[agent-session:fake/conv-u][Session u]], as the session that took it"))
+      ;; The agent lists no bots, as an older drover: s1 is named alone.
+      (should (equal (drover-remote-owners-test-refusal "remote:agent/fake/s1" "Go on")
+                     (concat "Refused: another session owns this open work, and only its owner acts on it: "
+                             (format here "") "; " (format there "") drover-remote-owners-test-advice)))
+      ;; Its bot of the same name is not this host's: t is refused, s1
+      ;; named with the bot the agent tells, held there and here.
+      (drover-remote-test-command "bots" :names ["pr-watch"])
+      (should (equal (drover-remote-owners-test-refusal "remote:agent/fake/s1" "Go on")
+                     (let ((bot ", a session of the bot pr-watch,"))
+                       (concat "Refused: another session owns this open work, and only its owner acts on it: "
+                               (format here bot) "; " (format there bot) drover-remote-owners-test-advice))))
+      (should-not (drover-remote-test-calls "send"))
+      ;; The agent tells its bots, and the bot of its own session alone.
+      (pcase-let ((`(,reply ,error) (drover-remote-items-test-ask '(:op "owners" :s "agent-session://agent/fake/s1"))))
+        (should-not error)
+        (should (equal (plist-get reply :b) ["pr-watch"]))
+        (let ((owned (append (plist-get reply :owned) nil)))
+          (should (equal (mapcar (lambda (data) (plist-get data :ob)) owned) '("pr-watch")))
+          (should (equal (plist-get (plist-get (drover-remote-owners--decode (car owned) "agent") :owner) :bot)
+                         "pr-watch"))
+          (should-not (plist-get (plist-get (drover-remote-owners--decode (car owned) "other") :owner) :bot))))
+      (should (equal (drover-remote-owners--bots ["a" 1 "" "a" "b"]) '("a" "b"))))))
+
 (provide 'drover-remote-owners-test)
 ;;; drover-remote-owners-test.el ends here

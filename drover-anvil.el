@@ -561,13 +561,14 @@ deferral answering once the job did; otherwise the job, for
 
 ;; One owner per item (see `drover-owners'): a call acting on a session
 ;; that owns open work, or starting a session on a task another session
-;; owns, is refused unless its caller is the owner, or the call carries
-;; an override, which the harness asks the user for in every mode.
+;; owns, is refused unless its caller is the owner, or another session
+;; of its host running the owner's bot, or the call carries an override,
+;; which the harness asks the user for in every mode.
 
 (declare-function drover-owners-check "drover-owners" (subject caller callback))
 (declare-function drover-owners-refusal "drover-owners" (tool entries caller))
 (declare-function drover-owners-of-record "drover-owners" (session))
-(declare-function drover-owners-same-p "drover-owners" (a b))
+(declare-function drover-owners-as-one-p "drover-owners" (a b))
 (declare-function drover-task--directory-id "drover-task" (directory))
 (declare-function drover-task-prompt-id "drover-task" (text))
 (declare-function drover-task-id-of "drover-task" (session))
@@ -598,10 +599,12 @@ Nil for no ID."
 SUBJECT is as `drover-owners-check' takes it, or nil for no work owned.
 A call carrying OVERRIDE, the reason it gives, which the harness asked
 the user for, acts, the override logged; so does one whose caller is the
-session SUBJECT names.  Otherwise the work is looked for on every host,
-and a call on work open that another session owns is refused, naming
-the owners, the user to be told or the call made again with an
-override.  THEN is called at once when everything is known here."
+session SUBJECT names, or counts as it, another session of its host
+running the same bot (see `drover-owners-as-one-p').  Otherwise the
+work is looked for on every host, and a call on work open that another
+session owns is refused, naming the owners, the user to be told or the
+call made again with an override.  THEN is called at once when
+everything is known here."
   (let ((tool (drover-anvil--job-get id :tool))
         (key (drover-anvil--job-get id :key)))
     (cond
@@ -616,7 +619,7 @@ override.  THEN is called at once when everything is known here."
                               (drover-owners-of-record record)
                             (list :key caller)))))
         (if (and calling (eq (car subject) :session)
-                 (drover-owners-same-p calling (cadr subject)))
+                 (drover-owners-as-one-p calling (cadr subject)))
             (funcall then)
           (drover-owners-check
            subject calling
@@ -3475,34 +3478,34 @@ MCP Parameters:
      :description "Read one session by key: its link, status, model, what it waits for, the work its ended turn left running in the background, and the recap of its last turn (the user's last prompt, the agent's reply, the files it changed) and the pending requests' identifiers, choices and fields.  A question's field tells its header (title), its question (description) and the Markdown that comes before the question (body), with the whole body's length in body_cut when body is cut.")
     (drover-anvil--tool-create
      :id "drover-session-create"
-     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Start one only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  Returns its key, its link and what it runs (model, effort, provider); follow its turn with drover-session-wait.  A session that would serve a task another session owns (its first prompt links the heading, or it works in the task's worktree) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
+     :description "Start an agent session, unseen, on this host or another (host), in a directory (the caller's by default), on a harness (the user's preferred one by default), model, effort and agent, and send it a first prompt.  Start one only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  Returns its key, its link and what it runs (model, effort, provider); follow its turn with drover-session-wait.  A session that would serve a task another session owns (its first prompt links the heading, or it works in the task's worktree) is refused, the owner named, unless that session is of the same bot as you: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-fork
      :id "drover-session-fork"
-     :description "Fork a session whole into a new session, unseen: the caller's own by default.  Fork only when the user asks for a fork, or chose a fork in drover's list of items.  For other work you delegate, use a subagent.  The fork holds the conversation so far.  Link it to an Org heading as its task (task), choose the agent it runs (agent, such as build or plan), and send it a prompt (prompt).  Returns its key and its link.  A harness that cannot fork is refused, and named; so is an agent it does not offer.  A fork of a task another session owns (the task given, else its original's) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
+     :description "Fork a session whole into a new session, unseen: the caller's own by default.  Fork only when the user asks for a fork, or chose a fork in drover's list of items.  For other work you delegate, use a subagent.  The fork holds the conversation so far.  Link it to an Org heading as its task (task), choose the agent it runs (agent, such as build or plan), and send it a prompt (prompt).  Returns its key and its link.  A harness that cannot fork is refused, and named; so is an agent it does not offer.  A fork of a task another session owns (the task given, else its original's) is refused, the owner named, unless that session is of the same bot as you: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-task-start
      :id "drover-task-start"
-     :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  Start a task only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory, branch and what it runs (model, effort, provider).  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.  A task another session owns (it served the task first, or took an open item of the heading) is refused, the owner named: tell the user, or call again with override, the reason, which asks the user.")
+     :description "Start the task of an Org heading, by its ID, as the user does on the heading: its place is made (a worktree of its repository, its main checkout or a folder), and a session starts there, unseen, whose first prompt links the heading and quotes its body.  Start a task only when the user asks for a new session, or chose a new session in drover's list of items.  For other work you delegate, use a subagent.  A task working somewhere already continues: another session starts in its place.  Returns the session's key, link, directory, branch and what it runs (model, effort, provider).  Its session runs the agent given (agent, such as build or plan), the harness's default otherwise.  Nothing is asked: a choice the heading leaves open (repo, directory) is refused, with the values that work, and so is an agent the harness does not offer.  A task another session owns (it served the task first, or took an open item of the heading) is refused, the owner named, unless that session is of the same bot as you: tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-send
      :id "drover-session-send"
-     :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  drover puts a line naming your session before it, so that its reader knows it comes from you, not the user; do not sign it yourself.  Then wait for its turn with drover-session-wait.  A session that owns open work (an item it took, a task it served first) takes prompts from itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
+     :description "Send a prompt to a session, as its front end delivers prompts (OpenCode queues or steers a running turn).  drover puts a line naming your session before it, so that its reader knows it comes from you, not the user; do not sign it yourself.  Then wait for its turn with drover-session-wait.  A session that owns open work (an item it took, a task it served first) takes prompts from itself alone, or from another session of the same bot: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-wait
      :id "drover-session-wait" :read-only t
      :description "Wait until a session's turn ends or it needs the user (a permission or a question), with a timeout; answers the outcome, its status and the recap of the turn.  A turn that ended with work left running in the background (background, such as a subagent) ends once the session went on with that work's report.  Emacs never waits: the call does.  Never on the caller itself nor a session waiting on it.")
     (drover-anvil--tool-answer
      :id "drover-session-answer"
-     :description "Answer a session's pending question (answers by field key) or permission (decision once, always or reject), or dismiss it.  A session that owns open work (an item it took, a task it served first) is answered by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
+     :description "Answer a session's pending question (answers by field key) or permission (decision once, always or reject), or dismiss it.  A session that owns open work (an item it took, a task it served first) is answered by itself alone, or by another session of the same bot: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-interrupt
      :id "drover-session-interrupt"
-     :description "Stop a session's running turn.  A session that owns open work (an item it took, a task it served first) is interrupted by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
+     :description "Stop a session's running turn.  A session that owns open work (an item it took, a task it served first) is interrupted by itself alone, or by another session of the same bot: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-archive
      :id "drover-session-archive"
-     :description "Archive a session, closing its buffer; its conversation stays.  A session that owns open work (an item it took, a task it served first) is archived by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
+     :description "Archive a session, closing its buffer; its conversation stays.  A session that owns open work (an item it took, a task it served first) is archived by itself alone, or by another session of the same bot: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-after
      :id "drover-session-after"
      :description "Have drover send a prompt to your own session after the next event it knows, such as opencode-restart or emacs-restart.  Use it when a step needs that event, such as tools that load only once the service restarts, then end your turn: the session carries on once it happened.  It asks for the event, as a prompt the user schedules does, and the user can cancel it.")
     (drover-anvil--tool-schedule
      :id "drover-schedule"
-     :description "Have drover send a session a prompt later: once (in 90m, tomorrow 7:00, an ISO 8601 time), recurring (every weekday 9am Europe/Paris, every 30m), when its running turn ends, or after an event drover knows.  A session of another host is scheduled there, which reads the time with its own clock and events.  It survives restarts, and the user may cancel it.  A session that owns open work (an item it took, a task it served first) has prompts scheduled by itself alone: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
+     :description "Have drover send a session a prompt later: once (in 90m, tomorrow 7:00, an ISO 8601 time), recurring (every weekday 9am Europe/Paris, every 30m), when its running turn ends, or after an event drover knows.  A session of another host is scheduled there, which reads the time with its own clock and events.  It survives restarts, and the user may cancel it.  A session that owns open work (an item it took, a task it served first) has prompts scheduled by itself alone, or by another session of the same bot: drover refuses, naming the owner; tell the user, or call again with override, the reason, which asks the user.")
     (drover-anvil--tool-fire
      :id "drover-schedule-fire"
      :description "Tell drover an event happened, by name, releasing the prompts waiting for it, with what happened; or that it will not happen, cancelling them.")

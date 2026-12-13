@@ -270,5 +270,91 @@ of `drover-items-test-org' is visited, the prompt queue empty."
       (drover-owners-held (list :headings '("H-NONE-SUCH")) (lambda (entries) (setq held entries)))
       (should-not held))))
 
+;;;; Bots
+
+(defun drover-owners-test-run (id agent &rest properties)
+  "Return the fake session ID, of conversation conv-ID, running AGENT, with PROPERTIES."
+  (apply #'drover-test-session id (append properties (list :engine 'fake :engine-id (concat "conv-" id)
+                                                           :status 'working :agent agent :created 3.0))))
+
+(defun drover-owners-test-switch (id agent)
+  "Have the fake session ID run AGENT from now on, as switching its agent does."
+  (setq drover-test-sessions
+        (mapcar (lambda (session)
+                  (if (equal (drover-session-id session) id)
+                      (let ((copy (copy-sequence session)))
+                        (setf (drover-session-agent copy) agent)
+                        copy)
+                    session))
+                drover-test-sessions))
+  (drover-backend-changed 'fake)
+  (drover-changed-now))
+
+(defconst drover-owners-test-bot-item
+  "[[agent-session:fake/conv-other][Session other]], a session of the bot pr-watch, owns item 1, “Fix the cache key” (open), of the list of [[agent-session:fake/conv-me][Session me]], as the session that took it"
+  "How a refusal names item 1 of the list of me, which other, of the bot pr-watch, took.")
+
+(ert-deftest drover-owners-test-bot ()
+  "The sessions of one bot count as one owner: another run acts on what a run took; others are refused."
+  (drover-owners-test-with (list (drover-owners-test-other :agent "pr-watch")
+                                 (drover-owners-test-run "tuesday" "pr-watch")
+                                 (drover-owners-test-run "triage" "triage")
+                                 (drover-owners-test-run "plain" "build"))
+    (drover-owners-test-take)
+    (let ((drover-owners-bot-agents '("pr-watch" "triage")))
+      ;; Another run of the bot prompts the run that took the item.
+      (drover-owners-test-as "tuesday"
+        (should (equal (alist-get 'outcome (drover-anvil-test-json (drover-anvil--tool-send "fake/other" "Go on")))
+                       "sent")))
+      ;; Another bot, and a session running no bot, are refused, the owner's bot named.
+      (dolist (caller '("triage" "plain"))
+        (drover-owners-test-as caller
+          (should (drover-owners-test-refused-p
+                   (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on")
+                   "drover-session-send" drover-owners-test-bot-item))))
+      (should (equal (mapcar #'cdr (seq-filter (lambda (call) (eq (car call) :submit)) drover-test-calls))
+                     (list (list "other" (drover-owners-test-as "tuesday" (drover-anvil-test-signed "Go on"))))))
+      ;; A run switched to another agent since owns its work alone, by the agent it runs now.
+      (drover-owners-test-switch "other" "build")
+      (drover-owners-test-as "tuesday"
+        (should (drover-owners-test-refused-p
+                 (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on")
+                 "drover-session-send" drover-owners-test-item))))
+    ;; An agent this host does not list as a bot owns as any session does.
+    (drover-owners-test-switch "other" "pr-watch")
+    (dolist (bots '(nil ("triage")))
+      (let ((drover-owners-bot-agents bots))
+        (drover-owners-test-as "tuesday"
+          (should (drover-owners-test-refused-p
+                   (drover-owners-test-refusal #'drover-anvil--tool-send "fake/other" "Go on")
+                   "drover-session-send" drover-owners-test-item)))))))
+
+(ert-deftest drover-owners-test-bot-task ()
+  "A run of the bot whose earlier run serves a task first starts it; another bot is refused, the bot named."
+  (drover-owners-test-with (list (drover-owners-test-run "monday" "pr-watch" :created 10.0)
+                                 (drover-owners-test-run "tuesday" "pr-watch" :created 20.0)
+                                 (drover-owners-test-run "triage" "triage" :created 30.0))
+    (drover-task-note-session '(fake . "monday") "H-TODO")
+    (let ((drover-owners-bot-agents '("pr-watch" "triage")))
+      ;; The check passes, and the start meets what the heading leaves open.
+      (drover-owners-test-as "tuesday"
+        (should (string-match-p "neither a repository nor a folder"
+                                (cadr (should-error (drover-anvil-task-test-start "H-TODO"))))))
+      (drover-owners-test-as "triage"
+        (should (drover-owners-test-refused-p
+                 (cadr (should-error (drover-anvil-task-test-start "H-TODO")))
+                 "drover-task-start"
+                 "[[agent-session:fake/conv-monday][Session monday]], a session of the bot pr-watch, owns the task [[id:H-TODO][Fix the cache key]] (open), as the first session serving it")))
+      ;; What this host tells its peers names the bot of its own session.
+      (let ((held nil))
+        (drover-owners-held (list :headings '("H-TODO")) (lambda (entries) (setq held entries)))
+        (should (equal (mapcar (lambda (entry) (plist-get (plist-get entry :owner) :bot)) held) '("pr-watch")))))
+    ;; Not listed as a bot, the earlier run owns the task alone.
+    (drover-owners-test-as "tuesday"
+      (should (drover-owners-test-refused-p
+               (cadr (should-error (drover-anvil-task-test-start "H-TODO")))
+               "drover-task-start"
+               "[[agent-session:fake/conv-monday][Session monday]] owns the task [[id:H-TODO][Fix the cache key]] (open), as the first session serving it")))))
+
 (provide 'drover-owners-test)
 ;;; drover-owners-test.el ends here
