@@ -56,6 +56,7 @@
 (require 'drover-claude-code)
 (require 'drover-codex)
 (require 'drover-usage)
+(require 'drover-prompts)
 
 (defvar drover-opencode-database)
 
@@ -63,14 +64,6 @@
   "Characters of a turn's reply `drover-turns-read' keeps, its end."
   :type 'natnum
   :group 'drover)
-
-(defconst drover-turns-match-before 120
-  "Seconds a prompt's record may come before the time it was told it went.")
-
-(defconst drover-turns-match-after 900
-  "Seconds a prompt's record may come after the time it was told it went.
-A scheduled prompt waits up to `drover-schedule-wait-seconds' for its
-session; the time it went is when it was submitted.")
 
 (defconst drover-turns-slice 0.01
   "Seconds of reading a slice of `drover-turns-read' takes at most.")
@@ -145,42 +138,20 @@ Nil when COUNTS holds nothing."
                                       (or (> (cdr a) (cdr b))
                                           (and (= (cdr a) (cdr b)) (string< (car a) (car b)))))))))
 
-(defun drover-turns--normal (text)
-  "Return the opening of TEXT, a prompt, its blanks collapsed, or nil."
-  (when (stringp text)
-    (let ((text (string-trim
-                 (replace-regexp-in-string
-                  "[ \t\n\r]+" " "
-                  (replace-regexp-in-string "</?pasted_content\\(?: [^>\n]*\\)?>" "" text)))))
-      (unless (string-empty-p text)
-        (string-limit text 80)))))
-
-(defun drover-turns--same-p (wanted text)
-  "Return non-nil when TEXT, a prompt recorded, is the prompt WANTED.
-They open alike: a prompt may come cut, or followed by what an event
-told.  Of a short one, the whole."
-  (let ((a (drover-turns--normal wanted))
-        (b (drover-turns--normal text)))
-    (and a b
-         (let ((length (min (length a) (length b))))
-           (if (< length 20)
-               (string= a b)
-             (string= (substring a 0 length) (substring b 0 length)))))))
-
 (defun drover-turns--match (pending time text)
   "Return the start of PENDING a prompt TEXT recorded at TIME began, or nil.
 PENDING are starts, plists of :time and :text: the first whose window
 holds TIME and whose text TEXT is, else the first whose window holds
 TIME closely when it tells no text, or TEXT is not known."
   (or (seq-find (lambda (start)
-                  (and (<= (- (plist-get start :time) drover-turns-match-before) time
-                           (+ (plist-get start :time) drover-turns-match-after))
-                       (drover-turns--same-p (plist-get start :text) text)))
+                  (and (<= (- (plist-get start :time) drover-prompts-match-before) time
+                           (+ (plist-get start :time) drover-prompts-match-after))
+                       (drover-prompts-same-p (plist-get start :text) text)))
                 pending)
       (seq-find (lambda (start)
                   (and (or (null (plist-get start :text)) (null text))
-                       (<= (- (plist-get start :time) drover-turns-match-before) time
-                           (+ (plist-get start :time) drover-turns-match-before))))
+                       (<= (- (plist-get start :time) drover-prompts-match-before) time
+                           (+ (plist-get start :time) drover-prompts-match-before))))
                 pending)))
 
 ;;;; Slices
@@ -240,8 +211,8 @@ its :time and :text."
                                       "substr(json_extract(data, '$.text'), 1, 400) FROM session_message "
                                       "WHERE session_id = ?1 AND type = 'user' AND time_created >= ?2 "
                                       "AND time_created <= ?3 ORDER BY time_created, id LIMIT 50")
-                           (list session (round (* 1000 (- time drover-turns-match-before)))
-                                 (round (* 1000 (+ time drover-turns-match-after))))))
+                           (list session (round (* 1000 (- time drover-prompts-match-before)))
+                                 (round (* 1000 (+ time drover-prompts-match-after))))))
                 4))))
 
 (defun drover-turns--oc-turn (db session start)
@@ -391,7 +362,7 @@ turn read, :done, those read, as (START . TURN), and :last, whether
 the last turn seen ended, `end', or a prompt came, `prompt'."
   (let* ((size (file-attribute-size (file-attributes file)))
          (first (apply #'min (mapcar (lambda (start) (plist-get start :time)) starts)))
-         (offset (drover-turns--seek file size (- first drover-turns-match-before 60)))
+         (offset (drover-turns--seek file size (- first drover-prompts-match-before 60)))
          (state (append (list :pending (sort (copy-sequence starts) :key (lambda (start) (plist-get start :time)))
                               :current nil :done nil :last nil :file file)
                         initial)))

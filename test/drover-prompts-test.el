@@ -28,6 +28,8 @@
 (require 'drover-transcript-fixtures)
 (require 'drover-prompts)
 
+(defvar drover-schedule--queue)
+
 (defconst drover-prompts-test--base 1790000000.0
   "The start of the period of the tests.")
 
@@ -151,7 +153,9 @@ SINCE and UNTIL default to the period of the tests, a day from its base."
             (drover-prompts-test-oc-message db "msg_2" "ses_a" "user" (+ base 2) "Mine to keep")
             (drover-prompts-test-oc-message db "msg_3" "ses_b" "user" (+ base 3) "In the automation's directory"))
         (sqlite-close db))
-      (should (equal (drover-prompts-test-texts (drover-prompts-test-collect)) '("Mine to keep"))))))
+      (let ((result (drover-prompts-test-collect)))
+        (should (equal (drover-prompts-test-texts result) '("Mine to keep")))
+        (should (equal (plist-get result :left) '((configured . 2))))))))
 
 (ert-deftest drover-prompts-test-agents-left-out ()
   "Prompts other agents or drover itself sent are left out; the user's quote of a session is kept.
@@ -175,8 +179,95 @@ Another agent's names its sender first."
             (drover-prompts-test-oc-message db "msg_4" "ses_a" "user" (+ base 4)
                                             (drover-stall-prompt "the Drone build")))
         (sqlite-close db))
-      (should (equal (drover-prompts-test-texts (drover-prompts-test-collect))
-                     '("From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?"))))))
+      (let ((result (drover-prompts-test-collect)))
+        (should (equal (drover-prompts-test-texts result)
+                       '("From agent session [[agent-session:opencode/ses_a][Mine]]:\n```markdown\nA line\n```\n\nwhy?")))
+        (should (equal (plist-get result :left) '((agent . 2) (drover . 1))))))))
+
+;;;; Prompts no one typed
+
+(defun drover-prompts-test-oc-automation (db id session time text automation)
+  "Add the message ID of SESSION to DB at TIME, saying TEXT, as AUTOMATION sends it."
+  (sqlite-execute db "INSERT INTO session_message VALUES (?, ?, 'user', 0, ?, ?, ?)"
+                  (list id session (round (* 1000 time)) (round (* 1000 time))
+                        (json-serialize `((time . ((created . ,(round (* 1000 time))))) (text . ,text)
+                                          (metadata . ((automation . ((id . ,automation) (name . "watch")
+                                                                      (run . 1) (late . :false))))))))))
+
+(defun drover-prompts-test-delivered (time link text &rest more)
+  "Append to the ledger that drover's queue sent TEXT to LINK at TIME.
+MORE are members of the entry, such as :kind, \"copy\" by default, :by
+and :origin."
+  (require 'drover-schedule)
+  (let ((entry (append (list :t time :id (format "job-%s" time) :series (format "job-%s" time)
+                             :kind (or (plist-get more :kind) "copy") :status "sent" :link link
+                             :title "A session" :when "every 8 hours" :prompt text :sent time)
+                       (cl-loop for (key value) on more by #'cddr
+                                unless (eq key :kind) append (list key value)))))
+    (drover-fixture-write (drover-schedule-ledger-file)
+                          (list (concat (json-serialize entry) "\n"))
+                          t)))
+
+(ert-deftest drover-prompts-test-automations-and-queue-left-out ()
+  "Prompts an automation or drover's queue sent are left out and counted; the user's own of the same text stay."
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (require 'drover-schedule)
+  (drover-prompts-test-with
+    (let* ((db (drover-prompts-test-oc-db))
+           (base drover-prompts-test--base)
+           (id "dddddddd-0000-4000-8000-00000000000d")
+           (directory (expand-file-name "work/" home))
+           (link (concat "agent-session:claude-code/" id))
+           (watch "Package watch (every 8 h). Run mu find and read any new delivery emails.")
+           (drover-schedule--queue nil))
+      (unwind-protect
+          (progn
+            (drover-prompts-test-oc-session db "ses_a" nil home "Mine")
+            (drover-prompts-test-oc-message db "msg_1" "ses_a" "user" (+ base 10) "Fix the login")
+            (drover-prompts-test-oc-automation db "msg_aut_w_1" "ses_a" (+ base 20) "Watchdog: check the build"
+                                               "aut_w"))
+        (sqlite-close db))
+      (drover-fixture-write
+       (drover-fixture-claude-file id directory)
+       (list (drover-fixture-claude-user id directory (+ base 100) watch)
+             (drover-fixture-claude-user id directory (+ base 300) "Remind me to call the bank")
+             (drover-fixture-claude-user id directory (+ base 400) "Check the deploy, as you planned")
+             (drover-fixture-claude-user id directory (+ base 500) "Keep going toward the goal")
+             ;; Typed by the user, the same text, hours later.
+             (drover-fixture-claude-user id directory (+ base 5000) watch)))
+      ;; A run of a recurring prompt; one the user scheduled; one an agent did; a goal's.
+      (drover-prompts-test-delivered (+ base 99) link watch)
+      (drover-prompts-test-delivered (+ base 299) link "Remind me to call the bank" :kind "once")
+      (drover-prompts-test-delivered (+ base 399) link "Check the deploy, as you planned" :kind "once"
+                                     :by "agent opencode/ses_a")
+      (drover-prompts-test-delivered (+ base 499) link "Keep going toward the goal" :kind "once"
+                                     :origin "goal g1")
+      (let ((result (drover-prompts-test-collect)))
+        (should (equal (drover-prompts-test-texts result)
+                       (list "Fix the login" "Remind me to call the bank" watch)))
+        (should (= (plist-get (car (last (plist-get result :prompts))) :time) (+ base 5000)))
+        (should (equal (plist-get result :left) '((automation . 1) (queue . 3))))
+        (should-not (plist-get (car (plist-get result :prompts)) :left))))))
+
+(ert-deftest drover-prompts-test-queue-before-the-ledger ()
+  "A prompt the queue still holds as sent, which the ledger does not tell, is left out too."
+  (require 'drover-schedule)
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (id "eeeeeeee-0000-4000-8000-00000000000e")
+           (directory (expand-file-name "work/" home))
+           (link (concat "agent-session:claude-code/" id))
+           (copy (list :id "copy-1" :link link :backend 'fake :directory directory :title "A session"
+                       :prompt "Brief me on the day" :status 'sent :due (+ base 59) :sent-at (+ base 60)
+                       :origin "recurring" :recurrence "recurring-1" :created (+ base 59) :error nil))
+           (drover-schedule--queue (drover-schedule--queue-make :loaded t :jobs (list copy))))
+      (drover-fixture-write
+       (drover-fixture-claude-file id directory)
+       (list (drover-fixture-claude-user id directory (+ base 62) "Brief me on the day")
+             (drover-fixture-claude-user id directory (+ base 70) "Thanks, now the week")))
+      (let ((result (drover-prompts-test-collect)))
+        (should (equal (drover-prompts-test-texts result) '("Thanks, now the week")))
+        (should (equal (plist-get result :left) '((queue . 1))))))))
 
 (ert-deftest drover-prompts-test-ignored-through-a-link ()
   "A directory left out through a symbolic link leaves out the sessions its true name records."
@@ -483,9 +574,14 @@ reading lasted, its peers unheard."
     (let* ((prompts (list (list :engine 'opencode :id "ses_a" :time 1.0e9 :text "Old" :cut nil
                                 :directory "/work/" :title "A")
                           (list :engine 'claude-code :id "x" :time 1.1e9 :text "New" :cut 9000)))
-           (wire (drover-prompts--encode (list :prompts prompts :cut 2 :failures '((codex . "unreadable")))))
+           (wire (drover-prompts--encode (list :prompts prompts :cut 2 :left '((automation . 3) (queue . 2))
+                                               :failures '((codex . "unreadable")))))
            (decoded (drover-prompts--decode (json-parse-string (json-serialize wire) :object-type 'plist)
                                             "peer")))
+      (should (equal (plist-get decoded :left) '((automation . 3) (queue . 2))))
+      ;; Nothing left out, nothing told; a peer on an older drover tells none.
+      (should-not (plist-member (drover-prompts--encode (list :prompts prompts :cut 0 :failures nil)) :lo))
+      (should-not (plist-get (drover-prompts--decode (list :p [] :cut 0 :f []) "old") :left))
       (should (equal (mapcar (lambda (prompt) (plist-get prompt :text)) (plist-get decoded :prompts))
                      '("Old" "New")))
       (should (equal (plist-get (car (plist-get decoded :prompts)) :host) "peer"))
@@ -506,7 +602,8 @@ reading lasted, its peers unheard."
                                       (list :g "opencode" :id (make-string 500 ?i) :t 1.0e9
                                             :x (make-string 100000 ?x) :d (make-string 5000 ?d) :c -4)
                                       "junk")
-                           :cut "many" :f (vector (list :g "codex" :m (make-string 5000 ?m)) 7))
+                           :cut "many" :f (vector (list :g "codex" :m (make-string 5000 ?m)) 7)
+                           :lo (list :automation -1 :queue "many" :agent 4 :elsewhere 9))
                      "peer"))
            (prompt (car (plist-get decoded :prompts))))
       (should (length= (plist-get decoded :prompts) 1))
@@ -515,6 +612,7 @@ reading lasted, its peers unheard."
       (should (= (plist-get prompt :cut) 100000))
       (should (<= (length (plist-get prompt :directory)) 1025))
       (should (= (plist-get decoded :cut) 0))
+      (should (equal (plist-get decoded :left) '((agent . 4))))
       (should (<= (length (cdar (plist-get decoded :failures))) 301)))))
 
 (ert-deftest drover-prompts-test-gather-this-host ()
@@ -560,7 +658,7 @@ reading lasted, its peers unheard."
                    (pcase name
                      ("core" (run-at-time 0.05 nil callback
                                           (list :p (vector (list :g "codex" :id "c1" :t (+ base 5) :x "From Core"))
-                                                :cut 0 :f [])
+                                                :cut 0 :f [] :lo (list :queue 2))
                                           nil))
                      ("broken" (run-at-time 0.05 nil callback nil "it failed there"))))))
         (drover-prompts-gather base (+ base 86400) (lambda (value) (setq result value)) 1)
@@ -576,6 +674,7 @@ reading lasted, its peers unheard."
                              (plist-get result :hosts))
                      `((nil ,(drover-host-label nil) ok) ("core" "Core" ok) ("away" "Away" offline)
                        ("broken" "Broken" failed) ("slow" "Slow" failed))))
+      (should (equal (plist-get (nth 1 (plist-get result :hosts)) :left) '((queue . 2))))
       (should (equal (plist-get (nth 3 (plist-get result :hosts)) :message) "it failed there"))
       (should (string-match-p "did not answer" (plist-get (nth 4 (plist-get result :hosts)) :message))))))
 

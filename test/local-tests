@@ -1262,6 +1262,7 @@ drover-prompt-test-task-needs-heading
 drover-prompt-test-task-title-with-links
 drover-prompt-test-toggle
 drover-prompt-test-two-agents-switch
+drover-prompts-test-automations-and-queue-left-out
 drover-prompts-test-claude-code
 drover-prompts-test-claude-code-added
 drover-prompts-test-claude-code-programs-and-copies
@@ -1271,6 +1272,7 @@ drover-prompts-test-ignored-through-a-link
 drover-prompts-test-limit-and-period
 drover-prompts-test-lines-skipped
 drover-prompts-test-opencode
+drover-prompts-test-queue-before-the-ledger
 drover-prompts-test-wire
 drover-query-test-fields
 drover-query-test-in

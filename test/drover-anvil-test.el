@@ -311,8 +311,9 @@ below it, which took the identifier of one that ended."
                                 :directory other)
                           (list :engine 'claude-code :id "abc" :time 1.2e9 :text "On Core" :host "core"
                                 :directory "c:/work/")))
-           (hosts (list (list :host nil :label "Reaver" :status 'ok :count 2 :cut 0)
-                        (list :host "core" :label "Core" :status 'ok :count 1 :cut 0
+           (hosts (list (list :host nil :label "Reaver" :status 'ok :count 2 :cut 0
+                              :left '((automation . 3) (queue . 1)))
+                        (list :host "core" :label "Core" :status 'ok :count 1 :cut 0 :left '((queue . 2))
                               :failures '((codex . "unreadable"))))))
       (setf (drover-session-directory (car drover-test-sessions)) project)
       (drover-backend-changed 'fake)
@@ -332,7 +333,12 @@ below it, which took the identifier of one that ended."
           (should (equal (alist-get 'title first) "Here"))
           (should (equal (alist-get 'engine (nth 2 (alist-get 'prompts answer))) "claude-code"))
           (should (equal (alist-get 'failures (nth 1 (alist-get 'hosts answer)))
-                         '(((engine . "codex") (message . "unreadable"))))))
+                         '(((engine . "codex") (message . "unreadable")))))
+          ;; What each host left out, and in all.
+          (should (equal (alist-get 'left_out answer) '((automation . 3) (queue . 3))))
+          (should (equal (alist-get 'left_out (car (alist-get 'hosts answer))) '((automation . 3) (queue . 1))))
+          (should (equal (alist-get 'left_out (nth 1 (alist-get 'hosts answer))) '((queue . 2)))))
+        (should (equal (alist-get 'left_out (drover-anvil-test-prompts nil nil "Core")) '((queue . 2))))
         ;; The default period: the seven days before now.
         (drover-anvil-test-prompts)
         (should (< (abs (- (nth 1 (car asked)) (float-time))) 5))

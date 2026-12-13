@@ -673,15 +673,29 @@ Drover reads each transcript and rollout whole once, then what was appended, a f
 
 * Prompts
 
-The prompts you sent agents over a period, of every harness and host, are for agents to read, through the tool =drover-prompts= (see [[*Agents][Agents]]), such as a weekly review of how you work with them: what you ask again and again, and correct.  Each host reads its own engines, as for usage, and sends its prompts to the host asking: OpenCode's database, Claude Code's transcripts and Codex's rollouts, read only, from the end of each conversation back to the period's start.  What the engines add as you, the prompts of subagents and the conversations of programs (=claude -p=, =codex exec=) are left out, and so are those you leave out:
+The prompts you typed to agents over a period, of every harness and host, are for agents to read, through the tool =drover-prompts= (see [[*Agents][Agents]]), such as a weekly review of how you work with them: what you ask again and again, and correct.  Each host reads its own engines, as for usage, and sends its prompts to the host asking: OpenCode's database, Claude Code's transcripts and Codex's rollouts, read only, from the end of each conversation back to the period's start.  What the engines add as you, the prompts of subagents and the conversations of programs (=claude -p=, =codex exec=) are no prompts of yours.  Nor are those you leave out:
 
 #+begin_src emacs-lisp
   ;; The prompts an automation sends, and the sessions of its directory.
-  (setq drover-prompts-ignore-regexps '("\\`Automated notice: ")
-        drover-prompts-ignore-directories '("~/work/automation/"))
+  (setopt drover-prompts-ignore-regexps '("\\`Automated notice: ")
+          drover-prompts-ignore-directories '("~/work/automation/"))
 #+end_src
 
 =drover-prompts-engines= names the engines read, each prompt is cut to =drover-prompts-text-limit= characters (4000), its whole length told, and a period spans =drover-prompts-days-limit= days at most (31).  Each host reads in slices with a pause of =drover-slice-delay= between them, so that its Emacs keeps reading its links to other hosts and its clients while it reads.  Only the lines of a transcript or rollout that may hold a prompt are parsed: a month of Core's prompts, 903 of them, took 27 s to read in a batch Emacs, against 79 s before.  A host stops reading once the host that asked no longer waits for the answer: its link ended, or it gave up and said so.  The permission prompts of the tool =drover-permissions= are read the same way.  Claude Code tells who wrote each record of its recent transcripts: a task's notification, a peer's report or a turn it made up is left out, and what you typed or pasted counts, whatever it begins with; a teammate's message of an agent team, which tells nothing, is left out by its opening, =Another Claude session sent a message:=.
+
+** Prompts others sent
+
+The engines record as yours prompts that others sent, which are left out, and counted by reason, by host and in all (=left_out= of the tool's answer), so that nothing goes unseen:
+
+| Reason       | The prompt                                                                                                                       |
+|--------------+----------------------------------------------------------------------------------------------------------------------------------|
+| =automation= | an automation of an agent service sent it: an OpenCode message whose metadata names its automation                               |
+| =queue=      | drover's queue sent it: a run of a recurring prompt or a watch, a prompt an agent scheduled, or a goal's (see [[*Scheduled prompts][Scheduled prompts]]) |
+| =agent=      | another agent sent it through drover's tools, naming itself first                                                                |
+| =drover=     | drover sent it of its own accord, such as the prompt waking a stalled session                                                    |
+| =configured= | you leave it out (see above)                                                                                                     |
+
+A prompt the queue sent is found in its session's records as the routines find a run's turn: the first prompt of that conversation recorded between two minutes before it went and fifteen after, opening as it does, from the ledger of deliveries (see [[*Recurring prompts][Recurring prompts]]) and what the queue still holds.  A prompt you scheduled yourself, typed while the session was busy, or sent from another host stays yours, and so does one you type again with the same text another time.  A host on an older drover tells no counts, and its prompts are read as before.
 
 * Routines
 
@@ -1688,7 +1702,7 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 | =drover-schedule=          | Has drover send a session a prompt later, from its own host's queue: once, recurring, after its turn or after an event (see [[*Scheduled prompts][Scheduled prompts]]) |
 | =drover-schedule-fire=     | Tells drover an event happened, by name, which sends the prompts waiting for it, or cancels them                                               |
 | =drover-scheduled=         | Lists the scheduled prompts of every host: when each goes, its status, its host and session, and who scheduled it; and services' automations   |
-| =drover-prompts=           | Returns the prompts you sent over a period, every host's, oldest first (see [[*Prompts][Prompts]])                                                           |
+| =drover-prompts=           | Returns the prompts you typed over a period, every host's, oldest first, and how many it left out (see [[*Prompts][Prompts]])                                |
 | =drover-routines=          | Returns the routines of a period, every host's, the most costly first, with their runs and what each run's turn cost (see [[*Routines][Routines]])           |
 | =drover-session-items-set= | Keeps the list of a session's items (=items=), the caller's by default (=key=); returns the list as kept, and =show=, whether drover shows it in the session's view (see below).  =review= is accepted and ignored |
 | =drover-session-items=     | Returns a session's list (=key=, the caller's by default): each item's number, title, status, link, next step, note, heading, sessions and where you said it goes |

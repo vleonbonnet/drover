@@ -5800,6 +5800,41 @@ holding the heading later, those after."
                              (plist-get result :hosts))
                      '((nil ok 0) ("agent" ok 2)))))))
 
+(ert-deftest drover-remote-test-prompts-left-out ()
+  "A peer leaves out the prompts its own queue sent, and tells how many."
+  (require 'drover-prompts)
+  (drover-remote-test-with nil
+    (let* ((claude (expand-file-name "agent-claude" dir))
+           (directory (expand-file-name "work/alpha/" dir))
+           (now (float-time))
+           (id drover-remote-test--usage-id)
+           (drover-claude-code-home (expand-file-name "viewer-claude" dir))
+           (drover-prompts-engines '(claude-code))
+           (drover-prompts-ignore-regexps nil)
+           (drover-prompts-ignore-directories nil)
+           (result nil))
+      (let ((drover-claude-code-home claude))
+        (let ((file (drover-fixture-claude id directory :start (- now 100) :prompt "Fix the login redirect")))
+          (drover-fixture-claude-append file (drover-fixture-claude-user id directory (- now 50) "Check the build again"))))
+      ;; The agent's queue sent the second, a run of a recurring prompt.
+      (drover-fixture-write
+       (expand-file-name "agent/state/schedule-runs.jsonl" dir)
+       (list (concat (json-serialize
+                      (list :t (- now 51) :id "job-1" :series "rec-1" :kind "copy" :status "sent"
+                            :link (concat "agent-session:claude-code/" id) :title "Alpha"
+                            :when "a run of a recurring prompt" :prompt "Check the build again" :sent (- now 51)))
+                     "\n")))
+      (with-environment-variables (("DROVER_AGENT_CLAUDE" claude))
+        (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+      (drover-prompts-gather (- now 3600) (+ now 60) (lambda (value) (setq result value)) 30)
+      (drover-remote-test-wait (lambda () result) 40)
+      (should result)
+      (should (equal (mapcar (lambda (prompt) (plist-get prompt :text)) (plist-get result :prompts))
+                     '("Fix the login redirect")))
+      (should (equal (mapcar (lambda (host) (list (plist-get host :host) (plist-get host :count) (plist-get host :left)))
+                             (plist-get result :hosts))
+                     '((nil 0 nil) ("agent" 1 ((queue . 1)))))))))
+
 (ert-deftest drover-remote-test-routines ()
   "A peer reads its automations' runs and what their turns cost, and sends them as asked."
   (require 'drover-routines)
