@@ -95,7 +95,8 @@ no host."
 
 (defun drover-remote-owners--subject (message)
   "Return the subject MESSAGE, a request `owners', names, or why not, a line.
-:s, the link of a session, or :h, the IDs of headings."
+:s, the link of a session, or :h, the IDs of headings; else, with :b
+true, (:bots), the host's bots alone."
   (let ((link (plist-get message :s))
         (ids (plist-get message :h)))
     (cond
@@ -106,6 +107,8 @@ no host."
      ((and (vectorp ids) (<= 1 (length ids) drover-remote-owners-headings)
            (seq-every-p (lambda (id) (and (stringp id) (string-match-p drover-items--id-regexp id))) ids))
       (list :headings (seq-uniq (append ids nil))))
+     ((and (null ids) (eq (plist-get message :b) t))
+      (list :bots))
      (t "neither a session nor headings"))))
 
 (defun drover-remote-owners--encode (entry)
@@ -135,12 +138,19 @@ this host's list of bots tells of."
   "Answer PEER's request `owners', MESSAGE, through REPLY.
 With what this host holds of the open work MESSAGE names, as it tells
 its own agents (see `drover-owners-held'): {owned, the work, cut, how
-many more it holds, b, the agents of this host that are bots}.  Out of
-the stream's filter, in no window, asking nothing."
+many more it holds, b, the agents of this host that are bots}; asked
+for its bots alone, at once, owning nothing.  Out of the stream's
+filter, in no window, asking nothing."
   (let ((subject (drover-remote-owners--subject message))
-        (name (drover-remote--peer-name peer)))
-    (if (stringp subject)
-        (funcall reply nil subject)
+        (name (drover-remote--peer-name peer))
+        (bots (vconcat (seq-take (drover-owners-bots) drover-remote-owners-bots))))
+    (cond
+     ((stringp subject)
+      (funcall reply nil subject))
+     ((equal subject '(:bots))
+      (drover-remote--event peer 'owners "told its %d bots" (length bots))
+      (funcall reply (list :owned [] :cut 0 :b bots)))
+     (t
       (run-at-time
        0 nil
        (lambda ()
@@ -158,7 +168,7 @@ the stream's filter, in no window, asking nothing."
                              (list :owned (vconcat (mapcar #'drover-remote-owners--encode
                                                            (seq-take entries drover-remote-owners-limit)))
                                    :cut (max 0 (- (length entries) drover-remote-owners-limit))
-                                   :b (vconcat (seq-take (drover-owners-bots) drover-remote-owners-bots)))))))))))))))
+                                   :b bots))))))))))))))
 
 ;;;; On the host whose agent calls
 
@@ -170,6 +180,34 @@ host: the request then names none, and its peers tell nothing."
     (`(:session ,session) (list :op "owners" :s (or (drover-remote-owners--link session) :false)))
     (`(:headings ,ids) (list :op "owners"
                              :h (vconcat (seq-take ids drover-remote-owners-headings))))))
+
+(defun drover-remote-owners-bots (name callback)
+  "Ask the peer NAME which of its agents are bots; call CALLBACK once.
+For a call starting a session there running an agent: a session running
+one of its host's bots counts as that bot (see `drover-owners').
+CALLBACK gets (:bots NAMES), or (:failure WHY), a line: the peer is not
+connected, does not answer within `drover-remote-owners-timeout'
+seconds, or runs a drover that tells no bots.  Nothing is waited for."
+  (let ((peer (drover-remote--peer name)))
+    (cond
+     ((null peer)
+      (funcall callback (list :failure "it is not a peer of this host")))
+     ((drover-remote--viewer-p peer)
+      (funcall callback (list :failure "it owns no sessions")))
+     ((not (eq (drover-remote--peer-state peer) 'open))
+      (funcall callback (list :failure "it is not connected")))
+     (t
+      (drover-remote--request
+       peer (list :op "owners" :b t)
+       (lambda (reply error)
+         (drover-with-reporting "remote owners"
+           (funcall callback
+                    (cond
+                     (error (list :failure error))
+                     ((vectorp (plist-get reply :b))
+                      (list :bots (drover-remote-owners--bots (plist-get reply :b))))
+                     (t (list :failure "it told no bots"))))))
+       (+ (float-time) drover-remote-owners-timeout))))))
 
 (defun drover-remote-owners--decode (data &optional host)
   "Return DATA, owned work a peer told, as `drover-owners-check' tells it, or nil.

@@ -2023,6 +2023,18 @@ here, which this host may not list yet."
                             :branch (or (plist-get noted :branch) (plist-get plan :branch)))))))))
    (+ drover-task-setup-timeout 120)))
 
+(defun drover-task-start-host (info choices)
+  "Return the host a session of the task INFO tells of starts on, as CHOICES ask.
+As `drover-task-start-quietly' chooses it, CHOICES being its own: a
+task working somewhere already continues on the host of its place, the
+one CHOICES's :directory names among several, else refused (see
+`drover-task--refuse'); another starts on CHOICES's :host.  A peer's
+name, or nil for this host."
+  (let ((host (if (plist-get info :attempts)
+                  (plist-get (drover-task--attempt-unasked info (plist-get choices :directory)) :host)
+                (plist-get choices :host))))
+    (and host (not (drover-host-local-p host)) host)))
+
 (defun drover-task-start-quietly (marker choices callback)
   "Start the task of the heading at MARKER, or continue it, asking nothing.
 As `drover-task-start' does on the heading, for a caller nobody watches,

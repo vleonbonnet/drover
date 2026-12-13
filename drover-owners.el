@@ -40,7 +40,9 @@
 ;; its bots (`drover-owners-bot-agents') count as one owner, so that a
 ;; run goes on with the work an earlier run took
 ;; (`drover-owners-as-one-p').  Each host tells which of its sessions
-;; run a bot, as the agent it runs now.
+;; run a bot, as the agent it runs now.  So a session started running a
+;; bot's agent would own what the bot owns: only the bot's own runs
+;; start one (`drover-owners-start-check').
 
 ;;; Code:
 
@@ -54,6 +56,7 @@
 (require 'drover-items)
 
 (declare-function drover-remote-owners-gather "drover-remote-owners" (subject callback))
+(declare-function drover-remote-owners-bots "drover-remote-owners" (name callback))
 
 (defconst drover-owners-fetch-wait 10
   "Seconds at most a check waits for the archived sessions being fetched.
@@ -72,8 +75,10 @@ any of them acts on the open work another of them owns, as that
 session would itself.  A session counts by the agent it runs at the
 time of the call, as `drover-session-agent' tells it: one switched to
 another agent since owns its work alone.  Sessions of other hosts are
-those hosts' bots, by their own lists.  Empty, each session owns its
-work alone."
+those hosts' bots, by their own lists.  So only the bot's own runs
+start a session running one of these agents through an agent's tool;
+another caller needs an override.  Empty, each session owns its work
+alone."
   :type '(repeat (string :tag "Agent"))
   :group 'drover)
 
@@ -461,6 +466,60 @@ waited for: CALLBACK is called at once when everything is known here."
       (if (and (featurep 'drover-remote) (require 'drover-remote-owners nil t))
           (drover-remote-owners-gather subject (lambda (hosts) (setq there hosts) (one)))
         (one)))))
+
+;;;; Starting a session running a bot's agent
+
+(defun drover-owners--start-why (agent host kept)
+  "Return why a session running AGENT, a bot's, is not started on HOST.
+HOST is a peer's name, or nil for this host; KEPT is non-nil when the
+session is a fork running the agent of the session it forks.  A
+refusal's first sentence, without what to do."
+  (format "Refused: %s is the agent of a bot%s, and only that bot's own runs start sessions of it%s"
+          agent
+          (if host (format " of %s" (drover-host-label host)) "")
+          (if kept ": a fork runs the agent of the session it forks, unless given another" "")))
+
+(defun drover-owners-start-check (start caller callback)
+  "Tell CALLBACK, once, whether CALLER may start the session START tells of.
+START is a plist: :agent, the agent the session asks to run, nil for
+its harness's default; :host, the host it starts on, nil for this one;
+:kept, non-nil when it is a fork running the agent of the session it
+forks.  A session running one of its host's bots counts as that bot
+\(see `drover-owners-bot-agents'), so only the bot's own runs start one:
+CALLER, the calling session named as owners are, or nil, may when it is
+a session of that host running that bot.
+
+CALLBACK gets nil when CALLER may, else (:why SENTENCE), the first
+sentence of a refusal.  The bots of another host are asked of it (see
+`drover-remote-owners-bots'): a host that cannot tell refuses, as the
+host of a session acted on that cannot tell who owns its work does.
+Nothing is waited for: CALLBACK is called at once for this host."
+  (let ((agent (plist-get start :agent))
+        (host (let ((host (plist-get start :host)))
+                (and host (not (drover-host-local-p host)) host)))
+        (kept (plist-get start :kept)))
+    (cl-flet ((judge (bots)
+                (when (and (drover-owners--agent-bot agent bots)
+                           (not (and (equal (plist-get caller :bot) agent)
+                                     (drover-owners--same-host-p (plist-get caller :host) host))))
+                  (list :why (drover-owners--start-why agent host kept)))))
+      (cond
+       ((not (and (stringp agent) (not (string-empty-p agent))))
+        (funcall callback nil))
+       ((null host)
+        (funcall callback (judge (drover-owners-bots))))
+       ((not (and (featurep 'drover-remote) (require 'drover-remote-owners nil t)))
+        (funcall callback (list :why (format "Refused: only a bot's own runs start sessions of its agent, and %s cannot be asked whether %s is one of its bots: drover-remote-mode is off"
+                                             (drover-host-label host) agent))))
+       (t
+        (drover-remote-owners-bots
+         host
+         (lambda (told)
+           (funcall callback
+                    (if-let* ((why (plist-get told :failure)))
+                        (list :why (format "Refused: only a bot's own runs start sessions of its agent, and %s could not tell whether %s is one of its bots: %s"
+                                           (drover-host-label host) agent why))
+                      (judge (plist-get told :bots)))))))))))
 
 ;;;; Telling an agent
 

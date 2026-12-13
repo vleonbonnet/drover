@@ -231,5 +231,48 @@ of the fake engine, which links name here, and take prompts."
           (should-not (plist-get (plist-get (drover-remote-owners--decode (car owned) "other") :owner) :bot))))
       (should (equal (drover-remote-owners--bots ["a" 1 "" "a" "b"]) '("a" "b"))))))
 
+(ert-deftest drover-remote-owners-test-bot-start-there ()
+  "A session started on another host running one of its bots is refused here, as that host tells its bots."
+  (drover-remote-owners-test-with
+    (drover-remote-test-command "change" :ids ["s1"] :agent "pr-watch" :status "idle" :now t)
+    (should (drover-remote-test-wait (lambda () (equal (drover-session-agent (drover-remote-test-session "s1"))
+                                                       "pr-watch"))))
+    ;; t runs this host's bot pr-watch, another bot than the agent's of that name.
+    (drover-remote-owners-test-run '(("t" . "pr-watch")))
+    (let ((drover-owners-bot-agents '("pr-watch"))
+          (asked nil)
+          (refused (lambda (tool kept)
+                     (format "Refused: pr-watch is the agent of a bot of agent, and only that bot's own runs start sessions of it%s.  Tell the user, or, if the user should let this call start it anyway, call %s again with override, saying why: the user is asked to allow it"
+                             (if kept ": a fork runs the agent of the session it forks, unless given another" "")
+                             tool))))
+      (cl-letf (((symbol-function 'drover-remote-start-later)
+                 (lambda (name &rest _) (push name asked))))
+        ;; The agent lists no bots: a session there running pr-watch is no bot's, and starts.
+        (drover-anvil--tool-create nil "/work/" "Watch." nil nil "pr-watch" nil nil "agent")
+        (should (drover-remote-test-wait (lambda () asked)))
+        ;; The agent lists it: refused, nothing asked to start.
+        (drover-remote-test-command "bots" :names ["pr-watch"])
+        (setq asked nil)
+        (should (equal (cadr (should-error (drover-remote-items-test-tool #'drover-anvil--tool-create nil "/work/" "Watch."
+                                                                          nil nil "pr-watch" nil nil "agent")))
+                       (funcall refused "drover-session-create" nil)))
+        (should-not asked)
+        ;; An override starts it.
+        (drover-anvil--tool-create nil "/work/" "Watch." nil nil "pr-watch" nil nil "agent" "The user asked")
+        (should (drover-remote-test-wait (lambda () asked))))
+      ;; A fork of s1 runs its agent: refused, then forked there with an override.
+      (should (equal (cadr (should-error (drover-remote-items-test-tool #'drover-anvil--tool-fork "remote:agent/fake/s1")))
+                     (funcall refused "drover-session-fork" t)))
+      (should-not (drover-remote-test-calls "fork"))
+      (should (equal (alist-get 'outcome (drover-remote-items-test-tool #'drover-anvil--tool-fork "remote:agent/fake/s1"
+                                                                       nil nil nil "The user asked"))
+                     "forked"))
+      (should (equal (mapcar #'cadr (drover-remote-test-calls "fork")) '("s1")))
+      ;; Asked its bots alone, the agent tells them, owning nothing.
+      (pcase-let ((`(,reply ,error) (drover-remote-items-test-ask '(:op "owners" :b t))))
+        (should-not error)
+        (should (equal (plist-get reply :b) ["pr-watch"]))
+        (should (equal (plist-get reply :owned) []))))))
+
 (provide 'drover-remote-owners-test)
 ;;; drover-remote-owners-test.el ends here

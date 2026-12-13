@@ -356,5 +356,153 @@ of `drover-items-test-org' is visited, the prompt queue empty."
                "drover-task-start"
                "[[agent-session:fake/conv-monday][Session monday]] owns the task [[id:H-TODO][Fix the cache key]] (open), as the first session serving it")))))
 
+;;;; Starting a bot's session
+
+(defconst drover-owners-test-bot-start
+  "Refused: pr-watch is the agent of a bot, and only that bot's own runs start sessions of it"
+  "How a refusal of a session started running pr-watch, a bot's agent, begins.")
+
+(defun drover-owners-test-bot-refused-p (why tool &optional kept)
+  "Return non-nil when WHY refuses TOOL a session running pr-watch, a bot's agent.
+KEPT, for a fork running the agent of the session it forks."
+  (equal why (format "%s%s.  Tell the user, or, if the user should let this call start it anyway, call %s again with override, saying why: the user is asked to allow it"
+                     drover-owners-test-bot-start
+                     (if kept ": a fork runs the agent of the session it forks, unless given another" "")
+                     tool)))
+
+(defun drover-owners-test-forking ()
+  "Have the fake backend fork a session into the session fork-N, noted in `drover-test-calls'."
+  (let ((count 0))
+    (setf (alist-get 'fake drover--backends)
+          (append (list :fork-hidden
+                        (lambda (session then _else)
+                          (push (list :fork-hidden (drover-session-id session)) drover-test-calls)
+                          (let ((fork (drover-test-session (format "fork-%d" (cl-incf count)) :engine 'fake
+                                                           :engine-id (format "conv-fork-%d" count))))
+                            (setq drover-test-sessions (append drover-test-sessions (list fork)))
+                            (drover-backend-changed 'fake)
+                            (funcall then fork))))
+                  (alist-get 'fake drover--backends)))))
+
+(defun drover-owners-test-started (answer)
+  "Return the outcome of ANSWER, a tool's answer, its job waited for."
+  (alist-get 'outcome (drover-anvil-task-test-answer answer)))
+
+(ert-deftest drover-owners-test-bot-start-create ()
+  "A session running a bot's agent is started by that bot's own runs alone, or with an override."
+  (drover-owners-test-with (list (drover-owners-test-run "tuesday" "pr-watch" :directory directory)
+                                 (drover-owners-test-run "triage" "triage" :directory directory)
+                                 (drover-owners-test-other))
+    (let ((drover-owners-bot-agents '("pr-watch" "triage")))
+      ;; A session running no bot, and a run of another bot, are refused: nothing starts.
+      (dolist (caller '("me" "triage"))
+        (drover-owners-test-as caller
+          (should (drover-owners-test-bot-refused-p
+                   (drover-owners-test-refusal #'drover-anvil--tool-create nil directory "Watch." nil nil "pr-watch")
+                   "drover-session-create"))))
+      (should-not (assq :create drover-test-calls))
+      (should (drover-owners-test-logged "\tdrover-session-create\tcaller=fake/me\tsession=-\trefused\tRefused: pr-watch is the agent of a bot"))
+      ;; Starting it on a task another session owns tells both.
+      (drover-task-note-session '(fake . "other") "H-TODO")
+      (should (equal (drover-owners-test-refusal #'drover-anvil--tool-create nil directory
+                                                 "Take [[id:H-TODO][the cache key]] on." nil nil "pr-watch")
+                     (concat drover-owners-test-bot-start ".  "
+                             "Refused: another session owns this open work, and only its owner acts on it: "
+                             "[[agent-session:fake/conv-other][Session other]] owns the task [[id:H-TODO][Fix the cache key]] (open), as the first session serving it.  "
+                             "Tell the user which session owns it, or, if the user should let this call act on it anyway, call drover-session-create again with override, saying why: the user is asked to allow it")))
+      ;; A run of the bot starts another, an override starts one, logged, and another agent starts.
+      (drover-owners-test-as "tuesday"
+        (should (equal (drover-owners-test-started (drover-anvil--tool-create nil directory "Watch." nil nil "pr-watch"))
+                       "started")))
+      (should (equal (drover-owners-test-started
+                      (drover-anvil--tool-create nil directory "Watch." nil nil "pr-watch" nil nil nil "The user asked for a run now"))
+                     "started"))
+      (should (drover-owners-test-logged "\tdrover-session-create\tcaller=fake/me\tsession=-\toverride\tThe user asked for a run now\\'"))
+      (should (equal (drover-owners-test-started (drover-anvil--tool-create nil directory "Look." nil nil "build"))
+                     "started")))
+    ;; Not listed as a bot, the agent starts as any.
+    (should (equal (drover-owners-test-started (drover-anvil--tool-create nil directory "Watch." nil nil "pr-watch"))
+                   "started"))
+    (should (length= (seq-filter (lambda (call) (eq (car call) :create)) drover-test-calls) 4))))
+
+(ert-deftest drover-owners-test-bot-start-task ()
+  "The session of a task running a bot's agent is started by that bot's own runs alone, or with an override."
+  (drover-owners-test-with (list (drover-owners-test-run "tuesday" "pr-watch"))
+    (let ((drover-owners-bot-agents '("pr-watch")))
+      (should (drover-owners-test-bot-refused-p
+               (cadr (should-error (drover-anvil-task-test-start "H-STARTED" nil nil nil "pr-watch")))
+               "drover-task-start"))
+      (should (drover-owners-test-logged "\tdrover-task-start\tcaller=fake/me\tsession=-\trefused\tRefused: pr-watch is the agent of a bot"))
+      ;; A run of the bot, an override and another agent pass, and meet what the heading leaves open.
+      (dolist (call '(("tuesday" "pr-watch" nil) ("me" "pr-watch" "The user asked") ("me" "build" nil)))
+        (drover-owners-test-as (car call)
+          (should (string-match-p "neither a repository nor a folder"
+                                  (cadr (should-error (drover-anvil-task-test-start "H-STARTED" nil nil nil
+                                                                                    (nth 1 call) (nth 2 call)))))))))))
+
+(ert-deftest drover-owners-test-bot-start-fork ()
+  "A fork running a bot's agent, given or its original's, is made by that bot's own runs alone, or with an override."
+  (drover-owners-test-with (list (drover-owners-test-run "monday" "pr-watch")
+                                 (drover-owners-test-run "tuesday" "pr-watch")
+                                 (drover-owners-test-run "plain" "build"))
+    (drover-owners-test-forking)
+    (let ((drover-owners-bot-agents '("pr-watch")))
+      ;; A fork given the bot's agent, and a fork of a run of the bot, which keeps its agent, are refused.
+      (should (drover-owners-test-bot-refused-p
+               (cadr (should-error (drover-anvil-task-test-answer (drover-anvil--tool-fork "fake/plain" nil nil "pr-watch"))))
+               "drover-session-fork"))
+      (should (drover-owners-test-bot-refused-p
+               (cadr (should-error (drover-anvil-task-test-answer (drover-anvil--tool-fork "fake/monday"))))
+               "drover-session-fork" t))
+      (should-not (assq :fork-hidden drover-test-calls))
+      ;; Given another agent, a fork of a run is no bot's.
+      (should (equal (drover-owners-test-started (drover-anvil--tool-fork "fake/monday" nil nil "build")) "forked"))
+      ;; A run of the bot forks another run, and itself; an override forks, logged.
+      (drover-owners-test-as "tuesday"
+        (should (equal (drover-owners-test-started (drover-anvil--tool-fork "fake/monday")) "forked"))
+        (should (equal (drover-owners-test-started (drover-anvil--tool-fork)) "forked")))
+      (should (equal (drover-owners-test-started (drover-anvil--tool-fork "fake/monday" nil nil nil "The user wants a copy"))
+                     "forked"))
+      (should (drover-owners-test-logged "\tdrover-session-fork\tcaller=fake/me\tsession=fake/monday\toverride\tThe user wants a copy\\'"))
+      (should (equal (mapcar #'cadr (seq-filter (lambda (call) (eq (car call) :fork-hidden)) (reverse drover-test-calls)))
+                     '("monday" "monday" "tuesday" "monday"))))))
+
+(ert-deftest drover-owners-test-bot-start-other-host ()
+  "A session started on another host is checked against that host's bots; one that cannot tell refuses."
+  (let ((there nil)
+        (asked nil))
+    (drover-owners-test-with (list (drover-owners-test-run "tuesday" "pr-watch"))
+      (drover-anvil-test-with-peer there
+        (cl-letf (((symbol-function 'drover-remote-start-later)
+                   (lambda (name &rest _) (push name asked))))
+          (let ((drover-owners-bot-agents '("pr-watch"))
+                (drover-anvil-test-peer-bots '("pr-watch")))
+            ;; Core's bot pr-watch: refused, even to a run of this host's pr-watch.
+            (drover-owners-test-as "tuesday"
+              (should (string-match-p "\\`Refused: pr-watch is the agent of a bot of [Cc]ore, and only that bot's own runs start sessions of it\\.  Tell the user"
+                                      (drover-owners-test-refusal #'drover-anvil--tool-create nil "/work/" "Watch." nil nil
+                                                                  "pr-watch" nil nil "core")))
+              (should (string-match-p "\\`Refused: pr-watch is the agent of a bot of [Cc]ore"
+                                      (cadr (should-error (drover-anvil-task-test-start "H-STARTED" nil nil "core" "pr-watch"))))))
+            (should-not asked)
+            ;; Core cannot tell its bots: refused, why told.
+            (setq drover-anvil-test-peer-bots "it is not connected")
+            (should (string-match-p "\\`Refused: only a bot's own runs start sessions of its agent, and [Cc]ore could not tell whether pr-watch is one of its bots: it is not connected\\.  Tell the user"
+                                    (drover-owners-test-refusal #'drover-anvil--tool-create nil "/work/" "Watch." nil nil
+                                                                "pr-watch" nil nil "core")))
+            ;; Core lists no bots: it starts; nor is it asked for no agent.
+            (setq drover-anvil-test-peer-bots nil)
+            (drover-anvil--tool-create nil "/work/" "Watch." nil nil "pr-watch" nil nil "core")
+            (setq drover-anvil-test-peer-bots "it is not connected")
+            (drover-anvil--tool-create nil "/work/" "Watch." nil nil nil nil nil "core")
+            (should (equal asked '("core" "core")))))
+        ;; A task continuing in its place starts on the host of that place.
+        (let ((attempts (list (list :host "core" :directory "c:/work/a/") (list :directory "/work/b/"))))
+          (should (equal (drover-task-start-host (list :attempts (list (car attempts))) nil) "core"))
+          (should-not (drover-task-start-host (list :attempts (cdr attempts)) '(:host "core")))
+          (should (equal (drover-task-start-host nil '(:host "core")) "core"))
+          (should (string-match-p "works in several places"
+                                  (cadr (should-error (drover-task-start-host (list :attempts attempts) nil))))))))))
+
 (provide 'drover-owners-test)
 ;;; drover-owners-test.el ends here

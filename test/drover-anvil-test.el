@@ -1116,11 +1116,16 @@ nor known, a note says nobody chose its model."
   "What the peer core tells it holds of the work a check names, entries.
 Or a string, why it told nothing.")
 
+(defvar drover-anvil-test-peer-bots nil
+  "The agents of the peer core that are bots, names.
+Or a string, why it told none.")
+
 (defmacro drover-anvil-test-with-peer (sessions &rest body)
   "Run BODY with the peer core, its backend remote:core serving SESSIONS.
 SESSIONS is a variable holding the peer's sessions here, which BODY may
 set; `drover-remote-peer-named' knows core by its name or its label,
-Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned'."
+Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned';
+asked its bots, `drover-anvil-test-peer-bots'."
   (declare (indent 1) (debug t))
   `(progn
      (require 'drover-remote)
@@ -1135,7 +1140,13 @@ Core.  Asked who owns work, core tells `drover-anvil-test-peer-owned'."
                                          (if (stringp drover-anvil-test-peer-owned)
                                              (list :failure drover-anvil-test-peer-owned)
                                            (list :owned drover-anvil-test-peer-owned)))))
-                  #'ignore)))
+                  #'ignore))
+               ((symbol-function 'drover-remote-owners-bots)
+                (lambda (name callback)
+                  (funcall callback (cond ((not (equal name "core")) (list :failure "it is not a peer of this host"))
+                                          ((stringp drover-anvil-test-peer-bots)
+                                           (list :failure drover-anvil-test-peer-bots))
+                                          (t (list :bots drover-anvil-test-peer-bots)))))))
        ,@body)))
 
 (defun drover-anvil-test-peer-session (id &rest properties)
