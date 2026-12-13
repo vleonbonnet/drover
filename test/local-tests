@@ -119,6 +119,7 @@ drover-anvil-test-prompts
 drover-anvil-test-prompts-run-commands
 drover-anvil-test-read-later-without-waiting-client
 drover-anvil-test-read-with-recap-and-requests
+drover-anvil-test-routines
 drover-anvil-test-schedule
 drover-anvil-test-schedule-anywhere
 drover-anvil-test-schedule-claude-code-caller
@@ -1363,6 +1364,11 @@ drover-robustness-test-sentinel
 drover-robustness-test-string-prefix
 drover-robustness-test-timer-never-prints-data
 drover-robustness-test-types-defined-anew
+drover-routines-test-gather-this-host
+drover-routines-test-opencode
+drover-routines-test-opencode-unrecorded
+drover-routines-test-scheduled
+drover-routines-test-wire
 drover-schedule-test-another-host
 drover-schedule-test-cancel-late-callback
 drover-schedule-test-corrupt-file
@@ -1391,6 +1397,9 @@ drover-schedule-test-former-file-unreadable
 drover-schedule-test-handoff-lines
 drover-schedule-test-hidden-delivery
 drover-schedule-test-latency-catch-up
+drover-schedule-test-ledger
+drover-schedule-test-ledger-rotated
+drover-schedule-test-ledger-watch-and-restart
 drover-schedule-test-list-of-hosts
 drover-schedule-test-new-from-list
 drover-schedule-test-offer-accepted
@@ -1766,6 +1775,11 @@ drover-transcript-test-reader-version
 drover-transcript-test-reading
 drover-transcript-test-text-and-time
 drover-transcript-test-unlisted-directory-kept
+drover-turns-test-claude-code
+drover-turns-test-codex
+drover-turns-test-opencode
+drover-turns-test-opencode-run-child
+drover-turns-test-opencode-unread
 drover-usage-test-billing
 drover-usage-test-billing-opencode
 drover-usage-test-claude-code
