@@ -5800,6 +5800,59 @@ holding the heading later, those after."
                              (plist-get result :hosts))
                      '((nil ok 0) ("agent" ok 2)))))))
 
+(ert-deftest drover-remote-test-routines ()
+  "A peer reads its automations' runs and what their turns cost, and sends them as asked."
+  (require 'drover-routines)
+  (drover-remote-test-with nil
+    (let* ((database (expand-file-name "agent-opencode/opencode.db" dir))
+           (now (float-time))
+           ;; This host's own OpenCode is empty.
+           (drover-opencode-database (expand-file-name "viewer-opencode/opencode.db" dir))
+           (drover-schedule--queue (drover-schedule--queue-make :loaded t))
+           (drover-state-directory (expand-file-name "viewer-state/" dir))
+           (result nil))
+      (make-directory (file-name-directory database) t)
+      (let ((db (sqlite-open database)))
+        (dolist (statement
+                 '("CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, title text, time_created integer)"
+                   "CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer, time_created integer NOT NULL, data text NOT NULL)"
+                   "CREATE TABLE session_part (message_id text, session_id text, ordinal integer, type text, data text)"
+                   "CREATE TABLE automation (id text PRIMARY KEY, session_id text, directory text NOT NULL, name text NOT NULL, \"trigger\" text NOT NULL, action text NOT NULL, status text NOT NULL, next_due_at integer, expires_at integer, run_count integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)"
+                   "CREATE TABLE automation_run (id text PRIMARY KEY, automation_id text NOT NULL, run integer, name text NOT NULL, action_type text NOT NULL, \"trigger\" text, due_at integer, time_started integer NOT NULL, time_ended integer, manual integer DEFAULT false NOT NULL, outcome text NOT NULL, output text, session_id text, message_id text, state_changed integer)"))
+          (sqlite-execute db statement))
+        (let ((ms (lambda (time) (round (* 1000 time)))))
+          (sqlite-execute db "INSERT INTO session_v2 VALUES ('ses_w', NULL, '/work', 'Build', ?)" (list (funcall ms (- now 600))))
+          (sqlite-execute db "INSERT INTO automation VALUES ('aut_w', 'ses_w', '/work', 'Watchdog', '{\"type\":\"every\",\"every\":\"30 minutes\"}', '{\"type\":\"prompt\",\"prompt\":\"Check\",\"to\":{\"session\":\"ses_w\"}}', 'active', NULL, NULL, 1, ?, ?)"
+                          (list (funcall ms (- now 600)) (funcall ms now)))
+          (sqlite-execute db "INSERT INTO automation_run VALUES ('aur_1', 'aut_w', 1, 'Watchdog', 'prompt', NULL, ?, ?, ?, 0, 'fired', 'Prompted ses_w', 'ses_w', 'msg_aut_w_1', NULL)"
+                          (list (funcall ms (- now 100)) (funcall ms (- now 100)) (funcall ms (- now 99))))
+          (sqlite-execute db "INSERT INTO session_message VALUES ('msg_aut_w_1', 'ses_w', 'user', 1, ?, '{\"type\":\"user\",\"text\":\"Check\"}')"
+                          (list (funcall ms (- now 100))))
+          (sqlite-execute db "INSERT INTO session_message VALUES ('msg_a', 'ses_w', 'assistant', 2, ?, '{\"type\":\"assistant\",\"model\":{\"id\":\"claude-opus-5-5\",\"providerID\":\"gateway\"},\"tokens\":{\"input\":1,\"output\":2,\"reasoning\":0,\"cache\":{\"read\":3,\"write\":0}},\"cost\":0.25}')"
+                          (list (funcall ms (- now 99))))
+          (sqlite-execute db "INSERT INTO session_message VALUES ('msg_i', 'ses_w', 'idle', 3, ?, '{\"type\":\"idle\",\"outcome\":\"succeeded\"}')"
+                          (list (funcall ms (- now 90))))
+          (sqlite-execute db "INSERT INTO session_part VALUES ('msg_a', 'ses_w', 1, 'text', '{\"type\":\"text\",\"text\":\"Nothing changed.\"}')"))
+        (sqlite-close db))
+      (with-environment-variables (("DROVER_AGENT_OPENCODE_DB" database))
+        (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+      (drover-routines-gather (- now 3600) (+ now 60) (lambda (value) (setq result value)) 30)
+      (drover-remote-test-wait (lambda () result) 40)
+      (should result)
+      (should (equal (mapcar (lambda (host) (list (plist-get host :host) (plist-get host :status) (plist-get host :count)))
+                             (plist-get result :hosts))
+                     '((nil ok 0) ("agent" ok 1))))
+      (let* ((routine (car (plist-get result :routines)))
+             (run (car (plist-get routine :runs)))
+             (turn (plist-get run :turn)))
+        (should (equal (list (plist-get routine :host) (plist-get routine :id) (plist-get routine :name)
+                             (plist-get routine :trigger))
+                       '("agent" "aut_w" "Watchdog" "every 30 minutes")))
+        (should (equal (plist-get run :woke) "agent-session:opencode/ses_w"))
+        (should (eq (plist-get turn :found) t))
+        (should (< (abs (- (plist-get turn :cost) 0.25)) 1e-9))
+        (should (equal (plist-get turn :reply) "Nothing changed."))))))
+
 (defmacro drover-remote-test-with-long-prompts (count &rest body)
   "Run BODY connected to an agent whose transcript holds COUNT prompts of the last hour.
 The agent waits as the command loop does (DROVER_AGENT_EVENTS), its

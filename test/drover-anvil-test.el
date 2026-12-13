@@ -394,6 +394,76 @@ below it, which took the identifier of one that ended."
         (let ((anvil-server-request-meta nil))
           (should (= (alist-get 'count (drover-anvil-test-json (drover-anvil--tool-permissions))) 3)))))))
 
+(ert-deftest drover-anvil-test-routines ()
+  "The routines of every host, the most costly first, with their period's totals and runs."
+  (require 'drover-routines)
+  (drover-anvil-test-with (list (drover-test-session "me" :status 'working)) "me"
+    (let* ((drover-host "reaver")
+           (asked nil)
+           (run (lambda (time outcome &rest more) (append (list :time time :outcome outcome) more)))
+           (routines
+            (list (list :source "automation" :id "aut_code" :name "Mail watch" :kind "code" :wakes "when it sends"
+                        :trigger "every 15 minutes" :status "active" :link "agent-session:opencode/ses_w"
+                        :runs (list (funcall run 1.0e9 "fired" :state-changed :false)
+                                    (funcall run 1.0e9 "fired" :state-changed :false)
+                                    (funcall run 1.0e9 "fired" :state-changed t :woke "agent-session:opencode/ses_w"
+                                             :turn (list :found t :cost 0.1 :steps 1))))
+                  (list :source "recurring" :id "J1" :name "Package watch" :kind "prompt" :wakes "always"
+                        :trigger "every 8 hours" :status "pending" :host "core" :self t
+                        :link "agent-session:claude-code/conv" :by-link "agent-session:claude-code/conv"
+                        :skipped 1
+                        :runs (list (funcall run 1.1e9 "sent" :woke "agent-session:claude-code/conv"
+                                             :turn (list :found t :cost 0.5 :included 0 :read 180000 :write 2000
+                                                         :reply (concat (make-string 500 ?x) "No new delivery.")
+                                                         :tools [(:name "Bash" :count 1)] :work-cost 0.2))
+                                    (funcall run 1.2e9 "sent" :woke "agent-session:claude-code/conv"
+                                             :turn (list :found :false))
+                                    (funcall run 1.3e9 "failed" :output "Timed out")))))
+           (hosts (list (list :host nil :label "Reaver" :status 'ok :count 1 :cut 0)
+                        (list :host "core" :label "Core" :status 'ok :count 1 :cut 0))))
+      (cl-letf (((symbol-function 'drover-routines-gather)
+                 (lambda (since until callback &optional _seconds)
+                   (push (list since until) asked)
+                   (funcall callback (list :routines routines :hosts hosts))
+                   #'ignore)))
+        (let* ((answer (drover-anvil-test-json (drover-anvil--tool-routines)))
+               (listed (alist-get 'routines answer))
+               (watch (car listed))
+               (code (cadr listed)))
+          (should (< (abs (- (- (nth 1 (car asked)) (nth 0 (car asked))) (* 7 86400))) 1))
+          (should (= (alist-get 'count answer) 2))
+          (should (equal (mapcar (lambda (routine) (alist-get 'id routine)) listed) '("J1" "aut_code")))
+          (should (equal (alist-get 'host watch) "core"))
+          (should (equal (alist-get 'session watch) "agent-session://core/claude-code/conv"))
+          (should (equal (alist-get 'scheduled_by watch) "agent-session://core/claude-code/conv"))
+          (should (eq (alist-get 'self_scheduled watch) t))
+          (should (equal (alist-get 'wakes_model watch) "always"))
+          (let ((period (alist-get 'period watch)))
+            (should (= (alist-get 'runs period) 3))
+            (should (= (alist-get 'woke period) 2))
+            (should (= (alist-get 'failed period) 1))
+            (should (= (alist-get 'skipped period) 1))
+            (should (= (alist-get 'turns_found period) 1))
+            (should (= (alist-get 'turns_not_found period) 1))
+            (should (< (abs (- (alist-get 'cost period) 0.5)) 1e-9))
+            (should (= (alist-get 'cache_read period) 180000))
+            (should (< (abs (- (alist-get 'subagents_cost period) 0.2)) 1e-9)))
+          (let ((turn (alist-get 'turn (car (alist-get 'runs watch)))))
+            (should (string-suffix-p "No new delivery." (alist-get 'reply turn)))
+            (should (length= (alist-get 'reply turn) 301))
+            (should (equal (alist-get 'tools turn) '(((name . "Bash") (count . 1))))))
+          (should (equal (alist-get 'output (nth 2 (alist-get 'runs watch))) "Timed out"))
+          (should (equal (alist-get 'session code) "agent-session:opencode/ses_w"))
+          (should (= (alist-get 'quiet (alist-get 'period code)) 2))
+          (should (eq (alist-get 'state_changed (car (alist-get 'runs code))) :false)))
+        ;; Totals alone, one host's.
+        (let ((answer (drover-anvil-test-json (drover-anvil--tool-routines nil nil "local" nil nil nil "false"))))
+          (should (equal (mapcar (lambda (routine) (alist-get 'id routine)) (alist-get 'routines answer))
+                         '("aut_code")))
+          (should-not (alist-get 'runs (car (alist-get 'routines answer))))
+          (should (alist-get 'period (car (alist-get 'routines answer)))))
+        (should-error (drover-anvil--tool-routines "1795366800" "1795000000"))))))
+
 (ert-deftest drover-anvil-test-never-waits-for-itself ()
   "No session waits for itself nor for a session above it; every other action on them goes."
   (drover-anvil-test-with (list (drover-test-session "top" :status 'working)
@@ -561,6 +631,7 @@ noted in `drover-anvil-test-requested'."
             (should (equal (plist-get job :every) '(:days (1 2 3 4 5) :at (7 . 0))))
             (should (eq (plist-get job :hidden) t))
             (should (equal (plist-get job :by) "agent fake/me"))
+            (should (equal (plist-get job :by-link) "agent-session:opencode/ses_me"))
             (should (equal (plist-get job :link) "agent-session:opencode/ses_peer"))))
         ;; Its own session, though its turn runs: the prompt goes once it is over.
         (let ((answer (drover-anvil-test-json
@@ -595,7 +666,8 @@ noted in `drover-anvil-test-requested'."
         (should-error (drover-anvil--tool-schedule "fake/me" "" "in 1h"))
         (let ((anvil-server-request-meta nil))
           (let ((answer (drover-anvil-test-json (drover-anvil--tool-schedule "fake/me" "Hi" "in 1h"))))
-            (should (equal (plist-get (drover-schedule--job (alist-get 'id answer)) :by) "agent"))))
+            (should (equal (plist-get (drover-schedule--job (alist-get 'id answer)) :by) "agent"))
+            (should-not (plist-get (drover-schedule--job (alist-get 'id answer)) :by-link))))
         (should (length= (drover-schedule--jobs) 2))))))
 
 (ert-deftest drover-anvil-test-schedule-claude-code-caller ()

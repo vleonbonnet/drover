@@ -2117,6 +2117,14 @@ events, the text is left for it to read."
   "Return how a prompt the session CALLER schedules names who scheduled it."
   (if caller (concat "agent " (drover-anvil--key-of caller)) "agent"))
 
+(defun drover-anvil--by-link (caller)
+  "Return the link of the conversation of the session CALLER, or nil.
+A prompt keeps it as :by-link, which names who scheduled it whatever
+key the session has later."
+  (when-let* ((record (and caller (drover-index-session caller)))
+              (conversation (drover-links-conversation record)))
+    (drover-links-link conversation)))
+
 (defun drover-anvil--tool-schedule (key prompt when &optional argument override)
   "Have drover send PROMPT to the session KEY later.
 Once, recurring, or after an event: WHEN tells when, as the user's own
@@ -2209,7 +2217,9 @@ call gives to act on work another session owns.  See
            (let ((job (condition-case err
                           (drover-quietly
                             (drover-schedule-for-session session when prompt
-                                                         (list :hidden t :by (drover-anvil--by caller))
+                                                         (append (list :hidden t :by (drover-anvil--by caller))
+                                                                 (when-let* ((link (drover-anvil--by-link caller)))
+                                                                   (list :by-link link)))
                                                          argument))
                         (error (drover-anvil--refuse-job id (drover-error-message err))
                                nil))))
@@ -2623,6 +2633,211 @@ MCP Parameters:
                                                   (plist-get result :hosts))))
                            (permissions . ,(vconcat (mapcar (lambda (prompt) (drover-anvil--permission-data prompt titles))
                                                             page)))))))))
+        (error (drover-anvil--fail id (drover-error-message err))))
+      (drover-anvil--answer id))))
+
+;;;; Routines
+
+(declare-function drover-routines-gather "drover-routines" (since until callback &optional seconds))
+(defvar drover-routines-reply-limit)
+
+(defun drover-anvil--flag (value)
+  "Return VALUE, t, `:false' or nil, as JSON reads it: true, false or absent."
+  (pcase value
+    ('t t)
+    (:false :json-false)))
+
+(defun drover-anvil--routine-link (link host)
+  "Return LINK, an agent-session link of HOST's, as a link of any host.
+HOST is nil for this one, whose links name no host."
+  (if-let* ((host)
+            (conversation (drover-anvil--link-conversation link host)))
+      (format "agent-session://%s/%s/%s" host (nth 1 conversation) (nthcdr 2 conversation))
+    link))
+
+(defun drover-anvil--routine-run (run host text-limit)
+  "Return RUN, of a routine of HOST, as data, its texts cut to TEXT-LIMIT."
+  (let ((turn (plist-get run :turn)))
+    (drover-anvil--compact
+     `((time . ,(drover-anvil--time (plist-get run :time)))
+       (due . ,(drover-anvil--time (plist-get run :due)))
+       (outcome . ,(plist-get run :outcome))
+       (run . ,(plist-get run :run))
+       (manual . ,(and (eq (plist-get run :manual) t) t))
+       (woke . ,(drover-anvil--routine-link (plist-get run :woke) host))
+       (output . ,(drover-anvil--text (plist-get run :output) 20 text-limit))
+       (state_changed . ,(drover-anvil--flag (plist-get run :state-changed)))
+       (turn . ,(and turn
+                     (drover-anvil--compact
+                      `((found . ,(drover-anvil--flag (plist-get turn :found)))
+                        (failure . ,(plist-get turn :failure))
+                        (cost . ,(plist-get turn :cost))
+                        (included . ,(plist-get turn :included))
+                        (unpriced . ,(drover-anvil--flag (plist-get turn :unpriced)))
+                        (input . ,(plist-get turn :input))
+                        (output . ,(plist-get turn :output))
+                        (cache_read . ,(plist-get turn :read))
+                        (cache_write . ,(plist-get turn :write))
+                        (steps . ,(plist-get turn :steps))
+                        (model . ,(plist-get turn :model))
+                        (seconds . ,(and (plist-get turn :seconds) (round (plist-get turn :seconds))))
+                        (joined . ,(drover-anvil--flag (plist-get turn :joined)))
+                        (open . ,(drover-anvil--flag (plist-get turn :open)))
+                        (files_changed . ,(plist-get turn :files))
+                        (tools . ,(and (plist-get turn :tools)
+                                       (vconcat (mapcar (lambda (tool)
+                                                          `((name . ,(plist-get tool :name))
+                                                            (count . ,(plist-get tool :count))))
+                                                        (plist-get turn :tools)))))
+                        (subagents . ,(plist-get turn :subagents))
+                        (subagents_cost . ,(plist-get turn :work-cost))
+                        (subagents_included . ,(plist-get turn :work-included))
+                        (reply . ,(and (stringp (plist-get turn :reply))
+                                       (substring-no-properties
+                                        (drover-bound-text (plist-get turn :reply) 200 text-limit t))))))))))))
+
+(defun drover-anvil--routine-period (routine)
+  "Return the totals of the runs ROUTINE made in the period, as data."
+  (let ((runs (plist-get routine :runs))
+        (sums (make-vector 12 0))
+        (unpriced nil))
+    (dolist (run runs)
+      (let ((turn (plist-get run :turn)))
+        (when (plist-get run :woke) (cl-incf (aref sums 0)))
+        (when (member (plist-get run :outcome) '("failed" "interrupted")) (cl-incf (aref sums 1)))
+        (when (equal (plist-get run :outcome) "skipped") (cl-incf (aref sums 2)))
+        (when (and (not (plist-get run :woke)) (eq (plist-get run :state-changed) :false))
+          (cl-incf (aref sums 3)))
+        (when (plist-get run :woke)
+          (if (eq (plist-get turn :found) t) (cl-incf (aref sums 4)) (cl-incf (aref sums 5))))
+        (when (eq (plist-get turn :unpriced) t) (setq unpriced t))
+        (cl-loop for key in '(:cost :included :input :output :read :write :work-cost :work-included :steps)
+                 for index from 6 below 12
+                 do (cl-incf (aref sums index) (or (plist-get turn key) 0)))))
+    (drover-anvil--compact
+     `((runs . ,(length runs))
+       (woke . ,(aref sums 0))
+       (failed . ,(aref sums 1))
+       (skipped . ,(+ (aref sums 2) (or (plist-get routine :skipped) 0)))
+       (quiet . ,(aref sums 3))
+       (turns_found . ,(aref sums 4))
+       (turns_not_found . ,(aref sums 5))
+       (cost . ,(aref sums 6))
+       (included . ,(aref sums 7))
+       (unpriced . ,(and unpriced t))
+       (input . ,(aref sums 8))
+       (output . ,(aref sums 9))
+       (cache_read . ,(aref sums 10))
+       (cache_write . ,(aref sums 11))
+       (subagents_cost . ,(apply #'+ (mapcar (lambda (run) (or (plist-get (plist-get run :turn) :work-cost) 0))
+                                            runs)))))))
+
+(defun drover-anvil--routine-data (routine with-runs text-limit)
+  "Return ROUTINE, as `drover-routines-gather' tells it, as data.
+With WITH-RUNS, its runs of the period, their texts cut to TEXT-LIMIT."
+  (let ((host (plist-get routine :host)))
+    (drover-anvil--compact
+     `((host . ,(drover-anvil--line (or host drover-host) 100))
+       (source . ,(plist-get routine :source))
+       (id . ,(plist-get routine :id))
+       (name . ,(drover-anvil--line (plist-get routine :name) 200))
+       (kind . ,(plist-get routine :kind))
+       (wakes_model . ,(plist-get routine :wakes))
+       (trigger . ,(plist-get routine :trigger))
+       (status . ,(plist-get routine :status))
+       (created . ,(drover-anvil--time (plist-get routine :created)))
+       (next . ,(drover-anvil--time (plist-get routine :next)))
+       (expires . ,(drover-anvil--time (plist-get routine :expires)))
+       (ended . ,(drover-anvil--time (plist-get routine :ended)))
+       (runs_ever . ,(plist-get routine :runs-ever))
+       (session . ,(drover-anvil--routine-link (plist-get routine :link) host))
+       (title . ,(drover-anvil--line (plist-get routine :title) 160))
+       (scheduled_by . ,(drover-anvil--routine-link (plist-get routine :by-link) host))
+       (by . ,(plist-get routine :by))
+       (self_scheduled . ,(and (eq (plist-get routine :self) t) t))
+       (subagent . ,(plist-get routine :subagent))
+       (directory . ,(and (plist-get routine :directory)
+                          (drover-anvil--line (if host (plist-get routine :directory)
+                                                (abbreviate-file-name (plist-get routine :directory)))
+                                              300)))
+       (text . ,(drover-anvil--text (plist-get routine :text) 20 text-limit))
+       (period . ,(drover-anvil--routine-period routine))
+       (runs . ,(and with-runs
+                     (vconcat (mapcar (lambda (run) (drover-anvil--routine-run run host text-limit))
+                                      (plist-get routine :runs)))))))))
+
+(defun drover-anvil--routine-cost (routine)
+  "Return what the runs of ROUTINE cost in the period, paid and included."
+  (apply #'+ (mapcar (lambda (run)
+                       (let ((turn (plist-get run :turn)))
+                         (+ (or (plist-get turn :cost) 0) (or (plist-get turn :included) 0))))
+                     (plist-get routine :runs))))
+
+(defun drover-anvil--tool-routines (&optional since until host offset limit text_limit runs)
+  "Return the routines of every host's agents from SINCE to UNTIL, with runs.
+A routine is work that comes back by itself: an automation of an agent
+service, such as OpenCode's (a prompt, a Code Mode program or a
+command, at times or on events), or a prompt drover's queue sends again
+and again (recurring, on each event of a watch, or scheduled once,
+maybe by its session for itself, again and again).  Each is told with
+its runs in the period: how each went, the session it woke, and what
+the turn it started there cost and replied, its subagents' cost apart.
+The most costly first.  HOST, OFFSET, LIMIT, TEXT_LIMIT and RUNS narrow
+the answer, as the parameters below tell.
+
+MCP Parameters:
+  since - Start of the period, seconds since the epoch or ISO 8601;
+      seven days before its end by default
+  until - End of the period, seconds since the epoch or ISO 8601; now
+      by default
+  host - \"local\" for this host's routines, or a host's name; every
+      host's by default
+  offset - (integer) Routines to skip, the most costly first, 0 by
+      default
+  limit - (integer) Routines answered at most, 100 by default
+  text_limit - (integer) Characters of each reply, output and prompt at
+      most, 300 by default, 1000 at most
+  runs - (boolean) false for the totals of each routine alone, without
+      its runs; true by default"
+  (drover-start)
+  (require 'drover-routines)
+  (let* ((caller (drover-anvil--caller))
+         (until (float (or (drover-anvil--read-time until) (float-time))))
+         (since (float (or (drover-anvil--read-time since) (- until (* 7 86400)))))
+         (offset (if (natnump offset) offset 0))
+         (limit (max 1 (min 500 (if (natnump limit) limit 100))))
+         (text-limit (max 20 (min drover-routines-reply-limit (if (natnump text_limit) text_limit 300))))
+         (with-runs (not (drover-anvil--false-p runs)))
+         (stop nil))
+    (unless (< since until)
+      (drover-anvil--refuse "The period ends before it starts"))
+    (let ((id (drover-anvil--job
+               "drover-routines" caller nil :seconds (+ drover-prompts-timeout 30)
+               :finally (lambda (_id) (when stop (funcall stop))))))
+      (condition-case err
+          (setq stop
+                (drover-routines-gather
+                 since until
+                 (lambda (result)
+                   (let* ((routines (sort (seq-filter (lambda (routine)
+                                                        (drover-anvil--host-match-p (plist-get routine :host) host))
+                                                      (plist-get result :routines))
+                                          :key #'drover-anvil--routine-cost :reverse t))
+                          (page (seq-take (nthcdr offset routines) limit)))
+                     (drover-anvil--done
+                      id `((outcome . ,(format "%d routines" (length routines)))
+                           (since . ,(drover-anvil--time since))
+                           (until . ,(drover-anvil--time until))
+                           (count . ,(length routines))
+                           (offset . ,offset)
+                           (truncated . ,(and (> (length routines) (+ offset limit)) t))
+                           (hosts . ,(drover-anvil--hosts-data
+                                      (seq-filter (lambda (entry)
+                                                    (drover-anvil--host-match-p (plist-get entry :host) host))
+                                                  (plist-get result :hosts))))
+                           (routines . ,(vconcat (mapcar (lambda (routine)
+                                                           (drover-anvil--routine-data routine with-runs text-limit))
+                                                         page)))))))))
         (error (drover-anvil--fail id (drover-error-message err))))
       (drover-anvil--answer id))))
 
@@ -3300,6 +3515,9 @@ MCP Parameters:
     (drover-anvil--tool-permissions
      :id "drover-permissions" :read-only t
      :description "Return the permission prompts agents gave the user over a period, seven days by default and 31 at most, across harnesses and hosts, oldest first, each with its session, action, rules and reply.")
+    (drover-anvil--tool-routines
+     :id "drover-routines" :read-only t
+     :description "Return the routines of every host's agents over a period (seven days by default, 31 at most), the most costly first: OpenCode's automations (a prompt, a Code Mode program or a command, at times or on events) and drover's prompts that come back (recurring, on each event of a watch, or scheduled once, self_scheduled when the session scheduled it for itself).  Each with how often it runs (trigger), whether its runs wake a model (wakes_model), its status, when it ends (expires, ended), what it runs (text), the totals of the period (runs, woke, failed, skipped, quiet: runs that woke no model and changed nothing, cost paid and included, tokens, subagents_cost), and its runs: when, how each went, the session it woke, and the turn it started there (cost, tokens, steps, seconds, joined when it shared a turn already running, open while running, files_changed, tools, subagents and their cost, and its reply).  For reviews of how the user's routines spend.")
     (drover-anvil--tool-items-set
      :id "drover-session-items-set"
      :description "Keep the list of the items of a session, the caller's by default: actions, decisions, follow-ups, each with a title and a status (open, blocked, scheduled, done, decided), and optionally a link, a next step, a note, its Org heading's ID and the session working on it (its key or its link).  Drover keeps the list across compactions and restarts, and numbers each item.  A list holds as many items as you give it: give every item, and merge or drop none to make it shorter.  Give an item's id to update it; the items not given stay.  A link that cannot be what it says is refused, each such item named.  The list of a session of another host is kept there, which checks its links.  Returns the list as kept, every item of it; its table is cut past a number of characters, and table_left_out then tells how many items the table leaves out.  When the call gives the caller's list as a whole, adding an item or giving every item it holds, drover shows the user the list itself, as a table in the session's view, and the answer's show is true: write nothing of the list after the call.  The argument review is accepted and ignored.")

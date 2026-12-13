@@ -368,7 +368,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts")
+    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -499,9 +499,9 @@ whether it holds the heading of a task (request `heading'), and takes
 its writes (`task-write', :for naming the host the fan-out runs for)
 from a peer of act or full access, as `drover-task-remote-write'
 allows (see `drover-remote-writes'); \"unask\": it stops reading for
-a request `prompts', `permissions' or `cv' once the peer no longer
-wants the answer, as a message `unask' tells, naming the request's
-:ask, as it stops once the stream that asked ends (see
+a request `prompts', `permissions', `routines' or `cv' once the peer
+no longer wants the answer, as a message `unask' tells, naming the
+request's :ask, as it stops once the stream that asked ends (see
 `drover-remote--read-for'); \"handoff-lines\": it replaces the lines
 /handoff of the prompt of a request `new', and of a request `schedule',
 when the peer asks it (:handoff true), as it does those of an action
@@ -537,7 +537,11 @@ conversation (:unwatched) and a command run past its timeout
 does what the peer's user does to one, editing, approving, discarding
 or sending it (`drafts-act'), and sends from here a draft written on
 the peer (`draft-deliver'), as a Slack message goes from the host whose
-Slack works (see `drover-remote-drafts').  Told with them,
+Slack works (see `drover-remote-drafts'); \"routines\": it reads the
+routines of its agents over a period, its services' automations and
+its queue's prompts that come back, with their runs and what each
+run's turn cost (request `routines', see `drover-routines'), and sends
+them.  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -7558,6 +7562,7 @@ message `chg'."
         ("usage" (drover-remote--on-usage message reply))
         ("prompts" (drover-remote--on-prompts connection message reply))
         ("permissions" (drover-remote--on-permissions connection message reply))
+        ("routines" (drover-remote--on-routines connection message reply))
         ("task" (drover-remote--on-task peer message reply))
         ;; A host fanning out a task writes on its heading, held here; this one acts on its fan-outs.
         ("heading"
@@ -7838,6 +7843,23 @@ more (see `drover-remote--read-for')."
                                        (lambda (value &optional error)
                                          (drover-with-reporting "remote permissions"
                                            (funcall answer value error)))))
+   reply))
+
+(declare-function drover-routines-remote-answer "drover-routines" (message reply))
+
+(defun drover-remote--on-routines (connection message reply)
+  "Answer CONNECTION's peer's MESSAGE asking the routines of this host's agents.
+Through REPLY, once read: this host reads its own (see
+`drover-routines-remote-answer'), stopping when nobody waits any more
+\(see `drover-remote--read-for')."
+  (require 'drover-routines)
+  (drover-remote--read-for
+   connection message
+   (lambda (answer)
+     (drover-routines-remote-answer message
+                                    (lambda (value &optional error)
+                                      (drover-with-reporting "remote routines"
+                                        (funcall answer value error)))))
    reply))
 
 (defun drover-remote-hosts ()

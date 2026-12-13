@@ -155,7 +155,18 @@ missed is at most that old.  Missed runs are never sent one by one."
 
 (defcustom drover-schedule-recurrence-keep 5
   "Copies of each recurring prompt the queue keeps once they went or failed.
-Older ones are removed as the next is sent."
+Older ones are removed as the next is sent.  The ledger keeps every
+delivery longer (see `drover-schedule-ledger-size')."
+  :type 'natnum
+  :group 'drover)
+
+(defcustom drover-schedule-ledger-size (* 4 1024 1024)
+  "Bytes past which the ledger of deliveries starts a new file.
+The ledger tells what became of each prompt the queue delivered, and
+when each prompt that recurs or watches ended (see
+`drover-schedule-ledger').  Past this size, its file is renamed with
+.1 appended, replacing the one before: the two hold weeks of
+deliveries, a few hundred bytes each."
   :type 'natnum
   :group 'drover)
 
@@ -333,6 +344,7 @@ of other hosts key theirs."
                 (plist-get job :due) (null (plist-get job :repeat))))
        (or (null (plist-get job :skipped)) (natnump (plist-get job :skipped)))
        (or (null (plist-get job :recurrence)) (stringp (plist-get job :recurrence)))
+       (or (null (plist-get job :by-link)) (stringp (plist-get job :by-link)))
        (memq (plist-get job :handoff-lines) '(nil t))
        ;; A follower waits for the end of the turn the prompt it follows starts.
        (or (null (plist-get job :follows))
@@ -460,7 +472,8 @@ left as it is, and nothing is scheduled."
             ((or 'opening 'waiting) (setf (plist-get job :status) 'pending))
             ('sending (setf (plist-get job :status) 'interrupted
                             (plist-get job :error)
-                            "Emacs stopped during submission; inspect the session before retrying"))))
+                            "Emacs stopped during submission; inspect the session before retrying")
+                      (drover-schedule--log job 'interrupted))))
         (setf (drover-schedule--queue-jobs queue) jobs
               (drover-schedule--queue-loaded queue) t)
         (add-hook 'drover-changed-hook #'drover-schedule--turn-check)
@@ -519,12 +532,118 @@ that does not read is reported, not signalled."
 (defun drover-schedule--status (job status &optional error)
   "Note STATUS and ERROR, a message or nil, of JOB, and save the queue.
 The prompts following JOB follow it in the same write (see
-`drover-schedule--lead')."
+`drover-schedule--lead').  A status a prompt ends in goes to the
+ledger (see `drover-schedule-ledger')."
   (setf (plist-get job :status) status
         (plist-get job :error) (and error (drover-bound-line error)))
   (drover-schedule--lead job status)
   (drover-schedule--save)
+  (when (memq status '(sent failed interrupted cancelled))
+    (drover-schedule--log job status))
   (drover-schedule--refresh))
+
+;;;; The ledger of deliveries
+
+;; The queue keeps only the newest copies of a prompt that recurs
+;; (`drover-schedule-recurrence-keep') and forgets a prompt delivered
+;; once its caller is done with it (`drover-schedule-forget'), while a
+;; review of what prompts did over a week reads each delivery.  So each
+;; status a prompt ends in, sent, failed, interrupted or cancelled, is
+;; appended to a ledger, a line of JSON each, with the runs a recurring
+;; prompt skipped: `drover-schedule-ledger' reads a period of it.
+
+(defun drover-schedule-ledger-file ()
+  "Return the file of the ledger of deliveries."
+  (expand-file-name "schedule-runs.jsonl" drover-state-directory))
+
+(defun drover-schedule-job-kind (job)
+  "Return what JOB is: `recurring', `watch', `copy' of one of those, or `once'."
+  (cond ((plist-get job :every) 'recurring)
+        ((plist-get job :repeat) 'watch)
+        ((or (plist-get job :recurrence) (plist-get job :watch)) 'copy)
+        (t 'once)))
+
+(defun drover-schedule--ledger-when (job)
+  "Return when JOB goes, as the ledger tells it."
+  (cond ((plist-get job :every) (drover-schedule-describe-recurrence (plist-get job :every)))
+        ((plist-get job :after) (drover-schedule--event-text job))
+        ((plist-get job :turn) "when its turn ends")
+        ((plist-get job :recurrence) "a run of a recurring prompt")
+        ((plist-get job :watch) "an event of a watch")
+        (t "once")))
+
+(defun drover-schedule--log (job status &optional count)
+  "Append to the ledger that JOB ended as STATUS, or skipped COUNT runs.
+STATUS is a symbol, `skipped' with COUNT.  A failure is warned about,
+once in a while, and the prompt goes on as if logged."
+  (let ((file (drover-schedule-ledger-file))
+        (line (concat
+               (json-serialize
+                (drover-schedule--ledger-entry job status count)
+                :null-object :null :false-object :false)
+               "\n")))
+    (condition-case err
+        (let ((coding-system-for-write 'utf-8-unix)
+              (attributes (file-attributes file)))
+          (make-directory (file-name-directory file) t)
+          (when (and attributes (> (file-attribute-size attributes) drover-schedule-ledger-size))
+            (rename-file file (concat file ".1") t))
+          (write-region line nil file t 'silent))
+      (error
+       (when (drover--report-due-p (list "schedule ledger" (car-safe err)))
+         (drover-warn "The deliveries of scheduled prompts go unlogged: %s cannot be written: %s"
+                      (abbreviate-file-name file) (drover-error-message err)))))))
+
+(defun drover-schedule--ledger-entry (job status count)
+  "Return the entry of the ledger telling JOB ended as STATUS, a plist.
+With COUNT, the runs it skipped (see `drover-schedule--log')."
+  (let ((series (or (plist-get job :recurrence) (plist-get job :watch) (plist-get job :id))))
+    (append
+     (list :t (float-time) :id (plist-get job :id) :series series
+           :kind (symbol-name (drover-schedule-job-kind job)) :status (symbol-name status)
+           :link (plist-get job :link) :title (plist-get job :title)
+           :when (drover-schedule--ledger-when job)
+           :prompt (drover-bound-text (plist-get job :prompt) 6 300))
+     (and count (list :count count))
+     (cl-loop for (key name) on '(:created :created :sent-at :sent :due :due) by #'cddr
+              for value = (plist-get job key)
+              when (numberp value) append (list name value))
+     (cl-loop for key in '(:by :by-link :origin :error)
+              for value = (plist-get job key)
+              when (stringp value) append (list key (drover-bound-line value 300))))))
+
+(defun drover-schedule--ledger-read (file since until)
+  "Return the entries of the ledger FILE from SINCE to UNTIL, oldest first.
+A line that does not read, as one being written, is left out."
+  (when (file-readable-p file)
+    (with-temp-buffer
+      (let ((coding-system-for-read 'utf-8-unix))
+        (insert-file-contents file))
+      (goto-char (point-min))
+      (let ((entries nil))
+        (while (not (eobp))
+          (let* ((end (line-end-position))
+                 (entry (ignore-errors
+                          (json-parse-string (buffer-substring-no-properties (point) end)
+                                             :object-type 'plist :null-object nil :false-object nil)))
+                 (time (and (plistp entry) (plist-get entry :t))))
+            (when (and (numberp time) (<= since time) (< time until))
+              (push entry entries)))
+          (forward-line 1))
+        (nreverse entries)))))
+
+(defun drover-schedule-ledger (since until)
+  "Return what the ledger tells from SINCE to UNTIL, float times, oldest first.
+Each entry is a plist: :t, when its prompt ended so; :id, the prompt's;
+:series, the recurring prompt or watch a copy is of, else :id; :kind,
+\"once\", \"recurring\", \"watch\" or \"copy\"; :status, \"sent\",
+\"failed\", \"interrupted\", \"cancelled\" or \"skipped\", with :count
+runs; :link, :title, :when, :prompt, cut, and, when known, :created,
+:sent, :due, :by, :by-link, who scheduled it as a conversation's link,
+:origin and :error."
+  (let ((file (drover-schedule-ledger-file)))
+    (append (drover-schedule--ledger-read (concat file ".1") since until)
+            (drover-schedule--ledger-read file since until))))
 
 ;;;; Events prompts wait for
 
@@ -811,10 +930,12 @@ were released, those of other hosts waiting for it here counted."
     (when waiting
       (dolist (job waiting)
         (if cancelled
-            (setf (plist-get job :status) 'cancelled
-                  (plist-get job :error) (format "The %s it waited for was %s"
-                                                 (drover-schedule--trigger-label (plist-get job :trigger))
-                                                 (if (stringp cancelled) cancelled "called off")))
+            (progn
+              (setf (plist-get job :status) 'cancelled
+                    (plist-get job :error) (format "The %s it waited for was %s"
+                                                   (drover-schedule--trigger-label (plist-get job :trigger))
+                                                   (if (stringp cancelled) cancelled "called off")))
+              (drover-schedule--log job 'cancelled))
           (if (plist-get job :repeat)
               (setf (plist-get job :fired) (1+ (or (plist-get job :fired) 0))
                     (plist-get job :sent-at) now
@@ -1838,7 +1959,8 @@ with JOB's options, and out of every window when JOB was scheduled so."
   (apply #'drover-schedule-deliver (drover-schedule--job-target job) (drover-schedule--going job)
          :origin "recurring" :recurrence (plist-get job :id)
          (append (and (plist-get job :hidden) (list :hidden t))
-                 (and (plist-get job :by) (list :by (plist-get job :by))))))
+                 (and (plist-get job :by) (list :by (plist-get job :by)))
+                 (and (plist-get job :by-link) (list :by-link (plist-get job :by-link))))))
 
 (defun drover-schedule--recur (job)
   "Send a copy of JOB, a recurring prompt whose run fell due, then arm the next.
@@ -1884,6 +2006,8 @@ with its next run before the copy is armed."
                (drover-schedule--arm job drover-schedule--minimum-interval)
                (signal (car err) (cdr err))))
             (drover-schedule--prune-copies job)
+            (when (> skipped 0)
+              (drover-schedule--log job 'skipped skipped))
             (drover-schedule--arm job)
             (when (and (not send) (> skipped 0))
               (drover-message "Recurring prompt skipped %d run%s — %s" skipped (if (= skipped 1) "" "s")
