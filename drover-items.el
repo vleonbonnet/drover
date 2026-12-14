@@ -152,6 +152,17 @@ items, /turns works through them, one a turn."
   :type '(repeat string)
   :group 'drover)
 
+(defcustom drover-items-list-commands '("/threads")
+  "Commands whose turn shows a session's list of items in its view.
+Each is a command's name as typed, such as \"/threads\".  A turn begun
+by one of them, with arguments or not, shows the list under its last
+call of drover-session-items-set, whatever items that call gave.  Any
+other call shows the list only when it gives it as a whole (see
+`drover-items-given-whole-p').  By default the user's command that has
+a session list its items, the first of `drover-items-work-through-prompts'."
+  :type '(repeat string)
+  :group 'drover)
+
 (defcustom drover-items-destination-icons
   '((keep . "\U000F07D9")               ; nf-md-map_marker_outline
     (subagent . "\U000F167A")           ; nf-md-robot_outline
@@ -623,7 +634,9 @@ a whole when it adds an item, or gives every item the list holds: the
 list then shows in the session's view (see `drover-items-table').  A
 call that updates some items of a longer list shows nothing, as an
 agent updating its list after each item would show the whole table each
-time."
+time, unless the turn making it is one of a command that lists the
+items, whose last call shows the list whatever it gave (see
+`drover-items-list-commands')."
   (and ids
        (or (memq nil ids)
            (seq-every-p (lambda (item) (memql (plist-get item :id) ids))
@@ -648,6 +661,29 @@ which tells none, when it names every item."
                                      (and whole (> (plist-get item :id) top))))
                                (plist-get list :items)))))
        t))
+
+(defun drover-items-list-command-p (text)
+  "Return non-nil when TEXT, a prompt or its command line, runs a list command.
+Its first word is one of `drover-items-list-commands', as in \"/threads\"
+or \"/threads 3\"."
+  (and (stringp text)
+       (let ((word (car (split-string text "[ \t\n\r]+" t))))
+         (and word (member word drover-items-list-commands) t))))
+
+(defun drover-items-listing-turn (session callback)
+  "Call CALLBACK with non-nil when SESSION's turn is one of a list command.
+The turn of its newest prompt, as `drover-recap' tells it: the command
+line that made the prompt, else the prompt itself, begins with one of
+`drover-items-list-commands' (see `drover-items-list-command-p').
+CALLBACK gets nil when the recap tells no prompt; it is called once,
+possibly before this returns."
+  (drover-recap session
+                (lambda (recap)
+                  (funcall callback
+                           (and (listp recap)
+                                (not (plist-get recap :failure))
+                                (drover-items-list-command-p
+                                 (or (plist-get recap :command) (plist-get recap :prompt))))))))
 
 (defun drover-items--leaves (item)
   "Return where ITEM goes when it leaves its session, else nil.

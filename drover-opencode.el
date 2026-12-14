@@ -152,6 +152,8 @@
 (declare-function drover-items-table "drover-items" (items &optional faces))
 (declare-function drover-items-list-of "drover-items" (session))
 (declare-function drover-items-call-whole-p "drover-items" (list ids))
+(declare-function drover-items-list-command-p "drover-items" (text))
+(declare-function opencode-old-input "opencode-session" (&optional position))
 (declare-function drover-items-turn "drover-items" (session number step))
 (declare-function drover-items-apply-session "drover-items" (session))
 (declare-function opencode-block-at "opencode-blocks" (position))
@@ -3053,7 +3055,10 @@ such as \"C-\\=' A\" (see `drover-dispatch-keys').  For
 ;; buffers of its session alone.  A call gives a list as a whole when
 ;; it adds an item or gives every item the list holds; one updating
 ;; some items of a longer list shows nothing, and leaves the table
-;; where it is (see `drover-items-call-whole-p').
+;; where it is (see `drover-items-call-whole-p').  A call in the turn of
+;; a command listing the items, as /threads, shows it whatever items it
+;; gave (`drover-items-list-commands'): the buffer tells that turn by
+;; its prompt, the command's line.
 ;; One table shows in a buffer, where the list was last given; the
 ;; calls before it show as any other.  The list of a session of another
 ;; host, shown here in a buffer of that host's service, is the one that
@@ -3091,13 +3096,33 @@ objects, or a string holding one in JSON, as some clients send arrays."
                       ((and (stringp id) (string-match-p "\\`[0-9]+\\'" id)) (string-to-number id)))))
             (and (sequencep items) (append items nil)))))
 
-(defun drover-opencode--items-shows-p (input session list)
+(defun drover-opencode--turn-prompt (position)
+  "Return the text of the prompt whose turn holds POSITION, or nil.
+The earlier prompt nearest before POSITION, as `opencode-old-input'
+tells it: the command's line, such as \"/threads\", for a prompt a
+command made.  Nil before the first prompt."
+  (let ((end (if (and (> position (point-min))
+                      (get-text-property (1- position) 'opencode-prompt))
+                 position
+               (previous-single-property-change position 'opencode-prompt))))
+    (when (and end (> end (point-min)) (get-text-property (1- end) 'opencode-prompt))
+      (opencode-old-input end))))
+
+(defun drover-opencode--listing-turn-p (position)
+  "Return non-nil when the turn holding POSITION lists the session's items.
+Its prompt runs a command of `drover-items-list-commands', as /threads
+\(see `drover-opencode--turn-prompt')."
+  (drover-items-list-command-p (drover-opencode--turn-prompt position)))
+
+(defun drover-opencode--items-shows-p (input session list &optional listing)
   "Return non-nil when a call given INPUT shows LIST, the list of SESSION.
 INPUT is the call's, as opencode.el reads it.  The call gave SESSION's
 own list, its key naming no other session, and gave it as a whole: it
 added an item, or gave every item LIST held (see
-`drover-items-call-whole-p').  The rule of the tool's answer, which a
-buffer never has for a call a code mode program made."
+`drover-items-call-whole-p'); or LISTING is non-nil, the call made in a
+turn of a command listing the items, whatever it gave.  The rule of the
+tool's answer, which a buffer never has for a call a code mode program
+made."
   (let ((key (alist-get 'key input))
         (id (drover-session-id session)))
     (and (or (not (stringp key))
@@ -3106,14 +3131,16 @@ buffer never has for a call a code mode program made."
              (equal key (if (consp id)
                             (format "%s/%s" (car id) (cdr id))
                           (format "%s/%s" (drover-session-backend session) id))))
-         (drover-items-call-whole-p list (drover-opencode--items-ids input)))))
+         (or listing
+             (drover-items-call-whole-p list (drover-opencode--items-ids input))))))
 
 (defun drover-opencode--items-calls (session)
-  "Return the calls in this buffer that gave SESSION's list as a whole.
-See `drover-opencode--items-shows-p'.  In order, each as (KEY . CHILD):
-the ID of its call, CHILD nil; or, for a call a code mode program made,
-the ID of the program's call and the place of the call among the
-program's.  None while `drover-items' cannot be loaded."
+  "Return the calls in this buffer that show SESSION's list.
+Those that gave it as a whole, and those of a turn of a command listing
+the items (see `drover-opencode--items-shows-p').  In order, each as
+\(KEY . CHILD): the ID of its call, CHILD nil; or, for a call a code
+mode program made, the ID of the program's call and the place of the
+call among the program's.  None while `drover-items' cannot be loaded."
   (let ((calls nil)
         (list (and (require 'drover-items nil t) (drover-items-list-of session))))
     (dolist (overlay (sort (opencode-tool-blocks) :key #'overlay-start))
@@ -3124,13 +3151,15 @@ program's.  None while `drover-items' cannot be loaded."
                (when (and (member (opencode-execute-call-name (alist-get 'tool call)) drover-opencode-items-tools)
                           (equal (alist-get 'status call) "completed")
                           (featurep 'drover-items)
-                          (drover-opencode--items-shows-p (alist-get 'input call) session list))
+                          (drover-opencode--items-shows-p (alist-get 'input call) session list
+                                                          (drover-opencode--listing-turn-p (overlay-start overlay))))
                  (push (cons (plist-get data :key) index) calls)))
              (opencode-execute-calls (plist-get data :metadata)))
           (when (and (member (plist-get data :tool) drover-opencode-items-tools)
                      (equal (plist-get data :status) "completed")
                      (featurep 'drover-items)
-                     (drover-opencode--items-shows-p (plist-get data :input) session list))
+                     (drover-opencode--items-shows-p (plist-get data :input) session list
+                                                     (drover-opencode--listing-turn-p (overlay-start overlay))))
             (push (cons (plist-get data :key) nil) calls)))))
     (nreverse calls)))
 
@@ -3142,8 +3171,9 @@ program's.  None while `drover-items' cannot be loaded."
   "Return the table of the list of this buffer's session for the call of DATA.
 DATA is the data of a call's block (see `opencode-tool-result-functions').
 The table of `drover-items-table', of the list as drover holds it now,
-when the call is the last in the buffer that gave the session's list
-as a whole; nil for any other call, and for a session without a list.
+when the call is the last in the buffer that shows the session's list
+\(see `drover-opencode--items-calls'); nil for any other call, and for a
+session without a list.
 Under the table, a line tells the keys of its rows (see
 `drover-opencode-items-mode').  The list of a session of another host
 is the one its host told: not read yet, it is asked for, and shows once

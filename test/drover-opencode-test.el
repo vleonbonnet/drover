@@ -4680,7 +4680,63 @@ shows nothing, and leaves the table where it is."
       ;; Its own list: a key naming itself, not another session; a review, which older text passes, counts for nothing.
       (should (shows '((items ((title . "New"))) (key . "opencode/ses_1") (review))))
       (should (shows '((items ((title . "New"))) (review . t))))
-      (should-not (shows '((items ((title . "New"))) (key . "opencode/ses_2")))))))
+      (should-not (shows '((items ((title . "New"))) (key . "opencode/ses_2"))))
+      ;; In a turn of a command listing the items, any call giving its own list.
+      (should (drover-opencode--items-shows-p '((items ((id . 1)))) session list t))
+      (should-not (drover-opencode--items-shows-p '((items ((id . 1))) (key . "opencode/ses_2")) session list t)))))
+
+(defun drover-opencode-test-prompt (text)
+  "Write TEXT where the transcript ends, as opencode.el writes a prompt sent."
+  (let ((inhibit-read-only t)
+        (mark (process-mark (get-buffer-process (current-buffer)))))
+    (save-excursion
+      (goto-char mark)
+      (insert (propertize text 'opencode-prompt t) "\n")
+      (set-marker mark (point)))))
+
+(ert-deftest drover-opencode-test-items-in-a-listing-turn ()
+  "In a turn of /threads, the last call giving the list shows it, whatever items it gave.
+An agent sent /threads gave the 16 items of a list of 22 that changed;
+the call gave no list as a whole, and the buffer showed no list.  The
+turns of other prompts keep the rule of a list given whole."
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let ((drover-items--table nil)
+            (drover-items-status-icons '((open . "o") (blocked . "x") (scheduled . "s") (done . "v") (decided . "d")))
+            (drover-items-changed-hook (list #'drover-opencode--items-changed))
+            (drover-opencode--items-buffers nil)
+            (session (drover-opencode-test-session "ses_1"))
+            (inhibit-message t))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            (drover-items-set session (list (list :title "One" :status 'open) (list :title "Two" :status 'open)
+                                            (list :title "Three" :status 'open))
+                              t)
+            (cl-flet ((calls () (mapcar #'car (drover-opencode--items-calls session))))
+              ;; /turns updates an item: nothing shows.
+              (drover-opencode-test-prompt "/turns")
+              (drover-opencode-test-items-call "call_1" '((items ((id . 1) (title . "One") (status . "done")))))
+              (should-not (calls))
+              ;; /threads gives the items that changed, from a program: that call shows the list.
+              (drover-opencode-test-prompt "/threads")
+              (drover-opencode-test-items-program "call_2" '((items ((id . 1) (title . "One") (status . "done"))
+                                                                    ((id . 2) (title . "Two") (status . "done")))))
+              (should (equal (drover-opencode--items-calls session) '(("call_2" . 1))))
+              (drover-opencode--items-redraw)
+              (should (equal (drover-opencode-test-shown-tables) '("1 One" "2 Two" "3 Three")))
+              ;; Another /turns leaves it there.
+              (drover-opencode-test-prompt "/turns")
+              (drover-opencode-test-items-call "call_3" '((items ((id . 3) (title . "Three") (status . "done")))))
+              (should (equal (calls) '("call_2")))
+              ;; /threads with an argument, its call made directly, shows it under that call.
+              (drover-opencode-test-prompt "/threads 3")
+              (drover-opencode-test-items-call "call_4" '((items ((id . 3) (title . "Three") (status . "open")))))
+              (should (equal (calls) '("call_2" "call_4")))
+              ;; A prompt merely naming the command does not.
+              (drover-opencode-test-prompt "Run /threads later")
+              (drover-opencode-test-items-call "call_5" '((items ((id . 2) (title . "Two") (status . "open")))))
+              (should (equal (calls) '("call_2" "call_4"))))))))))
 
 (ert-deftest drover-opencode-test-items-keys ()
   "On a row of the table, left and right change where its item goes, and C-c C-c applies; elsewhere they are the buffer's."

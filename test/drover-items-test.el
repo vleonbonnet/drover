@@ -914,6 +914,61 @@ backends show is kept."
       (should (stringp (alist-get 'table answer)))
       (should-not (assq 'show answer)))))
 
+(ert-deftest drover-items-test-shown-in-a-listing-turn ()
+  "In a turn of /threads, a call shows the list whatever items it gave.
+An agent sent /threads gave the 16 items of a list of 22 that changed:
+that gave no list as a whole, and the user saw no list."
+  (should (drover-items-list-command-p "/threads"))
+  (should (drover-items-list-command-p " /threads 3\nand more"))
+  (should-not (drover-items-list-command-p "/turns"))
+  (should-not (drover-items-list-command-p "/threadsmore"))
+  (should-not (drover-items-list-command-p nil))
+  (drover-items-test-with-tools
+    (drover-items-test-set '(((title . "One") (status . "open")) ((title . "Two") (status . "open"))))
+    (cl-flet ((update ()
+                (drover-items-test-set '(((id . 1) (title . "One") (status . "done")))))
+              (taken (job)
+                (let ((deadline (+ (float-time) 5))
+                      (answer nil))
+                  (while (and (eq (alist-get 'pending (setq answer (drover-anvil-test-json (drover-anvil--tool-job job))))
+                                  t)
+                              (< (float-time) deadline))
+                    (accept-process-output nil 0.02))
+                  answer)))
+      ;; A turn /threads began, as a command or typed.
+      (let ((drover-test-recaps '(("me" :command "/threads" :prompt "List every item"))))
+        (should (eq (alist-get 'show (update)) t)))
+      (let ((drover-test-recaps '(("me" :prompt "/threads"))))
+        (should (eq (alist-get 'show (update)) t)))
+      ;; Any other turn, or none told: an update shows nothing.
+      (let ((drover-test-recaps '(("me" :command "/turns" :prompt "/threads listed them"))))
+        (should (eq (alist-get 'show (update)) :false)))
+      (let ((drover-test-recaps '(("me" :failure "No transcript"))))
+        (should (eq (alist-get 'show (update)) :false)))
+      ;; Another session's list is not the caller's view's to show, whatever its turn.
+      (let ((drover-test-recaps '(("me" :command "/threads") ("other" :command "/threads"))))
+        (drover-items-test-set '(((title . "Theirs") (status . "open")) ((title . "More") (status . "open")))
+                               "fake/other")
+        (should (eq (alist-get 'show (drover-items-test-set '(((id . 1) (title . "Theirs") (status . "done")))
+                                                            "fake/other"))
+                    :false)))
+      ;; A backend telling the turn later: the answer waits for it.
+      (let* ((drover-test-recap-later t)
+             (drover-test-recap-pending nil)
+             (pending (update)))
+        (should (eq (alist-get 'pending pending) t))
+        (funcall (cdr (pop drover-test-recap-pending)) '(:command "/threads"))
+        (should (eq (alist-get 'show (taken (alist-get 'job pending))) t)))
+      ;; One that never tells: the call shows by what it gave, within its wait.
+      (let* ((drover-test-recap-later t)
+             (drover-test-recap-pending nil)
+             (drover-anvil--items-turn-wait 0.05)
+             (pending (update)))
+        (should (eq (alist-get 'pending pending) t))
+        (let ((answer (taken (alist-get 'job pending))))
+          (should (equal (alist-get 'outcome answer) "kept"))
+          (should (eq (alist-get 'show answer) :false)))))))
+
 ;;;; The side list and applying
 
 (defmacro drover-items-test-with-view (&rest body)

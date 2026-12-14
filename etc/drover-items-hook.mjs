@@ -19,9 +19,10 @@
 // Markdown, which a terminal does not render in such a message: it is
 // laid out as plain text, its columns aligned.  It returns nothing for
 // a call whose answer tells not to show the list (show false: the call
-// updated some items of a longer list, or gave another session's), for
-// a call of a subagent, whose input holds agent_id, and for a response
-// without a table, as a refusal.
+// updated some items of a longer list outside a turn of a command that
+// lists them, such as /threads, or gave another session's), for a call
+// of a subagent, whose input holds agent_id, and for a response without
+// a table, as a refusal.
 //
 // It never fails the session: whatever goes wrong, it prints nothing
 // and exits 0.  It needs Node.js alone.
@@ -174,7 +175,8 @@ function main() {
   const answer = findAnswer(input.tool_response);
   if (!answer) return;
   // Drover tells whether the list shows: not after a call that updated
-  // some items of a longer list.  An answer that tells nothing shows.
+    // some items of a longer list, unless in a turn of /threads.  An
+    // answer that tells nothing shows.
   if (answer.show === false) return;
   const lines = layOut(answer.table);
   if (!lines) return;
