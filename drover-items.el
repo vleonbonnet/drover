@@ -96,6 +96,7 @@
 (declare-function drover-remote-items-apply "drover-remote-items" (session places callback))
 (declare-function drover-prompt--chosen-target "drover-prompt" (&optional buffer))
 (declare-function drover-cheap-generate "drover-cheap" (prompt system callback &rest keys))
+(declare-function drover-read-session "drover-attention" (prompt sessions))
 
 ;;;; Options
 
@@ -3063,6 +3064,40 @@ On a draft, edit it in a buffer of its own (see `drover-drafts-edit')."
       (org-link-open-from-string (drover-items-link-text item)))
      (t (user-error "Item %d has no heading and no link" (plist-get item :id))))))
 
+(defun drover-items-open-session ()
+  "Open the session working on the item at point, where the user works.
+The session that took the item, else the one serving its heading; with
+several, read which, the one that took it first, then those serving
+its heading, the live ones first (see `drover-items-sessions').  From
+the side window, it shows in the window beside it, as sessions opened
+from the sidebar do."
+  (interactive nil drover-items-mode)
+  (let* ((item (drover-items--item-at-point))
+         (sessions (drover-items-with-serving (drover-items-sessions item)))
+         (session (cond
+                   ((null sessions)
+                    (user-error "No session works on item %d" (plist-get item :id)))
+                   ((null (cdr sessions)) (car sessions))
+                   (t (require 'drover-attention)
+                      (drover-read-session (format "Session of item %d: " (plist-get item :id)) sessions)))))
+    (drover-items--open-session session)))
+
+(defun drover-items--open-session (session)
+  "Show SESSION, one working on an item, where the user works, and select it.
+One drover lists opens as the sidebar opens its sessions (see
+`drover-open'); one it lists no more, archived since or of an older
+drover, opens by its conversation, as an agent-session link does (see
+`drover-links-open')."
+  (if-let* ((listed (and (drover-session-backend session)
+                         (drover-index-session (drover-session-key session)))))
+      (drover-open listed)
+    (let ((conversation (or (drover-links-conversation session)
+                            (user-error "Drover lists %s no more, and knows no conversation of it"
+                                        (drover-session-display-title session)))))
+      (when-let* ((window (drover-list--target-window)))
+        (select-window window))
+      (drover-links-open conversation))))
+
 (defun drover-items-click (event)
   "Select the side list and go to the item of the row clicked.
 The mouse drags no region there.  EVENT is the click."
@@ -3095,6 +3130,7 @@ than the click it starts with, as in the sidebar."
   "<right>" #'drover-items-goes-next
   "<left>" #'drover-items-goes-previous
   "RET" #'drover-items-follow
+  "o" #'drover-items-open-session
   "C-c C-c" #'drover-items-apply-or-send
   "C-c C-a" #'drover-drafts-approve-toggle
   "C-c '" #'drover-drafts-edit
@@ -3132,8 +3168,9 @@ asking where the heading of each item saved for later goes.
 through them: it sends /threads, then /turns once the turn of /threads
 ended (see `drover-items-work-through-prompts').
 \\[magit-section-toggle] shows the details of an item under its line,
-\\[drover-items-follow] its heading, else opens its link, \\[revert-buffer] reads the
-headings again, and \\[drover-items-quit] hides the side list, the choices kept.
+\\[drover-items-follow] its heading, else opens its link, \\[drover-items-open-session] the session working
+on it, \\[revert-buffer] reads the headings again, and \\[drover-items-quit] hides the side
+list, the choices kept.
 
 \\{drover-items-mode-map}"
   :group 'drover

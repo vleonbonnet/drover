@@ -1820,6 +1820,47 @@ Sessions the same session."
       (should (equal (nth 1 (assoc "Link" (drover-items--details other t))) "the fix\nid:H-TODO"))
       (should (equal (nth 1 (assoc "Heading" (drover-items--details unread t))) "the old heading, not found")))))
 
+(ert-deftest drover-items-test-open-session ()
+  "o opens the session working on the item at point, where the user works.
+With several, it asks which, the one that took the item first; one
+drover lists no more opens by its conversation."
+  (drover-items-test-with-view
+    (drover-handoff-test-sessions "s1" "s2")
+    (drover-task-note-session '(fake . "s1") "H-WAITING")
+    (with-current-buffer (drover-items-test-view)
+      (cl-flet ((open-on (number)
+                  ;; Opening selects the window where the user works, and its buffer.
+                  (with-current-buffer (drover-items-test-view)
+                    (goto-char (oref (drover-items--section number) start))
+                    (drover-items-open-session))))
+        ;; The one session serving its heading opens, without a question.
+        (setq drover-test-calls nil)
+        (cl-letf (((symbol-function 'drover-read-session) (lambda (&rest _) (error "Asked"))))
+          (open-on 3))
+        (should (equal (car drover-test-calls) '(:open "s1" nil)))
+        (should-not (eq (selected-window) (drover-items--side-window)))
+        ;; An item no session works on says so.
+        (should-error (open-on 4) :type 'user-error)
+        ;; Another session took it, and s1 serves its heading: asked, the one that took it first.
+        (drover-items-set (drover-find 'fake "s1")
+                          (list (list :id 3 :session (drover-items-session-of (drover-find 'fake "s2")))))
+        (let ((offered nil))
+          (setq drover-test-calls nil)
+          (cl-letf (((symbol-function 'drover-read-session)
+                     (lambda (_prompt sessions)
+                       (setq offered (mapcar #'drover-session-id sessions))
+                       (cadr sessions))))
+            (open-on 3))
+          (should (equal offered '("s2" "s1")))
+          (should (equal (car drover-test-calls) '(:open "s1" nil))))
+        ;; One drover lists no more opens by its conversation, as its link does.
+        (drover-items-set (drover-find 'fake "s1")
+                          (list (list :id 1 :session (list :engine 'handfake :id "conv-gone" :title "Gone"))))
+        (let ((opened nil))
+          (cl-letf (((symbol-function 'drover-links-open) (lambda (conversation &rest _) (setq opened conversation))))
+            (open-on 1))
+          (should (equal opened '(:engine handfake :id "conv-gone" :host nil))))))))
+
 (ert-deftest drover-items-test-turned-from-a-session ()
   "Where an item goes is turned for a session, wherever its list shows, and the table tells it."
   (drover-items-test-with-view

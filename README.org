@@ -963,11 +963,14 @@ A tooltip on a line tells the item's title, its status and where it goes in word
 | =<left>=              | =drover-items-goes-previous= | the place before                                                        |
 | =TAB=                 | =magit-section-toggle=       | show or hide the details of the item under its line                     |
 | =RET=                 | =drover-items-follow=        | show its heading, else open its link, in the window where you work      |
+| =o=                   | =drover-items-open-session=  | open the session working on it, in the window where you work: the one that took it, else the one serving its heading; with several, asks which, the one that took it first |
 | =C-c C-c=             | =drover-items-apply=         | apply the choices                                                       |
 | =g=                   | =revert-buffer=              | read the headings again                                                 |
 | =q=, =*=              | =drover-items-quit=, =drover-items= | hide the side list; the choices stay                             |
 
 The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, its sessions, and the place of its heading.  Each thing shows once: a link to the item's own heading shows as its heading, and an item another session took tells that session among its sessions, not where it goes.  Each session shows its glyph, how it stands in words, such as =archived= or =working=, then its title, dimmed for one archived.  Drover writes each choice to the file as you make it.
+
+=o= opens a session drover lists as the sidebar opens it.  One it lists no more, as a session archived since that its harness no longer tells, opens by its conversation, as its =agent-session:= link does.
 
 The menu shows the key as =* Items= in its Conversation group, with the count of open items of the session at point.
 
