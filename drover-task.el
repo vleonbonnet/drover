@@ -180,6 +180,14 @@ link tells which task a session serves."
   "What a link to a heading looks like in a prompt, in Org or in Markdown.
 The first group is the ID in Org, the second in Markdown.")
 
+(defconst drover-task--quote-header-regexp
+  "^From .*\\(?:\\]\\]\\|\"\\| line [0-9]+\\):[ \t]*$"
+  "A line naming where the quote under it comes from, as drover's prompt writes it.
+Such as From agent session [[LINK][TITLE]]:, From buffer NAME line N:
+or From [[file:FILE::N][NAME:N]]:, a link, a quoted title or a line
+ending it before its colon.  Not the line an agent's prompt begins
+with, which ends \", not the user:\": its prompt follows, no quote.")
+
 ;;;; Repositories
 
 (defun drover-task-repository (name)
@@ -366,11 +374,44 @@ look at their files."
           (puthash gitdir (cons id now) drover-task--directories)
           id)))))
 
+(defun drover-task--unquoted (text)
+  "Return TEXT without what drover's prompt quotes in it.
+A quote is a line naming where it comes from (see
+`drover-task--quote-header-regexp'), then a block, fenced in Markdown or
+an Org block, else the lines up to a blank one, as items are quoted.  A
+block TEXT cuts before its end runs to TEXT's end."
+  (if (not (string-match-p drover-task--quote-header-regexp text))
+      text
+    (with-temp-buffer
+      (insert text)
+      (goto-char (point-min))
+      (while (re-search-forward drover-task--quote-header-regexp nil t)
+        (let ((start (match-beginning 0)))
+          (forward-line 1)
+          (cond
+           ((looking-at "[ \t]*\\(\\(`\\)``+\\|\\(~\\)~~+\\)")
+            (let ((close (concat "^[ \t]*" (regexp-quote (match-string 1))
+                                 (regexp-quote (or (match-string 2) (match-string 3))) "*[ \t]*$")))
+              (forward-line 1)
+              (if (re-search-forward close nil t) (forward-line 1) (goto-char (point-max)))))
+           ((looking-at "[ \t]*#\\+begin_\\([A-Za-z]+\\)")
+            (if (re-search-forward (format "^[ \t]*#\\+end_%s" (regexp-quote (match-string 1))) nil t)
+                (forward-line 1)
+              (goto-char (point-max))))
+           (t (while (and (not (eobp)) (not (looking-at-p "[ \t]*$")))
+                (forward-line 1))))
+          (delete-region start (point))))
+      (buffer-string))))
+
 (defun drover-task-prompt-id (text)
-  "Return the ID of the first heading TEXT links, or nil."
-  (and (stringp text)
-       (string-match drover-task-id-regexp text)
-       (or (match-string 1 text) (match-string 2 text))))
+  "Return the ID of the first heading TEXT links, or nil.
+Its own words', not those of what it quotes (see
+`drover-task--unquoted'): quoting another session's item names that
+item's heading, and works on nothing."
+  (when (stringp text)
+    (let ((text (drover-task--unquoted text)))
+      (and (string-match drover-task-id-regexp text)
+           (or (match-string 1 text) (match-string 2 text))))))
 
 (defun drover-task--prompt-id (session)
   "Return the task the first prompt of SESSION links, or nil.
