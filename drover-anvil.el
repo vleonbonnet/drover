@@ -3307,8 +3307,10 @@ waited for in Emacs."
 (declare-function drover-drafts-get "drover-drafts" (key number))
 (declare-function drover-drafts-check-to "drover-drafts" (kind given))
 (declare-function drover-drafts-check-text "drover-drafts" (kind text))
-(declare-function drover-drafts-create "drover-drafts" (session kind to text))
-(declare-function drover-drafts-revise "drover-drafts" (key number to text))
+(declare-function drover-drafts-check-files "drover-drafts" (kind paths &optional directory host))
+(declare-function drover-drafts--sending-host "drover-drafts" (kind))
+(declare-function drover-drafts-create "drover-drafts" (session kind to text &optional files))
+(declare-function drover-drafts-revise "drover-drafts" (key number to text &optional files))
 (declare-function drover-drafts-seen "drover-drafts" (key numbers))
 (declare-function drover-drafts-discard "drover-drafts" (key number by))
 (declare-function drover-drafts-send "drover-drafts" (key number by callback))
@@ -3359,6 +3361,37 @@ FIELDS are the tool's arguments, as a plist."
       (drover-drafts-check-text kind text)
     (error (drover-anvil--refuse "%s" (drover-error-message err)))))
 
+(defun drover-anvil--draft-paths (value)
+  "Return the paths VALUE, the tool's argument files, names, as a list.
+VALUE is an array of strings, a string holding one in JSON, as some
+clients send arrays, or one path; nil when not given."
+  (cond
+   ((null value) nil)
+   ((vectorp value) (append value nil))
+   ((and (stringp value) (string-match-p "\\`[ \t\r\n]*\\[" value))
+    (condition-case nil
+        (append (json-parse-string value :array-type 'array) nil)
+      (error (drover-anvil--refuse "files holds no JSON array of paths"))))
+   ((stringp value) (if (string-blank-p value) nil (list value)))
+   (t (drover-anvil--refuse "files must be an array of the paths of files"))))
+
+(defun drover-anvil--draft-files (session kind value host)
+  "Return the files VALUE, the tool's argument files, names, or refuse.
+For a draft of KIND of SESSION going from HOST, nil for this one; see
+`drover-drafts-check-files'."
+  (condition-case err
+      (drover-drafts-check-files kind (drover-anvil--draft-paths value)
+                                 (drover-session-directory session) host)
+    (error (drover-anvil--refuse "%s" (drover-error-message err)))))
+
+(defun drover-anvil--draft-files-data (files)
+  "Return FILES, those a draft carries, as data the tools answer with."
+  (and files
+       (vconcat (mapcar (lambda (file)
+                          `((path . ,(plist-get file :path)) (name . ,(plist-get file :name))
+                            (size . ,(plist-get file :size))))
+                        files))))
+
 (defun drover-anvil--draft-data (draft)
   "Return DRAFT as data the tools answer with."
   (let ((to (plist-get draft :to))
@@ -3375,6 +3408,7 @@ FIELDS are the tool's arguments, as a plist."
                       (subject . ,(plist-get to :subject)) (reply_to . ,(plist-get to :reply))
                       (from . ,(plist-get to :from)))))))
        (text . ,(plist-get draft :text))
+       (files . ,(drover-anvil--draft-files-data (plist-get draft :files)))
        (revision . ,(plist-get draft :revision))
        (edited_by_user . ,(if (eq (plist-get draft :by) 'user) t :json-false))
        (approved_by . ,(and (eq (plist-get draft :status) 'approved)
@@ -3403,12 +3437,13 @@ KEY is the key the drafts of SESSION are kept by."
     (list key number (or (drover-drafts-get key number)
                          (drover-anvil--refuse "No draft #%d in this session" number)))))
 
-(defun drover-anvil--tool-draft-create (kind text &optional link channel thread_ts to cc bcc subject reply_to from)
+(defun drover-anvil--tool-draft-create (kind text &optional link channel thread_ts to cc bcc subject reply_to from files)
   "Write a draft of KIND, a message of TEXT, for the caller's session to send.
 Drover keeps it for the session and numbers it; the user sees it,
 edits it, and approves or sends it.  LINK, or CHANNEL and THREAD_TS,
 tell where a Slack message goes; TO, CC, BCC, SUBJECT, REPLY_TO and
-FROM where an email goes.
+FROM where an email goes.  FILES go with it: Slack posts them with the
+message, its text their comment; an email attaches them.
 
 MCP Parameters:
   kind - slack or email
@@ -3425,14 +3460,21 @@ MCP Parameters:
   reply_to - Email: the Message-ID of the message to reply to; the
       reply goes to all its recipients, in its thread
   from - Email: the address to send from, when not the one the
-      original was sent to"
+      original was sent to
+  files - (array) Paths of files of this host to send with the message,
+      absolute or relative to the session's directory: Slack posts them
+      in the message, an email attaches them.  Drover keeps what they
+      hold now: a file changed before the message goes stops it"
   (let* ((session (drover-anvil--drafts-session))
          (kind (drover-anvil--draft-kind kind))
          (to (drover-anvil--draft-to kind (drover-anvil--draft-fields link channel thread_ts to cc bcc
                                                                       subject reply_to from)))
-         (draft (drover-drafts-create session kind to (drover-anvil--draft-text kind text))))
+         (text (drover-anvil--draft-text kind text))
+         (files (drover-anvil--draft-files session kind files (drover-drafts--sending-host kind)))
+         (draft (drover-drafts-create session kind to text files)))
     (drover-anvil--log "drover-draft-create" (drover-session-key session) (drover-session-key session) "done"
-                       (format "#%d, %s" (plist-get draft :id) (drover-drafts-kind-label kind)))
+                       (format "#%d, %s%s" (plist-get draft :id) (drover-drafts-kind-label kind)
+                               (if files (format ", %d file%s" (length files) (if (length= files 1) "" "s")) "")))
     (drover-anvil--json `((outcome . "created") ,@(drover-anvil--draft-data draft)
                           (note . ,drover-anvil--draft-shown-note)))))
 
@@ -3458,14 +3500,14 @@ the message to that thread of its channel."
                  (setq merged (plist-put merged field (plist-get old field)))))
              merged)))))))
 
-(defun drover-anvil--tool-draft-update (number &optional text link channel thread_ts to cc bcc subject reply_to from)
-  "Change the caller's draft NUMBER: its TEXT, or where it goes, or both.
+(defun drover-anvil--tool-draft-update (number &optional text link channel thread_ts to cc bcc subject reply_to from files)
+  "Change the caller's draft NUMBER: its TEXT, where it goes, its FILES.
 Where it goes is LINK, CHANNEL and THREAD_TS for a Slack message, TO,
 CC, BCC, SUBJECT, REPLY_TO and FROM for an email, as for
-drover-draft-create.
+drover-draft-create.  FILES, given, replace the files it carries.
 A draft the user approved, sent or discarded is locked; one the user is
-editing, or edited since the caller last read it, is refused, the
-refusal telling the text as it is.
+editing, or changed since the caller last read it, is refused, the
+refusal telling the text and files as they are.
 
 MCP Parameters:
   number - The draft's number
@@ -3478,19 +3520,31 @@ MCP Parameters:
   bcc - Email: as drover-draft-create takes it
   subject - Email: as drover-draft-create takes it
   reply_to - Email: as drover-draft-create takes it
-  from - Email: as drover-draft-create takes it"
+  from - Email: as drover-draft-create takes it
+  files - (array) The files it carries, whole, as drover-draft-create
+      takes them, replacing those it had: an empty array removes them;
+      left out, they stay"
   (pcase-let* ((session (drover-anvil--drafts-session))
                (`(,key ,number ,draft) (drover-anvil--draft-session-draft session number))
                (new-to (drover-anvil--draft-new-to
                         draft (drover-anvil--draft-fields link channel thread_ts to cc bcc subject reply_to from)))
                (new-text (and (stringp text) (not (string-blank-p text))
-                              (drover-anvil--draft-text (plist-get draft :kind) text))))
-    (unless (or new-to new-text)
-      (drover-anvil--refuse "Give the new text, or where it goes"))
-    (let ((draft (condition-case err (drover-drafts-revise key number new-to new-text)
+                              (drover-anvil--draft-text (plist-get draft :kind) text)))
+               (new-files (and files (not (and (stringp files) (string-blank-p files)))
+                               (or (drover-anvil--draft-files session (plist-get draft :kind) files
+                                                              (plist-get draft :host))
+                                   'none))))
+    (unless (or new-to new-text new-files)
+      (drover-anvil--refuse "Give the new text, where it goes, or its files"))
+    (let ((draft (condition-case err (drover-drafts-revise key number new-to new-text new-files)
                    (drover-drafts-changed-by-user
-                    (drover-anvil--refuse "The user changed draft #%d since you read it.  Change the text as it is now, as JSON: %s"
-                                          (nth 1 err) (json-serialize (nth 2 err))))
+                    (drover-anvil--refuse "The user changed draft #%d since you read it.  Change it as it is now: its text, as JSON: %s%s"
+                                          (nth 1 err) (json-serialize (nth 2 err))
+                                          (if (nth 3 err)
+                                              (format "; its files: %s"
+                                                      (json-serialize (vconcat (mapcar (lambda (file) (plist-get file :path))
+                                                                                       (nth 3 err)))))
+                                            "; no file")))
                    (error (drover-anvil--refuse "%s" (drover-error-message err))))))
       (drover-anvil--log "drover-draft-update" (drover-session-key session) (drover-session-key session) "done"
                          (format "#%d" number))
@@ -3625,19 +3679,19 @@ MCP Parameters:
      :description "Return the list of items drover keeps for a session, the caller's by default, of this host or another: each item's number, title, status (an item with an Org heading takes the heading's), link, next step, note, heading, its sessions (the one that took it first, then those serving its heading, ten at most: sessions_left_out then tells how many more), where it goes (goes: where the user said, or taken for an item another session took, session then naming that session), and the place of its heading.  Every item is returned, however many.  Also table, the list as the Markdown table drover shows the user, cut past a number of characters: table_left_out then tells how many items the table leaves out.")
     (drover-anvil--tool-draft-create
      :id "drover-draft-create"
-     :description "Write a draft of a Slack message or an email, for the user to read, edit and approve: messages go through drafts alone, never sent directly.  Drover numbers it (#1, #2, ...) and shows it to the user, who may edit it at any time: write nothing of its text in your reply.  Slack: give link (the permalink of the message to reply to in its thread, or the link of the channel, direct message or person), or channel and thread_ts.  Email: to, cc, bcc and subject, or reply_to (the Message-ID of the message to reply to all, in its thread).  The user approves it in Emacs or by a prompt such as send #3, or sends it from Emacs, which tells you as a notice; send it yourself only once approved, by drover-draft-send.")
+     :description "Write a draft of a Slack message or an email, for the user to read, edit and approve: messages and the files they carry go through drafts alone, never sent or uploaded directly.  Drover numbers it (#1, #2, ...) and shows it to the user, who may edit it at any time: write nothing of its text in your reply.  Slack: give link (the permalink of the message to reply to in its thread, or the link of the channel, direct message or person), or channel and thread_ts.  Email: to, cc, bcc and subject, or reply_to (the Message-ID of the message to reply to all, in its thread).  files, paths of files of this host, go with it: Slack posts them in the message, under its text; an email attaches them.  The user sees each file named, with its size, and may remove one.  The user approves it in Emacs or by a prompt such as send #3, or sends it from Emacs, which tells you as a notice; send it yourself only once approved, by drover-draft-send.")
     (drover-anvil--tool-draft-update
      :id "drover-draft-update"
-     :description "Change a draft of the caller's session: its text, whole, or where it goes.  Drover shows it to the user again.  A draft the user approved, sent or discarded is locked; one the user is editing, or edited since you last read it, is refused, the refusal telling its text as it is: change that text.")
+     :description "Change a draft of the caller's session: its text, whole, where it goes, or its files, whole.  Drover shows it to the user again.  A draft the user approved, sent or discarded is locked; one the user is editing, or changed since you last read it, is refused, the refusal telling its text and files as they are: change those.")
     (drover-anvil--tool-draft-get
      :id "drover-draft-get" :read-only t
-     :description "Return a draft of the caller's session as it stands, the user's edits included: its number, kind, status (draft, approved, sending, sent, discarded), where it goes, text, who approved it, and once sent its link.")
+     :description "Return a draft of the caller's session as it stands, the user's edits included: its number, kind, status (draft, approved, sending, sent, discarded), where it goes, text, files, who approved it, and once sent its link.")
     (drover-anvil--tool-draft-list
      :id "drover-draft-list" :read-only t
      :description "Return the drafts of the caller's session, oldest first, as they stand, the user's edits included.")
     (drover-anvil--tool-draft-send
      :id "drover-draft-send"
-     :description "Send a draft of the caller's session that the user approved, as it stands now, the user's edits included, and return its link (a Slack permalink, or an email's mu4e:msgid: link).  A draft the user has not approved is refused: the user approves it in Emacs, or by a prompt naming it, such as send #3, or send or go ahead when one draft waits.")
+     :description "Send a draft of the caller's session that the user approved, as it stands now, the user's edits included, its files with it, and return its link (a Slack permalink, or an email's mu4e:msgid: link).  A draft the user has not approved is refused: the user approves it in Emacs, or by a prompt naming it, such as send #3, or send or go ahead when one draft waits.  A file changed since it was attached stops it: tell the user, who removes it, or withdraws the approval for you to attach it again.")
     (drover-anvil--tool-draft-discard
      :id "drover-draft-discard"
      :description "Discard a draft of the caller's session that should not go.")

@@ -841,13 +841,15 @@ A task belongs to the host running its sessions, =DROVER_HOST=: =C-u C-' n= star
 
 * Drafts of messages
 
-An agent never sends a Slack message or an email itself: it writes a draft with the tool =drover-draft-create= (see [[*Agents][Agents]]), and drover keeps it for the session, numbered #1, #2… in =drafts.eld= of =drover-state-directory=.  You read and edit the draft where the session shows:
+An agent never sends a Slack message or an email itself, nor uploads a file: it writes a draft with the tool =drover-draft-create= (see [[*Agents][Agents]]), and drover keeps it for the session, numbered #1, #2… in =drafts.eld= of =drover-state-directory=.  You read and edit the draft where the session shows:
 
 - in an OpenCode buffer, under the call that wrote it: its text is editable in place, the rest of the transcript read-only; your edits are kept as you leave the text, or after a second idle;
 - in the side list (=*=), above the session's items, for every harness, Claude Code in a terminal among them, whose terminal also prints the draft;
-- in a buffer of its own, =C-c '= on it (=drover-drafts-edit=): =C-x C-s= keeps the text, =C-c '= keeps it and closes, =C-c C-k= closes.
+- in a buffer of its own, =C-c '= on it (=drover-drafts-edit=): =C-x C-s= keeps the text, =C-c '= keeps it and closes, =C-c C-k= closes; its header line names the files it carries.
 
 On a draft, =C-c C-c= sends it now, as it stands, and tells the session how it went; =C-c C-a= approves it, which locks it against the agent, for the agent to send with =drover-draft-send=, or withdraws the approval; =C-c C-k= discards it.  A prompt whose first line says only =send #3=, =post #3 and #4=, =send= or =go ahead= approves the drafts it names, =send= and =go ahead= the one draft waiting.  =drover-draft-send= refuses a draft you did not approve, and sends the text as it stands then, your edits included.  While you edit a draft and have not kept your edits, the agent cannot change it; once you changed it, the agent must read it again before it changes it.
+
+A draft may carry files of the session's host, which the agent names with =files=: a Slack message posts them under its text, in its channel or thread, and an email attaches them.  Each shows under the draft with its size and folder; =C-c C-d= removes the file on its line, or one you choose elsewhere on the draft, and tells the agent.  drover keeps what each file held when attached: a file changed or gone since then stops the draft, which stays approved, its error telling which file.  A draft carries 16 files at most, of 100 MiB in all for Slack and 25 MiB for an email; one sent from another host, 8 MiB, as its files travel there.
 
 | Option                             | What it does                                                                                                         |
 |------------------------------------+----------------------------------------------------------------------------------------------------------------------|
@@ -857,7 +859,7 @@ On a draft, =C-c C-c= sends it now, as it stands, and tells the session how it w
 | =drover-drafts-mail-hooks-left-out= | the functions of =message-sent-hook= not run as a draft is sent, such as one asking you to capture the message in Org |
 | =drover-drafts-mail-cite=          | whether a reply cites the message it replies to                                                                      |
 
-A reply by email goes to all the recipients of the message it replies to, in its thread, from the mu4e context that message came to, which is restored afterwards; its outcome is the message's =mu4e:msgid:= link.  The drafts of a session of another host are read and acted on there, and a draft goes from the host its kind goes from (see [[*Other hosts][Other hosts]]).
+A reply by email goes to all the recipients of the message it replies to, in its thread, from the mu4e context that message came to, which is restored afterwards; its outcome is the message's =mu4e:msgid:= link.  The drafts of a session of another host are read and acted on there, and a draft goes from the host its kind goes from (see [[*Other hosts][Other hosts]]): its files travel with it, read where the draft was written, and are deleted on the sending host once it went.
 
 * The items of a session
 

@@ -24,6 +24,9 @@
 ;; message or an email, through the tools drover-draft-create and
 ;; drover-draft-update of `drover-anvil', and drover keeps it for the
 ;; session's conversation, numbered #1, #2, ... in `drover-drafts-file'.
+;; A draft may carry files of the session's host, posted with a Slack
+;; message as its files or attached to an email; the user sees each
+;; named, with its size, and may remove one.
 ;; The user reads it where the session shows, and edits it there at any
 ;; time: in place in an OpenCode buffer (see `drover-opencode'), in the
 ;; side list of the session's items and drafts, and in a buffer of its
@@ -35,15 +38,16 @@
 ;; (`drover-drafts-approve', C-c C-a), or by a prompt of the session
 ;; such as send #3, and the agent sends it with drover-draft-send,
 ;; which refuses a draft not approved.  Either way the text sent is the
-;; draft as it stands then, the user's edits included.
+;; draft as it stands then, the user's edits included, and its files
+;; hold what they held when attached, else it does not go.
 ;;
 ;; A draft is sent by the host its kind goes from (`drover-drafts-hosts'):
 ;; a Slack message from the host whose Slack works, through that host's
 ;; Slack MCP (`drover-drafts-slack-command'), an email from the host of
 ;; the session, through mu4e (`drover-drafts-mail').  A draft of a
-;; session of this host sent from another host goes there, through
-;; `drover-remote-drafts', which also lets another host show, edit and
-;; send the drafts of this host's sessions.
+;; session of this host sent from another host goes there, its files
+;; with it, through `drover-remote-drafts', which also lets another
+;; host show, edit and send the drafts of this host's sessions.
 
 ;;; Code:
 
@@ -83,7 +87,8 @@ without it, name that host here."
   "The functions sending each kind of draft, as (KIND . FUNCTION).
 FUNCTION is called with a draft, a plist, and a callback, which it
 calls once, maybe later, with (:link LINK :label LABEL) once the
-message went, LINK where it is, or (:failure MESSAGE)."
+message went, LINK where it is, or (:failure MESSAGE).  The draft's
+:files are the files to send with it, each :path a file of this host."
   :type '(alist :key-type symbol :value-type function)
   :group 'drover)
 
@@ -91,8 +96,9 @@ message went, LINK where it is, or (:failure MESSAGE)."
   "The command posting a Slack message, a list of strings, or nil.
 Nil on a host without Slack.
 Run with --channel CHANNEL, --thread-ts TS for a reply, --dm for a
-direct message and --text-file FILE, it prints a JSON object, with ok,
-error and permalink, as `slack-mcp send' does: for example (\"uv\"
+direct message, --text-file FILE and --file PATH for each file to post
+with the message, it prints a JSON object, with ok, error and
+permalink, as `slack-mcp send' does: for example (\"uv\"
 \"run\" \"--directory\" \"~/local/projects/slack-mcp\" \"slack-mcp\"
 \"send\")."
   :type '(choice (const :tag "No Slack here" nil) (repeat string))
@@ -124,6 +130,11 @@ Nerd Font icons by default: nf-md-slack and nf-md-email."
   :type '(alist :key-type symbol :value-type string)
   :group 'drover)
 
+(defcustom drover-drafts-file-icon "\U000F03E2"
+  "The icon of a file a draft carries: nf-md-paperclip by default."
+  :type 'string
+  :group 'drover)
+
 (defface drover-drafts-approved '((t :inherit success))
   "Face of a draft the user approved."
   :group 'drover)
@@ -148,6 +159,20 @@ Nerd Font icons by default: nf-md-slack and nf-md-email."
 (defconst drover-drafts-field-limit 2000
   "Characters at most of a field of where a draft goes.")
 
+(defconst drover-drafts-files-count 16
+  "Files at most a draft carries.")
+
+(defconst drover-drafts-files-limits
+  `((slack . ,(* 100 1024 1024)) (email . ,(* 25 1024 1024)))
+  "Bytes at most of the files a draft of each kind carries, in all.
+Slack takes a file of 100 MB, as slack-mcp's upload does; mail servers
+refuse a message much past 25 MB.")
+
+(defconst drover-drafts-files-travel-limit (* 8 1024 1024)
+  "Bytes at most of the files of a draft sent from another host, in all.
+They travel to that host in base64 in one request, as the files of a
+prompt do (see `drover-remote-attachment-limit').")
+
 (defconst drover-drafts--version 1
   "The version of the format of `drover-drafts-file'.")
 
@@ -167,7 +192,10 @@ Front ends holding edits of the draft not kept yet keep them now.")
 ;; `drover--conversation-key'); :title, its session's as last set;
 ;; :next, the number its next draft takes; :drafts, oldest first;
 ;; :updated.  A draft is a plist: :id, its number; :kind; :to, where it
-;; goes, a plist of its kind (`drover-drafts--to-p'); :text; :status;
+;; goes, a plist of its kind (`drover-drafts--to-p'); :text; :files,
+;; the files it carries, each a plist: :path, absolute on the host
+;; keeping the draft, :name, :size, and :digest, the SHA-256 of what
+;; was attached, which the file must still hold as it goes; :status;
 ;; :revision, counting its changes; :by, who changed it last, `agent'
 ;; or `user'; :seen, the revision its agent last read; :origin, the
 ;; digest of the text it was created with, which tells the call that
@@ -226,6 +254,20 @@ As the file keeps it."
                                    '(:to :cc :bcc :subject :reply :from))
                       (or (plist-get to :to) (plist-get to :reply)))))))
 
+(defun drover-drafts--file-p (file)
+  "Return non-nil when FILE is a file a draft carries, as the file keeps it."
+  (and (plistp file)
+       (stringp (plist-get file :path)) (drover-drafts--text-p (plist-get file :path) 4096)
+       (stringp (plist-get file :name)) (drover-drafts--text-p (plist-get file :name) 255)
+       (natnump (plist-get file :size))
+       (drover-drafts--text-p (plist-get file :digest) 64)))
+
+(defun drover-drafts--files-p (files)
+  "Return non-nil when FILES are the files of a draft, as the file keeps them."
+  (and (proper-list-p files)
+       (not (length> files drover-drafts-files-count))
+       (seq-every-p #'drover-drafts--file-p files)))
+
 (defun drover-drafts--draft-p (draft)
   "Return non-nil when DRAFT is a draft, as the file keeps it."
   (and (plistp draft)
@@ -233,6 +275,7 @@ As the file keeps it."
        (memq (plist-get draft :kind) drover-drafts-kinds)
        (drover-drafts--to-p (plist-get draft :kind) (plist-get draft :to))
        (stringp (plist-get draft :text))
+       (drover-drafts--files-p (plist-get draft :files))
        (memq (plist-get draft :status) drover-drafts-statuses)
        (natnump (plist-get draft :revision))
        (memq (plist-get draft :by) '(agent user))
@@ -489,6 +532,94 @@ message to reply to all, and :from."
     (and (stringp host) (not (string-blank-p host)) (not (drover-host-local-p host))
          (downcase host))))
 
+;;;; The files a draft carries
+
+(defun drover-drafts--digest (path)
+  "Return the SHA-256 of the file PATH, as its bytes are now."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally path)
+    (secure-hash 'sha256 (current-buffer))))
+
+(defun drover-drafts-size-text (bytes)
+  "Return BYTES as a size the user reads, such as 1.2 KiB."
+  (file-size-human-readable bytes 'iec " "))
+
+(defun drover-drafts-check-files (kind paths &optional directory host)
+  "Return the files PATHS name, for a draft of KIND, or signal why not.
+PATHS is a list of file names of this host, absolute, of ~, or relative
+to DIRECTORY, the session's; MSYS's /c/... reads as c:/... on Windows.
+Each must be a regular file this host reads; one named twice counts
+once.  The files must hold `drover-drafts-files-limits' bytes at most in
+all, and `drover-drafts-files-travel-limit' when HOST, the host the
+draft goes from, is another.  The value is a list of plists, as the
+draft keeps them, of the bytes the files hold now."
+  (unless (and (proper-list-p paths) (seq-every-p #'stringp paths))
+    (error "Files must be the paths of files, as a list of text"))
+  (let* ((paths (seq-uniq (mapcar (lambda (path)
+                                    (when (or (string-blank-p path) (length> path 4096))
+                                      (error "A file must be named by its path"))
+                                    (expand-file-name (drover--native-file-name (string-trim path))
+                                                      (or directory default-directory)))
+                                  paths)))
+         (limit (if host
+                    (min drover-drafts-files-travel-limit (alist-get kind drover-drafts-files-limits))
+                  (alist-get kind drover-drafts-files-limits)))
+         (files (mapcar (lambda (path)
+                          (cond ((not (file-exists-p path)) (error "No such file: %s" path))
+                                ((file-directory-p path) (error "%s is a directory: name its files" path))
+                                ((not (file-regular-p path)) (error "%s is no regular file" path))
+                                ((not (file-readable-p path)) (error "%s cannot be read" path)))
+                          (list :path path :name (file-name-nondirectory path)
+                                :size (file-attribute-size (file-attributes path))))
+                        paths))
+         (size (apply #'+ (mapcar (lambda (file) (plist-get file :size)) files))))
+    (when (length> files drover-drafts-files-count)
+      (error "A draft carries %d files at most" drover-drafts-files-count))
+    (when (> size limit)
+      (error "The files hold %s, %s at most%s" (drover-drafts-size-text size)
+             (drover-drafts-size-text limit)
+             (if host (format ", as the draft goes from %s, where they travel" host)
+               (format " for %s" (if (eq kind 'email) "an email" "a Slack message")))))
+    (mapcar (lambda (file) (plist-put file :digest (drover-drafts--digest (plist-get file :path))))
+            files)))
+
+(defun drover-drafts-file-label (file)
+  "Return FILE, one a draft carries, as the user reads it: its name and size."
+  (format "%s (%s)" (plist-get file :name) (drover-drafts-size-text (plist-get file :size))))
+
+(defun drover-drafts-file-lines (draft)
+  "Return the lines naming the files DRAFT carries, or nil when it carries none.
+Each line holds the file's icon, name and size, and the folder it is in,
+and carries the property `drover-drafts-file', its path, which tells the
+file at point (see `drover-drafts-file-at-point')."
+  (mapcar (lambda (file)
+            (propertize (concat drover-drafts-file-icon " " (drover-drafts-file-label file)
+                                " in " (abbreviate-file-name (file-name-directory (plist-get file :path))))
+                        'drover-drafts-file (plist-get file :path)))
+          (plist-get draft :files)))
+
+(defun drover-drafts-file-at-point ()
+  "Return the path of the file of a draft on the line at point, or nil."
+  (let ((start (line-beginning-position)))
+    (or (get-text-property (point) 'drover-drafts-file)
+        (when-let* ((found (text-property-not-all start (line-end-position) 'drover-drafts-file nil)))
+          (get-text-property found 'drover-drafts-file)))))
+
+(defun drover-drafts--files-changed (draft)
+  "Return why the files DRAFT carries cannot go as attached, or nil.
+A file gone, or holding other bytes than those attached: the user
+approved what was attached.  Files with no digest, which another host
+sent to go from here, are taken as they are."
+  (seq-some (lambda (file)
+              (let ((path (plist-get file :path)))
+                (cond ((not (plist-get file :digest)) nil)
+                      ((not (file-readable-p path))
+                       (format "%s is gone, or cannot be read" path))
+                      ((not (equal (drover-drafts--digest path) (plist-get file :digest)))
+                       (format "%s changed since it was attached: remove it from the draft, or have its agent attach it again" path)))))
+            (plist-get draft :files)))
+
 ;;;; Changing drafts
 
 (defun drover-drafts--editors (key number)
@@ -517,16 +648,17 @@ refused.  With ON nil, TOKEN no longer does."
         (puthash cell (if on (cons (cons token (float-time)) others) others) table)
       (remhash cell table))))
 
-(defun drover-drafts-create (session kind to text)
+(defun drover-drafts-create (session kind to text &optional files)
   "Make a draft of KIND going TO, of TEXT, for SESSION, and return it.
 SESSION is the agent's.  TO is as `drover-drafts-check-to' returns it, TEXT as
-`drover-drafts-check-text' does."
+`drover-drafts-check-text' does, FILES, the files it carries, as
+`drover-drafts-check-files' does."
   (let* ((key (drover-drafts--key session))
          (table (drover-drafts--table-lists (drover-drafts-load)))
          (list (or (gethash key table) (list :key key :next 1 :drafts nil :updated 0)))
          (number (plist-get list :next))
          (now (float-time))
-         (draft (list :id number :kind kind :to to :text text :status 'draft
+         (draft (list :id number :kind kind :to to :text text :files files :status 'draft
                       :revision 1 :by 'agent :seen 1 :origin (drover-drafts-origin text)
                       :host (drover-drafts--sending-host kind) :created now :updated now)))
     (setq list (plist-put list :next (1+ number)))
@@ -554,13 +686,15 @@ SESSION is the agent's.  TO is as `drover-drafts-check-to' returns it, TEXT as
 
 (define-error 'drover-drafts-changed-by-user "The user changed the draft since its agent read it")
 
-(defun drover-drafts-revise (key number to text)
+(defun drover-drafts-revise (key number to text &optional files)
   "Have the agent change the draft NUMBER of KEY: where it goes, TO, its TEXT.
-Either may be nil, kept as it is.  Signal why not: a draft approved,
+Either may be nil, kept as it is.  FILES, as `drover-drafts-check-files'
+returns them, replace those it carries; nil keeps them, `none' removes
+them.  Signal why not: a draft approved,
 sent or discarded is locked; one the user edits now, or edited since
 the agent last read it, is not the agent's to change: the latter
-signals `drover-drafts-changed-by-user' with its number and text,
-which the agent reads as it is refused.  Return the draft."
+signals `drover-drafts-changed-by-user' with its number, text and
+files, which the agent reads as it is refused.  Return the draft."
   (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
     (when-let* ((why (drover-drafts--refusal draft)))
       (error "%s" why))
@@ -569,10 +703,11 @@ which the agent reads as it is refused.  Return the draft."
     (when (< (plist-get draft :seen) (plist-get draft :revision))
       (drover-drafts--put key number :seen (plist-get draft :revision))
       (drover-drafts--save)
-      (signal 'drover-drafts-changed-by-user (list number (plist-get draft :text))))
+      (signal 'drover-drafts-changed-by-user (list number (plist-get draft :text) (plist-get draft :files))))
     (let ((revision (1+ (plist-get draft :revision))))
       (prog1 (drover-drafts--put key number
                                  :to (or to (plist-get draft :to)) :text (or text (plist-get draft :text))
+                                 :files (cond ((eq files 'none) nil) (files) (t (plist-get draft :files)))
                                  :revision revision :seen revision :by 'agent :error nil)
         (drover-drafts--changed key number)))))
 
@@ -606,6 +741,22 @@ The agent is told once that the user changed what it wrote."
         (drover-drafts--changed key number)
         (when first
           (drover-drafts--tell key "The user edited draft #%d. Read it with drover-draft-get before you change or send it." number))))
+    (drover-drafts-get key number)))
+
+(defun drover-drafts-remove-file (key number path)
+  "Have the draft NUMBER of KEY carry no longer the file PATH, the user's change.
+The user changes a draft until it went; one approved stays approved,
+the file left out.  The agent is told."
+  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+    (unless (memq (plist-get draft :status) '(draft approved))
+      (error "Draft #%d was %s: it is not changed" number (plist-get draft :status)))
+    (let ((file (or (seq-find (lambda (file) (equal (plist-get file :path) path)) (plist-get draft :files))
+                    (error "Draft #%d carries no file %s" number path))))
+      (drover-drafts--put key number :files (remove file (plist-get draft :files))
+                          :revision (1+ (plist-get draft :revision)) :by 'user)
+      (drover-drafts--changed key number)
+      (drover-drafts--tell key "The user removed the file %s from draft #%d. Read it with drover-draft-get before you change or send it."
+                           path number))
     (drover-drafts-get key number)))
 
 (defun drover-drafts-approve (key number on &optional how)
@@ -814,13 +965,17 @@ from (see `drover-drafts-hosts')."
 (defun drover-drafts-deliver (draft callback)
   "Have DRAFT go, from the host its kind goes from, then call CALLBACK.
 CALLBACK gets how it went, as the functions of `drover-drafts-senders'
-call theirs."
-  (let ((host (plist-get draft :host)))
-    (if (and host (not (drover-host-local-p host)))
-        (if (and (featurep 'drover-remote) (require 'drover-remote-drafts nil t))
-            (drover-remote-drafts-deliver host draft callback)
-          (funcall callback (list :failure (format "it goes from %s, and drover-remote-mode is off here" host))))
-      (drover-drafts-deliver-here draft callback))))
+call theirs.  Files changed since they were attached go nowhere (see
+`drover-drafts--files-changed')."
+  (let ((host (plist-get draft :host))
+        (changed (drover-drafts--files-changed draft)))
+    (cond
+     (changed (funcall callback (list :failure changed)))
+     ((and host (not (drover-host-local-p host)))
+      (if (and (featurep 'drover-remote) (require 'drover-remote-drafts nil t))
+          (drover-remote-drafts-deliver host draft callback)
+        (funcall callback (list :failure (format "it goes from %s, and drover-remote-mode is off here" host)))))
+     (t (drover-drafts-deliver-here draft callback)))))
 
 (defun drover-drafts-deliver-here (draft callback)
   "Have DRAFT go from this host, through the sender of its kind.
@@ -848,7 +1003,7 @@ Then call CALLBACK with how it went.  See `drover-drafts-senders'."
   "Post DRAFT, a Slack message, then call CALLBACK with how it went.
 Through `drover-drafts-slack-command'.  The text goes in a file of
 `drover-state-directory', read by the command and deleted once it
-ran."
+ran; the files DRAFT carries go with it, the text their message."
   (if (null drover-drafts-slack-command)
       (funcall callback (list :failure (format "%s has no Slack: drover-drafts-slack-command is not set, and drover-drafts-hosts names no host for Slack" drover-host)))
     (require 'drover-command)
@@ -865,7 +1020,9 @@ ran."
                (list "--channel" (plist-get to :channel))
                (and (plist-get to :thread) (list "--thread-ts" (plist-get to :thread)))
                (and (plist-get to :dm) (list "--dm"))
-               (list "--text-file" file))
+               (list "--text-file" file)
+               (mapcan (lambda (attached) (list "--file" (plist-get attached :path)))
+                       (plist-get draft :files)))
        (lambda (result)
          (ignore-errors (delete-file file))
          (funcall callback (drover-drafts--slack-outcome result)))))))
@@ -880,10 +1037,12 @@ ran."
                                                                :false-object nil :null-object nil)))))
       (cond
        ((and answer (plist-get answer :ok))
-        (list :link (plist-get answer :permalink)
-              :label (format "posted%s, ts %s"
-                             (if-let* ((name (plist-get answer :channel_name))) (concat " to " name) "")
-                             (plist-get answer :ts))))
+        (let ((files (length (plist-get answer :files))))
+          (list :link (plist-get answer :permalink)
+                :label (concat "posted"
+                               (if-let* ((name (plist-get answer :channel_name))) (concat " to " name) "")
+                               (if-let* ((ts (plist-get answer :ts))) (concat ", ts " ts) "")
+                               (if (> files 0) (format ", %d file%s" files (if (= files 1) "" "s")) "")))))
        (answer (list :failure (format "%s" (or (plist-get answer :error) "Slack refused it"))))
        (t (list :failure (format "the Slack command told nothing (exit %s)%s" (plist-get result :exit)
                                  (if-let* ((errors (plist-get result :errors))
@@ -895,11 +1054,11 @@ ran."
 
 (defun drover-drafts-act (key number op arguments callback)
   "Do OP to the draft NUMBER of KEY, with ARGUMENTS, for the user.
-Then call CALLBACK.  OP is \"edit\" (:text), \"approve\",
-\"unapprove\", \"discard\", \"send\", \"editing\" (:token, :on) or
-\"prompt\" (:text).  The drafts of a session of another host are acted
-on there.  CALLBACK gets the draft, (:prompt-approved NUMBERS) for a
-prompt, or (:failure MESSAGE)."
+Then call CALLBACK.  OP is \"edit\" (:text), \"remove-file\" (:file, its
+path), \"approve\", \"unapprove\", \"discard\", \"send\", \"editing\"
+\(:token, :on) or \"prompt\" (:text).  The drafts of a session of
+another host are acted on there.  CALLBACK gets the draft,
+\(:prompt-approved NUMBERS) for a prompt, or (:failure MESSAGE)."
   (if (drover-drafts--there-p key)
       (if (require 'drover-remote-drafts nil t)
           (drover-remote-drafts-act key number op arguments callback)
@@ -907,6 +1066,7 @@ prompt, or (:failure MESSAGE)."
     (condition-case err
         (pcase op
           ("edit" (funcall callback (drover-drafts-edit-text key number (plist-get arguments :text))))
+          ("remove-file" (funcall callback (drover-drafts-remove-file key number (plist-get arguments :file))))
           ("approve" (funcall callback (drover-drafts-approve key number t)))
           ("unapprove" (funcall callback (drover-drafts-approve key number nil)))
           ("discard" (funcall callback (drover-drafts-discard key number 'user)))
@@ -980,6 +1140,26 @@ Approved, it is locked, for its agent to send."
     (when (yes-or-no-p (format "Discard draft #%d? " number))
       (drover-drafts-act key number "discard" nil (drover-drafts--report (format "Draft #%d" number))))))
 
+(defun drover-drafts-remove-file-at-point ()
+  "Remove a file from the draft at point: the file of this line, or one asked for.
+The draft then goes without it.  Its agent is told."
+  (interactive)
+  (pcase-let* ((`(,key ,number ,_) (drover-drafts--read t))
+               (draft (or (drover-drafts-get key number) (user-error "No draft #%s" number)))
+               (files (or (plist-get draft :files) (user-error "Draft #%d carries no file" number)))
+               (here (drover-drafts-file-at-point))
+               (path (if (seq-find (lambda (file) (equal (plist-get file :path) here)) files)
+                         here
+                       (let ((choices (mapcar (lambda (file)
+                                                (cons (format "%s, %s" (drover-drafts-file-label file)
+                                                              (plist-get file :path))
+                                                      (plist-get file :path)))
+                                              files)))
+                         (alist-get (completing-read (format "Remove from draft #%d: " number) choices nil t)
+                                    choices nil nil #'equal)))))
+    (drover-drafts-act key number "remove-file" (list :file path)
+                       (drover-drafts--report (format "Draft #%d" number)))))
+
 ;;;; The buffer editing a draft
 
 (defvar-local drover-drafts--edited nil
@@ -994,6 +1174,7 @@ Approved, it is locked, for its agent to send."
   "C-c '" #'drover-drafts-edit-finish
   "C-c C-c" #'drover-drafts-edit-send
   "C-c C-a" #'drover-drafts-edit-approve
+  "C-c C-d" #'drover-drafts-remove-file-at-point
   "C-c C-k" #'drover-drafts-edit-abort)
 
 (define-derived-mode drover-drafts-edit-mode text-mode "Draft"
@@ -1003,6 +1184,7 @@ Approved, it is locked, for its agent to send."
 \\[drover-drafts-edit-finish] keeps it and closes the buffer.
 \\[drover-drafts-edit-send] keeps it and sends the draft.
 \\[drover-drafts-edit-approve] keeps it, and approves the draft or withdraws it.
+\\[drover-drafts-remove-file-at-point] removes a file the draft carries, which the header line names.
 \\[drover-drafts-edit-abort] closes the buffer, dropping what was not kept.
 While the buffer holds edits not kept, the agent cannot change the
 draft."
@@ -1016,11 +1198,19 @@ draft."
   "Return the header line of the buffer editing a draft."
   (pcase-let ((`(,key ,number ,_) drover-drafts--edited))
     (if-let* ((draft (drover-drafts-get key number)))
-        (format " Draft #%d · %s %s · %s%s   %s"
-                number (drover-drafts-kind-label (plist-get draft :kind)) (drover-drafts-to-text draft)
-                (plist-get draft :status) (if (buffer-modified-p) " · edited" "")
-                (substitute-command-keys
-                 "\\<drover-drafts-edit-mode-map>\\[drover-drafts-edit-send] send · \\[drover-drafts-edit-approve] approve · \\[drover-drafts-edit-finish] keep · \\[drover-drafts-edit-abort] close"))
+        (string-replace
+         "%" "%%"
+         (format " Draft #%d · %s %s · %s%s%s   %s"
+                 number (drover-drafts-kind-label (plist-get draft :kind)) (drover-drafts-to-text draft)
+                 (plist-get draft :status) (if (buffer-modified-p) " · edited" "")
+                 (if-let* ((files (plist-get draft :files)))
+                     (concat " · " drover-drafts-file-icon " "
+                             (mapconcat #'drover-drafts-file-label files ", "))
+                   "")
+                 (substitute-command-keys
+                  (concat "\\<drover-drafts-edit-mode-map>\\[drover-drafts-edit-send] send · \\[drover-drafts-edit-approve] approve · "
+                          (if (plist-get draft :files) "\\[drover-drafts-remove-file-at-point] remove a file · " "")
+                          "\\[drover-drafts-edit-finish] keep · \\[drover-drafts-edit-abort] close"))))
       (format " Draft #%s is gone" number))))
 
 (defun drover-drafts--edit-buffer (key number)
@@ -1177,17 +1367,22 @@ are read from then on."
 
 (defun drover-drafts-line (draft)
   "Return the line of DRAFT in a list.
-Its status, its kind, its number and its text."
+Its status, its kind, its number, how many files it carries, and its
+text."
   (concat (drover-drafts-status-glyph (plist-get draft :status)) " "
           (or (alist-get (plist-get draft :kind) drover-drafts-kind-icons)
               (drover-drafts-kind-label (plist-get draft :kind)))
           " "
           (propertize (format "#%d" (plist-get draft :id)) 'face 'drover-dim)
           " "
+          (if-let* ((files (plist-get draft :files)))
+              (concat drover-drafts-file-icon (number-to-string (length files)) " ")
+            "")
           (drover-bound-line (replace-regexp-in-string "\n+" " " (plist-get draft :text)) 200)))
 
 (defun drover-drafts-details (draft)
-  "Return the details of DRAFT, as (LABEL . TEXT) pairs, for a list to lay out."
+  "Return the details of DRAFT, as (LABEL . TEXT) pairs, for a list to lay out.
+The files it carries are a line each (see `drover-drafts-file-lines')."
   (delq nil
         (list (cons "To" (concat (drover-drafts-kind-label (plist-get draft :kind)) ", " (drover-drafts-to-text draft)))
               (cons "Status" (concat (symbol-name (plist-get draft :status))
@@ -1196,6 +1391,7 @@ Its status, its kind, its number and its text."
                                      (and (plist-get draft :host) (concat ", sent from " (plist-get draft :host)))))
               (and (plist-get draft :outcome) (cons "Sent" (drover-drafts--outcome-text draft)))
               (and (plist-get draft :error) (cons "Error" (plist-get draft :error)))
+              (and (plist-get draft :files) (cons "Files" (string-join (drover-drafts-file-lines draft) "\n")))
               (cons "Text" (plist-get draft :text)))))
 
 (provide 'drover-drafts)

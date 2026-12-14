@@ -3496,6 +3496,8 @@ the keys of `drover-opencode-items-mode', in every session buffer."
 (declare-function drover-drafts-send-now "drover-drafts" ())
 (declare-function drover-drafts-approve-toggle "drover-drafts" ())
 (declare-function drover-drafts-discard-at-point "drover-drafts" ())
+(declare-function drover-drafts-remove-file-at-point "drover-drafts" ())
+(declare-function drover-drafts-file-lines "drover-drafts" (draft))
 (declare-function drover-drafts-edit "drover-drafts" ())
 (declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
 (declare-function opencode-editable "opencode-render" (text &rest properties))
@@ -3577,7 +3579,9 @@ buffer."
 (defun drover-opencode--draft-status-line (draft)
   "Return the line of DRAFT telling where it stands and the keys acting on it."
   (let ((hint (substitute-command-keys
-               "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends · `\\[drover-drafts-approve-toggle]` approves for the agent to send · `\\[drover-drafts-edit]` edits apart · `\\[drover-drafts-discard-at-point]` discards")))
+               (concat "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends · `\\[drover-drafts-approve-toggle]` approves for the agent to send · `\\[drover-drafts-edit]` edits apart · "
+                       (if (plist-get draft :files) "`\\[drover-drafts-remove-file-at-point]` removes a file · " "")
+                       "`\\[drover-drafts-discard-at-point]` discards"))))
     (pcase (plist-get draft :status)
       ('draft (concat "_Waiting for you._ " hint))
       ('approved (concat (if (eq (plist-get draft :approval) 'prompt)
@@ -3610,6 +3614,8 @@ host's, read from it when not yet."
             (open (memq (plist-get draft :status) '(draft approved))))
         (concat (format "**Draft #%d** · %s · %s\n\n" number (drover-drafts-kind-label (plist-get draft :kind))
                         (drover-drafts-to-text draft))
+                (when-let* ((lines (drover-drafts-file-lines draft)))
+                  (concat (mapconcat (lambda (line) (opencode-fontify-as line 'verbatim)) lines "\n") "\n\n"))
                 (if open
                     (opencode-editable
                      (plist-get draft :text)
@@ -3664,7 +3670,8 @@ on a draft alone."
   "C-c C-c" '(menu-item "" drover-drafts-send-now :filter drover-opencode--draft-key)
   "C-c C-a" '(menu-item "" drover-drafts-approve-toggle :filter drover-opencode--draft-key)
   "C-c '" '(menu-item "" drover-drafts-edit :filter drover-opencode--draft-key)
-  "C-c C-k" '(menu-item "" drover-drafts-discard-at-point :filter drover-opencode--draft-key))
+  "C-c C-k" '(menu-item "" drover-drafts-discard-at-point :filter drover-opencode--draft-key)
+  "C-c C-d" '(menu-item "" drover-drafts-remove-file-at-point :filter drover-opencode--draft-key))
 
 (define-minor-mode drover-opencode-drafts-mode
   "Keys on the drafts the calls of an OpenCode buffer show.
@@ -3673,6 +3680,7 @@ On a draft:
 \\[drover-drafts-send-now] sends it now.
 \\[drover-drafts-approve-toggle] approves it for its agent to send, or withdraws that.
 \\[drover-drafts-edit] edits it in a buffer of its own.
+\\[drover-drafts-remove-file-at-point] removes the file of the line at point, or one asked for.
 \\[drover-drafts-discard-at-point] discards it.
 Its text is edited in place.  Anywhere else, these keys are what they
 are without the mode."

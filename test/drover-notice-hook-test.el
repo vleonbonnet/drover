@@ -300,6 +300,23 @@ SESSION is the tests' by default.  Return the file."
       (should (string-prefix-p "drover keeps draft #3 · Slack, https://x.slack.com/archives/C1:" message))
       (should (string-search "\n  Hi there\n  second line\n" message))
       (should (string-search "send #3" message))
+      (should-not (string-search "C-c C-d" message))
+      ;; The files it carries, named, with their size.
+      (let* ((answer (json-serialize '((outcome . "created") (number . 4) (kind . "slack")
+                                       (to . ((channel . "C1")))
+                                       (text . "See attached") (status . "draft")
+                                       (files . [((path . "/tmp/a/notes.txt") (name . "notes.txt") (size . 1229))
+                                                 ((path . "/tmp/a/shot.png") (name . "shot.png") (size . 12))]))))
+             (message (plist-get (json-parse-string
+                                  (cdr (drover-notice-hook-test-run
+                                        (drover-notice-hook-test-input
+                                         "PostToolUse" '(tool_name . "mcp__anvil-tools__drover-draft-create")
+                                         (cons 'tool_response (vector `((type . "text") (text . ,answer)))))))
+                                  :object-type 'plist)
+                                 :systemMessage)))
+        (should (string-search "With 2 files:\n  + notes.txt (1.2 KiB), /tmp/a/notes.txt\n  + shot.png (12 B), /tmp/a/shot.png\n"
+                               message))
+        (should (string-search "C-c C-d removes a file" message)))
       ;; Not for another tool, nor a subagent's call.
       (should (equal (cdr (drover-notice-hook-test-run
                            (cons '(agent_id . "a1") input)))

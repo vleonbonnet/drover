@@ -30,11 +30,13 @@
 ;; The owner answers its peers telling the capability `drafts': request
 ;; `drafts', the drafts of one of its sessions, and, with :follow, a
 ;; message `drafts' naming each list as it changes; `drafts-act', an
-;; action of the user on a draft (edit, approve, unapprove, discard,
-;; send, editing, prompt).  Any host answers `draft-deliver', a draft to
-;; send from there.  Reading takes `read' access; acting and delivering
-;; `act', as a prompt sent does.  A request is performed once, by its
-;; identifier: asked again after its stream ended, it gets its outcome.
+;; action of the user on a draft (edit, remove-file, approve,
+;; unapprove, discard, send, editing, prompt).  Any host answers
+;; `draft-deliver', a draft to send from there, the bytes of its files
+;; with it, written for the send and deleted after.  Reading takes
+;; `read' access; acting and delivering `act', as a prompt sent does.
+;; A request is performed once, by its identifier: asked again after
+;; its stream ended, it gets its outcome.
 ;;
 ;; The viewer keeps what each host told, in memory, by the key here of
 ;; the session; a list is read as a view shows its session, and again
@@ -78,6 +80,12 @@
                :re (drover-remote-drafts--false (plist-get to :reply))
                :fr (drover-remote-drafts--false (plist-get to :from)))))))
 
+(defun drover-remote-drafts--wire-files (draft)
+  "Return the files DRAFT carries, as they travel in a list: what each is."
+  (vconcat (mapcar (lambda (file)
+                     (list :p (plist-get file :path) :nm (plist-get file :name) :sz (plist-get file :size)))
+                   (plist-get draft :files))))
+
 (defun drover-remote-drafts--wire-draft (draft)
   "Return DRAFT as it travels."
   (let ((outcome (plist-get draft :outcome)))
@@ -85,6 +93,7 @@
           :kd (symbol-name (plist-get draft :kind))
           :to (drover-remote-drafts--wire-to draft)
           :x (plist-get draft :text)
+          :f (drover-remote-drafts--wire-files draft)
           :st (symbol-name (plist-get draft :status))
           :r (plist-get draft :revision)
           :by (symbol-name (plist-get draft :by))
@@ -131,6 +140,20 @@
   "Return VALUE, a string received, as the symbol of CHOICES it names, or nil."
   (and (stringp value) (car (memq (intern-soft value) choices))))
 
+(defun drover-remote-drafts--decode-files (value)
+  "Return VALUE, the files of a draft as a list tells them, as a draft keeps them.
+Those of no known shape are left out, past `drover-drafts-files-count'
+too.  Their paths are the owner's; their digests stay there."
+  (and (vectorp value)
+       (seq-keep (lambda (file)
+                   (when-let* (((plistp file))
+                               (path (drover-remote-drafts--field (plist-get file :p) 4096))
+                               (name (drover-remote-drafts--field (plist-get file :nm) 255))
+                               (size (plist-get file :sz))
+                               ((natnump size)))
+                     (list :path path :name name :size size)))
+                 (seq-take value drover-drafts-files-count))))
+
 (defun drover-remote-drafts--time (value offset)
   "Return VALUE, a time of a host whose clock is OFFSET seconds ahead, as here."
   (and (numberp value) (- value offset)))
@@ -148,6 +171,7 @@ OFFSET is how far the clock of the host telling it is ahead."
       (when (and kind to (natnump number) (> number 0) (stringp text) status)
         (list :id number :kind kind :to to
               :text (drover-bound-text text 400 (alist-get kind drover-drafts-text-limits 10000))
+              :files (drover-remote-drafts--decode-files (plist-get value :f))
               :status status
               :revision (if (natnump (plist-get value :r)) (plist-get value :r) 1)
               :by (or (drover-remote-drafts--symbol (plist-get value :by) '(agent user)) 'agent)
@@ -284,7 +308,7 @@ NUMBERS) for a prompt, or (:failure WHY)."
         (number (plist-get message :n)))
     (cond
      ((null session) (funcall finish (list :failure "no such session here")))
-     ((not (member op '("edit" "approve" "unapprove" "discard" "send" "editing" "prompt")))
+     ((not (member op '("edit" "remove-file" "approve" "unapprove" "discard" "send" "editing" "prompt")))
       (funcall finish (list :failure "unknown action")))
      ((and (not (equal op "prompt")) (not (natnump number)))
       (funcall finish (list :failure "no draft named")))
@@ -293,6 +317,7 @@ NUMBERS) for a prompt, or (:failure WHY)."
        (drover-drafts--key session) number op
        (list :text (and (stringp (plist-get message :text))
                         (drover-bound-text (plist-get message :text) 4000 100000))
+             :file (drover-remote-drafts--field (plist-get message :file) 4096)
              :token (format "%s %s" (drover-remote--peer-name peer)
                             (or (drover-remote--line (plist-get message :token) 200) ""))
              :on (eq (plist-get message :on) t))
@@ -303,21 +328,64 @@ NUMBERS) for a prompt, or (:failure WHY)."
                           ((plist-member result :prompt-approved) (list :approved (vconcat (plist-get result :prompt-approved))))
                           (t (list :draft (drover-remote-drafts--wire-draft result))))))))))))
 
-(defun drover-remote-drafts--deliver (message finish)
+(defun drover-remote-drafts--deliver (message id finish)
   "Send from this host the draft MESSAGE, a peer's, tells, then call FINISH.
-FINISH gets (:link LINK :label LABEL), or (:failure WHY)."
+FINISH gets (:link LINK :label LABEL), or (:failure WHY).  The files
+it carries are written under the state directory for request ID,
+checked as a prompt's are, and deleted once it went or failed."
   (let* ((kind (drover-remote-drafts--symbol (plist-get message :kd) drover-drafts-kinds))
          (to (and kind (drover-remote-drafts--decode-to kind (plist-get message :to))))
-         (text (plist-get message :x)))
-    (if (not (and kind to (stringp text) (not (string-blank-p text))))
-        (funcall finish (list :failure "no draft of a known shape"))
-      (drover-drafts-deliver-here
-       (list :kind kind :to to :text (drover-bound-text text 4000 (alist-get kind drover-drafts-text-limits 10000)))
-       (lambda (outcome)
-         (funcall finish (if (plist-get outcome :failure)
-                             (list :failure (drover-bound-line (plist-get outcome :failure) 500))
-                           (list :link (drover-remote-drafts--false (plist-get outcome :link))
-                                 :label (drover-remote-drafts--false (plist-get outcome :label))))))))))
+         (text (plist-get message :x))
+         (files (let ((given (plist-get message :f)))
+                  (and (vectorp given) (length> given 0)
+                       (drover-remote--check-files given drover-drafts-files-count
+                                                   drover-drafts-files-travel-limit)))))
+    (cond
+     ((not (and kind to (stringp text) (not (string-blank-p text))))
+      (funcall finish (list :failure "no draft of a known shape")))
+     ((stringp files) (funcall finish (list :failure (concat "its files: " files))))
+     (t
+      (let* ((directory (and files (drover-remote-drafts--deliver-directory id)))
+             (written (and files (drover-remote-drafts--write-files directory files))))
+        (if (stringp written)
+            (funcall finish (list :failure written))
+          (drover-drafts-deliver-here
+           (list :kind kind :to to :files written
+                 :text (drover-bound-text text 4000 (alist-get kind drover-drafts-text-limits 10000)))
+           (lambda (outcome)
+             (when directory
+               (ignore-errors (delete-directory directory t)))
+             (funcall finish (if (plist-get outcome :failure)
+                                 (list :failure (drover-bound-line (plist-get outcome :failure) 500))
+                               (list :link (drover-remote-drafts--false (plist-get outcome :link))
+                                     :label (drover-remote-drafts--false (plist-get outcome :label)))))))))))))
+
+(defun drover-remote-drafts--deliver-directory (id)
+  "Return the directory where the files of the draft of request ID are written.
+Those left by a send Emacs stopped in, a day old, go first."
+  (let ((root (expand-file-name "drafts/delivered/" drover-state-directory)))
+    (when (file-directory-p root)
+      (dolist (old (directory-files root t "\\`[^.]"))
+        (when (< (float-time (file-attribute-modification-time (file-attributes old)))
+                 (- (float-time) 86400))
+          (ignore-errors (delete-directory old t)))))
+    (file-name-as-directory
+     (expand-file-name (if (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9._-]*\\'" id) id (md5 id)) root))))
+
+(defun drover-remote-drafts--write-files (directory files)
+  "Write FILES, (NAME . BYTES) each, in DIRECTORY; return them as drafts hold them.
+Or a line telling why they could not be written."
+  (condition-case err
+      (progn
+        (make-directory directory t)
+        (mapcar (lambda (file)
+                  (let ((path (expand-file-name (car file) directory))
+                        (coding-system-for-write 'no-conversion))
+                    (write-region (cdr file) nil path nil 'silent)
+                    (list :path path :name (car file) :size (length (cdr file)))))
+                files))
+    (error (ignore-errors (delete-directory directory t))
+           (format "its files were not written: %s" (drover-error-message err)))))
 
 ;;;###autoload
 (defun drover-remote-drafts-answer (state peer connection message reply)
@@ -332,7 +400,7 @@ STATE is the remote layer's, CONNECTION the one MESSAGE came by."
         state (plist-get message :id) reply
         (lambda (finish)
           (if (equal op "draft-deliver")
-              (drover-remote-drafts--deliver message finish)
+              (drover-remote-drafts--deliver message (plist-get message :id) finish)
             (drover-remote-drafts--act peer message finish))))))
     (_ (funcall reply nil "unknown request"))))
 
@@ -468,6 +536,7 @@ them.  What the host kept shows once it answered."
                           :key (drover-remote-drafts--wire key) :do op)
                     (and number (list :n number))
                     (and (plist-get arguments :text) (list :text (plist-get arguments :text)))
+                    (and (plist-get arguments :file) (list :file (plist-get arguments :file)))
                     (and (plist-member arguments :token)
                          (list :token (drover-remote-drafts--token (plist-get arguments :token))
                                :on (if (plist-get arguments :on) t :false))))
@@ -491,26 +560,50 @@ them.  What the host kept shows once it answered."
                (funcall callback (or draft (list :failure "it told a draft of no known shape"))))))))
        (+ (float-time) (if (equal op "send") 180 drover-remote-request-timeout))))))
 
+(defun drover-remote-drafts--encode-files (draft)
+  "Return the files DRAFT carries as they travel to the host sending it.
+A vector of [NAME BASE64], NAME of one component, distinct, as a
+prompt's files travel (see `drover-remote--check-files')."
+  (let ((names nil))
+    (vconcat
+     (mapcar (lambda (file)
+               (let ((name (drover-remote--attachment-name (plist-get file :name) names)))
+                 (push name names)
+                 (vector name (base64-encode-string
+                               (with-temp-buffer
+                                 (set-buffer-multibyte nil)
+                                 (insert-file-contents-literally (plist-get file :path))
+                                 (buffer-string))
+                               t))))
+             (plist-get draft :files)))))
+
 (defun drover-remote-drafts-deliver (host draft callback)
   "Have HOST, a peer, send DRAFT from there, then call CALLBACK.
 CALLBACK gets how it went, as the senders of `drover-drafts-senders'
-call theirs; a host that cannot be asked is a failure, said why."
+call theirs; a host that cannot be asked is a failure, said why.  The
+files DRAFT carries travel with it, read here."
   (if-let* ((why (drover-remote-drafts-host-refusal host)))
       (funcall callback (list :failure (format "it goes from %s: %s" host why)))
-    (let ((peer (drover-remote--peer (downcase host))))
-      (drover-remote--request
-       peer (list :op "draft-deliver" :id (drover-remote--action-id peer)
-                  :kd (symbol-name (plist-get draft :kind)) :to (drover-remote-drafts--wire-to draft)
-                  :x (plist-get draft :text))
-       (lambda (reply error)
-         (drover-with-reporting "remote drafts"
-           (funcall callback
-                    (if error
-                        (list :failure (format "%s: %s" (drover-remote--label peer) error))
-                      (list :link (drover-remote-drafts--field (plist-get reply :link))
-                            :label (or (drover-remote-drafts--field (plist-get reply :label) 300)
-                                       (format "sent from %s" (drover-remote--label peer))))))))
-       (+ (float-time) 180)))))
+    (let ((peer (drover-remote--peer (downcase host)))
+          (files (condition-case err
+                     (drover-remote-drafts--encode-files draft)
+                   (error (format "its files were not read: %s" (drover-error-message err))))))
+      (if (stringp files)
+          (funcall callback (list :failure files))
+        (drover-remote--request
+         peer (append (list :op "draft-deliver" :id (drover-remote--action-id peer)
+                            :kd (symbol-name (plist-get draft :kind)) :to (drover-remote-drafts--wire-to draft)
+                            :x (plist-get draft :text))
+                      (and (length> files 0) (list :f files)))
+         (lambda (reply error)
+           (drover-with-reporting "remote drafts"
+             (funcall callback
+                      (if error
+                          (list :failure (format "%s: %s" (drover-remote--label peer) error))
+                        (list :link (drover-remote-drafts--field (plist-get reply :link))
+                              :label (or (drover-remote-drafts--field (plist-get reply :label) 300)
+                                         (format "sent from %s" (drover-remote--label peer))))))))
+         (+ (float-time) 180))))))
 
 ;;;###autoload
 (defun drover-remote-drafts-follow (peer)

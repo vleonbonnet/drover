@@ -431,6 +431,176 @@ what was sent: the message's text, and `message-sent-hook' then."
                                  (lambda (result) (setq outcome result))))
       (should (string-match-p "no message of Message-ID none@x.example" (plist-get outcome :failure))))))
 
+(ert-deftest drover-drafts-test-email-attachments ()
+  "The files an email carries are attached to it, at its end, as MML parts."
+  (drover-drafts-test-with-mu4e
+    (let* ((directory (make-temp-file "drover-mail" t))
+           (file (expand-file-name "notes é.txt" directory))
+           (outcome nil))
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert "notes"))
+            (drover-drafts-mail-send (list :kind 'email :to '(:to "ann@x.example" :subject "Notes")
+                                           :text "Here they are."
+                                           :files (drover-drafts-check-files 'email (list file)))
+                                     (lambda (result) (setq outcome result)))
+            (should (plist-get outcome :link))
+            (let ((text (car (car sent))))
+              (should (string-match-p "Here they are\\.\n<#part type=[^ ]+ filename=\"[^\"]*notes é\\.txt\" disposition=attachment>\n<#/part>\n\\'"
+                                      text))))
+        (delete-directory directory t)))))
+
+;;;; Files
+
+(defun drover-drafts-test-file (name content)
+  "Write CONTENT in the file NAME of the state directory's files/; return its path."
+  (let ((path (expand-file-name name (expand-file-name "files/" drover-state-directory))))
+    (make-directory (file-name-directory path) t)
+    (with-temp-file path (insert content))
+    path))
+
+(defun drover-drafts-test-paths (draft)
+  "Return the paths of the files DRAFT carries."
+  (mapcar (lambda (file) (plist-get file :path)) (plist-get draft :files)))
+
+(ert-deftest drover-drafts-test-files-attached ()
+  "A draft carries files, checked as they are attached, and told with their size."
+  (drover-drafts-test-with
+    (let* ((one (drover-drafts-test-file "one.txt" "1234"))
+           (two (drover-drafts-test-file "two.log" "ab"))
+           (create (lambda (&rest files)
+                     (drover-anvil--tool-draft-create "slack" "See these" nil "C1" nil nil nil nil nil nil nil
+                                                      (vconcat files))))
+           ;; A relative path is the session's directory's; one named twice counts once.
+           (answer (let ((default-directory (file-name-directory one)))
+                     (drover-anvil-test-json (funcall create "one.txt" two two)))))
+      (should (equal (alist-get 'files answer)
+                     `(((path . ,one) (name . "one.txt") (size . 4)) ((path . ,two) (name . "two.log") (size . 2)))))
+      (let ((draft (drover-drafts-get (drover-drafts-test-me) 1)))
+        (should (equal (plist-get (car (plist-get draft :files)) :digest) (secure-hash 'sha256 "1234")))
+        ;; Kept across a restart.
+        (setq drover-drafts--table nil)
+        (should (equal (drover-drafts-test-paths (drover-drafts-get (drover-drafts-test-me) 1)) (list one two))))
+      ;; A file given as JSON, as some clients send arrays.
+      (should (equal (length (alist-get 'files (drover-anvil-test-json
+                                                (drover-anvil--tool-draft-create
+                                                 "email" "Hi" nil nil nil "a@b.c" nil nil "Notes" nil nil
+                                                 (json-serialize (vector one))))))
+                     1))
+      ;; Refused: what is no readable file, too many, too large.
+      (should (string-match-p "No such file" (drover-drafts-test-refusal create (concat one ".none"))))
+      (should (string-match-p "is a directory" (drover-drafts-test-refusal create (file-name-directory one))))
+      (let ((drover-drafts-files-count 1))
+        (should (string-match-p "carries 1 files at most" (drover-drafts-test-refusal create one two))))
+      (let ((drover-drafts-files-limits '((slack . 5))))
+        (should (string-match-p "The files hold 6 B, 5 B at most for a Slack message"
+                                (drover-drafts-test-refusal create one two))))
+      ;; Going from another host, they travel there: its limit holds.
+      (let ((drover-drafts-hosts '((slack . "reaver")))
+            (drover-host "core")
+            (drover-drafts-files-travel-limit 5))
+        (should (string-match-p "6 B, 5 B at most, as the draft goes from reaver"
+                                (drover-drafts-test-refusal create one two))))
+      ;; Shown: the line counts them, the details name each with its size and folder.
+      (let* ((draft (drover-drafts-get (drover-drafts-test-me) 1))
+             (files (alist-get "Files" (drover-drafts-details draft) nil nil #'equal)))
+        (should (string-search (concat drover-drafts-file-icon "2 See these") (drover-drafts-line draft)))
+        (should (string-search "one.txt (4 B) in " files))
+        (should (string-search "two.log (2 B) in " files))
+        (with-temp-buffer
+          (insert files)
+          (goto-char (point-min))
+          (should (equal (drover-drafts-file-at-point) one))
+          (forward-line 1)
+          (should (equal (drover-drafts-file-at-point) two)))))))
+
+(ert-deftest drover-drafts-test-files-changed ()
+  "The agent replaces a draft's files; the user removes one; a file changed stops it."
+  (drover-drafts-test-with
+    (let* ((one (drover-drafts-test-file "one.txt" "1234"))
+           (two (drover-drafts-test-file "two.log" "ab"))
+           (key (drover-drafts-test-me))
+           (update (lambda (text &rest files)
+                     (drover-anvil-test-json
+                      (drover-anvil--tool-draft-update 1 text nil nil nil nil nil nil nil nil nil
+                                                       (and files (vconcat (delq 'none files))))))))
+      (drover-drafts-test-create "slack" "See these" nil "C1" nil nil nil nil nil nil nil (vector one))
+      ;; Left out, they stay; given, they replace those it had; none given, it has none.
+      (should (length= (alist-get 'files (funcall update "New text")) 1))
+      (should (equal (mapcar (lambda (file) (alist-get 'name file)) (alist-get 'files (funcall update nil two one)))
+                     '("two.log" "one.txt")))
+      (should-not (alist-get 'files (funcall update nil 'none)))
+      (funcall update nil one two)
+      ;; The user removes one: the agent is told, and reads the draft again before changing it.
+      (let ((result nil))
+        (drover-drafts-act key 1 "remove-file" (list :file two) (lambda (draft) (setq result draft)))
+        (should (equal (drover-drafts-test-paths result) (list one)))
+        (should (eq (plist-get result :by) 'user)))
+      (should (seq-some (lambda (text) (string-search (format "removed the file %s from draft #1" two) text))
+                        (drover-drafts-test-notices)))
+      (let ((why (drover-drafts-test-refusal #'drover-anvil--tool-draft-update 1 "Mine")))
+        (should (string-search (format "its files: %s" (json-serialize (vector one))) why)))
+      (let ((result nil))
+        (drover-drafts-act key 1 "remove-file" (list :file two) (lambda (outcome) (setq result outcome)))
+        (should (string-match-p "carries no file" (plist-get result :failure))))
+      ;; Approved, then the file changes: it does not go, and stays approved, saying why.
+      (drover-drafts-approve key 1 t)
+      (with-temp-file one (insert "changed"))
+      (let ((result nil)
+            (inhibit-message t))
+        (drover-drafts-act key 1 "send" nil (lambda (outcome) (setq result outcome)))
+        (should (string-match-p "one.txt changed since it was attached" (plist-get result :failure))))
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'approved))
+      (should-not drover-drafts-test-sent)
+      ;; As it was again, it goes, its files with it.
+      (with-temp-file one (insert "1234"))
+      (let ((answer (drover-drafts-test-answer (drover-anvil--tool-draft-send 1))))
+        (should (equal (alist-get 'outcome answer) "sent")))
+      (should (equal (drover-drafts-test-paths (car drover-drafts-test-sent)) (list one))))))
+
+(ert-deftest drover-drafts-test-files-removed-at-point ()
+  "C-c C-d removes the file of the line at point, or one the user picks."
+  (drover-drafts-test-with
+    (let* ((one (drover-drafts-test-file "one.txt" "1"))
+           (two (drover-drafts-test-file "two.txt" "2"))
+           (key (drover-drafts-test-me))
+           (session (drover-index-session '(fake . "me"))))
+      (drover-drafts-test-create "slack" "Files" nil "C1" nil nil nil nil nil nil nil (vector one two))
+      (with-temp-buffer
+        (setq-local drover-drafts-at-point-function (lambda () (cons session 1)))
+        (insert "Draft #1\n" (string-join (drover-drafts-file-lines (drover-drafts-get key 1)) "\n"))
+        (goto-char (point-max))
+        (drover-drafts-remove-file-at-point)
+        (should (equal (drover-drafts-test-paths (drover-drafts-get key 1)) (list one)))
+        ;; Elsewhere on the draft, the user picks the file.
+        (goto-char (point-min))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices &rest _) (car (car choices)))))
+          (drover-drafts-remove-file-at-point))
+        (should-not (plist-get (drover-drafts-get key 1) :files))
+        (should-error (drover-drafts-remove-file-at-point) :type 'user-error)))))
+
+(ert-deftest drover-drafts-test-files-posted-to-slack ()
+  "The files of a Slack draft go to the Slack command, each after --file."
+  (drover-drafts-test-with
+    (let ((drover-drafts-slack-command '("slack-mcp" "send"))
+          (one (drover-drafts-test-file "one.txt" "1"))
+          (command nil)
+          (outcome nil))
+      (cl-letf (((symbol-function 'drover-command-run)
+                 (lambda (_name given callback &rest _)
+                   (setq command given)
+                   (funcall callback (list :exit 0 :output "{\"ok\": true, \"channel_name\": \"general\", \"ts\": \"1.2\", \"files\": [{\"file_id\": \"F1\"}], \"permalink\": \"https://x.slack.com/archives/C1/p1\"}\n")))))
+        (drover-drafts-slack-send (list :to '(:channel "C1" :thread "1.0") :text "x"
+                                        :files (drover-drafts-check-files 'slack (list one)))
+                                  (lambda (result) (setq outcome result))))
+      (should (equal (last command 2) (list "--file" one)))
+      (should (equal outcome '(:link "https://x.slack.com/archives/C1/p1" :label "posted to general, ts 1.2, 1 file")))
+      ;; Slack not telling the message's ts: posted, said so.
+      (should (equal (drover-drafts--slack-outcome
+                      '(:exit 0 :output "{\"ok\": true, \"channel_name\": \"general\", \"files\": [{}, {}], \"permalink_error\": \"late\"}"))
+                     '(:link nil :label "posted to general, 2 files"))))))
+
 ;;;; The buffer editing a draft
 
 (ert-deftest drover-drafts-test-edit-buffer ()

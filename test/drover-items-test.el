@@ -2648,5 +2648,37 @@ drover lists no more opens by its conversation."
       (drover-items-next 4)
       (should-not (drover-items--draft-at-point)))))
 
+(ert-deftest drover-items-test-side-draft-files ()
+  "The side list counts the files of a draft on its line, names each in its details, and removes one."
+  (drover-items-test-with-view
+    (require 'drover-drafts)
+    (let* ((drover-drafts--table nil)
+           (drover-drafts-status-icons '((draft . "D") (approved . "A") (sending . "S") (sent . "V") (discarded . "X")))
+           (drover-drafts-kind-icons '((slack . "#") (email . "@")))
+           (drover-drafts-file-icon "+")
+           (session (drover-find 'fake "s1"))
+           (key (drover-drafts--key session))
+           (one (expand-file-name "one.txt" drover-state-directory))
+           (two (expand-file-name "two.txt" drover-state-directory))
+           (inhibit-message t))
+      (with-temp-file one (insert "1"))
+      (with-temp-file two (insert "22"))
+      (drover-drafts-create session 'slack '(:channel "C1") "With files"
+                            (drover-drafts-check-files 'slack (list one two)))
+      (drover-items-test-view)
+      (should (equal (nth 1 (drover-items-test-lines)) "D # #1 +2 With files"))
+      (goto-char (point-min))
+      (drover-items-next 1)
+      (magit-section-show (magit-current-section))
+      (should (seq-find (lambda (line) (string-search "+ one.txt (1 B) in" line)) (drover-items-test-lines)))
+      ;; C-c C-d on a file's line removes that one.
+      (goto-char (point-min))
+      (search-forward "two.txt (2 B)")
+      (should (equal (drover-items--draft-at-point) (cons session 1)))
+      (call-interactively (key-binding (kbd "C-c C-d")))
+      (should (equal (mapcar (lambda (file) (plist-get file :path)) (plist-get (drover-drafts-get key 1) :files))
+                     (list one)))
+      (should (equal (nth 1 (drover-items-test-lines)) "D # #1 +1 With files")))))
+
 (provide 'drover-items-test)
 ;;; drover-items-test.el ends here

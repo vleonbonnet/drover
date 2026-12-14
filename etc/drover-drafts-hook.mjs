@@ -83,13 +83,39 @@ function where(draft) {
   return `email, ${parts.join(', ')}`;
 }
 
+// Return SIZE, in bytes, as the user reads it, as drover tells sizes.
+function sizeText(size) {
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  let value = Number(size) || 0;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return unit === 0 ? `${value} B` : `${value < 10 ? value.toFixed(1).replace(/\.0$/, '') : Math.round(value)} ${units[unit]}`;
+}
+
+// Return the lines naming the files DRAFT carries.
+function fileLines(draft) {
+  const files = Array.isArray(draft.files) ? draft.files : [];
+  return files
+    .filter((file) => file && typeof file.name === 'string')
+    .map((file) => `  + ${file.name} (${sizeText(file.size)})${typeof file.path === 'string' ? `, ${file.path}` : ''}`);
+}
+
 // Return the message showing DRAFT.
 export function message(draft) {
   const lines = [`drover keeps draft #${draft.number} · ${where(draft)}:`, ''];
   for (const line of draft.text.split(/\r?\n/)) lines.push(`  ${line}`);
+  const files = fileLines(draft);
+  if (files.length > 0) {
+    lines.push('');
+    lines.push(files.length === 1 ? 'With the file:' : `With ${files.length} files:`);
+    lines.push(...files);
+  }
   lines.push('');
   lines.push(
-    `In Emacs, * shows it in drover's side list: RET edits it, C-c C-c sends it, C-c C-a approves it; or type send #${draft.number}.`,
+    `In Emacs, * shows it in drover's side list: RET edits it, C-c C-c sends it, C-c C-a approves it${files.length > 0 ? ', C-c C-d removes a file' : ''}; or type send #${draft.number}.`,
   );
   const text = lines.join('\n');
   return text.length > LIMIT ? `${text.slice(0, LIMIT)}…` : text;
