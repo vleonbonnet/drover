@@ -805,6 +805,32 @@ Said once.
   (should (equal (drover-task-prompt-id "Work on [Onboard](id:0B1E5E9C-0000-4000-8000-000000000042).")
                  "0B1E5E9C-0000-4000-8000-000000000042"))
   (should-not (drover-task-prompt-id "No link [[file:x][y]] here, id:nothing"))
+  ;; What a prompt quotes names no task of its own: an item of another session's list, a
+  ;; block of its buffer, in Markdown or in Org, a fence longer than what it holds, a quote
+  ;; the first prompt's 2000 characters cut.
+  (should-not (drover-task-prompt-id
+               (concat "From agent session [[agent-session:opencode/ses_1][Meeting review]]:\n"
+                       "```markdown\n> /threads\n```\n\nWhich session works on these?\n\n"
+                       "From agent session [[agent-session:opencode/ses_1][Meeting review]]:\n"
+                       "- Item 4, open: Set up the workstation\n  Heading: [[id:H-SETUP][Setup]]\n\n"
+                       "Quoting the item duplicates lines.")))
+  (should-not (drover-task-prompt-id "From buffer *notes* line 3:\n#+begin_src markdown\nSee [[id:H-NOTE]]\n#+end_src\n"))
+  (should-not (drover-task-prompt-id "From agent session \"Old\":\n````markdown\n```\n[Task](id:H-OLD)\n```\n````\n"))
+  (should-not (drover-task-prompt-id "From [[file:/tmp/a.org::4][a.org:4]]:\n```org\n** TODO [[id:H-CUT][cut"))
+  ;; Its own words still name one, before a quote or after it.
+  (should (equal (drover-task-prompt-id
+                  (concat "Work on [[id:H-MINE][Mine]].\n\nFrom agent session [[agent-session:a/b][B]]:\n"
+                          "```markdown\n[[id:H-THEIRS]]\n```\n"))
+                 "H-MINE"))
+  (should (equal (drover-task-prompt-id
+                  (concat "From buffer x line 1:\n```\n[[id:H-THEIRS]]\n```\n\nNow do [[id:H-MINE][it]]."))
+                 "H-MINE"))
+  ;; An agent's prompt, after the line naming it, is no quote; a line ending in a colon alone
+  ;; names no source.
+  (should (equal (drover-task-prompt-id
+                  "From agent session [[agent-session:a/b][B]], not the user:\n\nWork on [[id:H-AGENT][it]].")
+                 "H-AGENT"))
+  (should (equal (drover-task-prompt-id "From now on:\n- [[id:H-LIST][first]]\n") "H-LIST"))
   (let ((text (drover-task-prompt (list :id "a" :title "Fix [it]" :kind 'folder :directory "/tmp/x/"
                                         :body "Body."))))
     (should (string-prefix-p "Work on [[id:a][Fix it]]." text))
