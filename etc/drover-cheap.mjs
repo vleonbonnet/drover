@@ -27,6 +27,8 @@
 //
 // It exits 0 with the answer, 1 when there is none, with why on its
 // standard error (and in the JSON object), and 2 for a usage error.
+// A Node.js program may import it instead, sparing a process: ask(PROMPT,
+// ARGV) resolves to the object --json prints.
 // It needs Node.js and emacsclient alone.
 
 import { execFile } from 'node:child_process';
@@ -144,32 +146,27 @@ function readAnswer(file) {
 }
 
 // Ask Emacs for PROMPT with OPTIONS; resolve to the answer object.
-async function ask(prompt, options) {
+// STARTED, if any, is called once Emacs took the request, with a
+// function cancelling it and removing its directory.
+async function request(prompt, options, started = () => {}) {
   const start = Date.now();
   const deadline = start + options.timeout * 1000;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'drover-cheap-'));
   const answerFile = path.join(directory, 'answer.json');
-  let started = false;
-  const cancel = () => (started
-    ? emacs(options, `(if (fboundp 'drover-cheap-external-cancel) (drover-cheap-external-cancel ${lispString(directory)}) "none")`, 2000)
-    : Promise.resolve());
-  const stop = async (signal) => {
-    await cancel();
-    fs.rmSync(directory, { recursive: true, force: true });
-    process.exit(signal === 'SIGINT' ? 130 : 143);
-  };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  const cancel = () => emacs(options, `(if (fboundp 'drover-cheap-external-cancel) (drover-cheap-external-cancel ${lispString(directory)}) "none")`, 2000);
   try {
-    const request = { prompt, quick: options.quick, timeout: options.timeout };
-    if (options.system !== undefined) request.system = options.system;
-    if (options.model !== undefined) request.model = options.model;
-    if (options.variants !== undefined) request.variant = options.variants;
-    fs.writeFileSync(path.join(directory, 'request.json'), JSON.stringify(request), { mode: 0o600, flag: 'wx' });
+    const body = { prompt, quick: options.quick, timeout: options.timeout };
+    if (options.system !== undefined) body.system = options.system;
+    if (options.model !== undefined) body.model = options.model;
+    if (options.variants !== undefined) body.variant = options.variants;
+    fs.writeFileSync(path.join(directory, 'request.json'), JSON.stringify(body), { mode: 0o600, flag: 'wx' });
     const expression = `(progn (require 'drover-cheap nil t) (if (fboundp 'drover-cheap-external-generate) (drover-cheap-external-generate ${lispString(directory)}) (error "This Emacs's drover answers no programs: update drover")))`;
     const taken = await emacs(options, expression, Math.max(1, deadline - Date.now()));
     if (!taken.ok) return { failure: `Emacs did not take the request: ${taken.output}` };
-    started = true;
+    started(async () => {
+      await cancel();
+      fs.rmSync(directory, { recursive: true, force: true });
+    });
     while (Date.now() < deadline + GRACE) {
       const answer = readAnswer(answerFile);
       if (answer) return answer;
@@ -178,10 +175,26 @@ async function ask(prompt, options) {
     await cancel();
     return { failure: `no answer within ${options.timeout} s` };
   } finally {
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
     fs.rmSync(directory, { recursive: true, force: true });
   }
+}
+
+// Return ANSWER, of Emacs or of this program, as the program prints it:
+// text, model and name, or failure, a line, and none when no cheap
+// model resolves.
+function answerOf(answer) {
+  if (typeof answer?.text === 'string') return answer;
+  return { failure: line(answer?.failure) || 'no answer', ...(answer?.none ? { none: true } : {}) };
+}
+
+// Ask this host's cheap model PROMPT, as the program does, from a
+// Node.js program that imports this file rather than run it: ARGV are
+// the program's options, the answer the object --json prints.  A
+// usage error rejects.
+export async function ask(prompt, argv = []) {
+  const options = parseArguments(argv);
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Usage('No prompt');
+  return answerOf(await request(prompt, options));
 }
 
 async function main() {
@@ -198,16 +211,23 @@ async function main() {
     process.stderr.write(`No prompt on the standard input\n${USAGE}\n`);
     return 2;
   }
-  const answer = await ask(prompt, options);
-  const text = typeof answer?.text === 'string' ? answer.text : undefined;
+  let abort;
+  const stop = async (signal) => {
+    await abort?.();
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  const answer = answerOf(await request(prompt, options, (cancel) => { abort = cancel; }));
+  const text = answer.text;
   if (options.json) {
-    process.stdout.write(`${JSON.stringify(text === undefined ? { failure: line(answer?.failure) || 'no answer', ...(answer?.none ? { none: true } : {}) } : answer)}\n`);
+    process.stdout.write(`${JSON.stringify(answer)}\n`);
   } else if (text !== undefined) {
     process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
   } else {
-    process.stderr.write(`drover-cheap: ${line(answer?.failure) || 'no answer'}\n`);
+    process.stderr.write(`drover-cheap: ${answer.failure}\n`);
   }
   return text === undefined ? 1 : 0;
 }
 
-process.exitCode = await main();
+if (import.meta.main) process.exitCode = await main();
