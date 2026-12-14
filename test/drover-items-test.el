@@ -1793,6 +1793,33 @@ another session showing only once it was hidden and shown again."
               (should (string-prefix-p "From agent session \"Session s1\":\n- Item 2, done: Old fix\n"
                                        (drover-items-quote nil list (list (nth 1 (plist-get list :items)))))))))))))
 
+(ert-deftest drover-items-test-told-once ()
+  "A quote and the details tell each thing once: a link to the item's own heading is that heading.
+The user quoted an item whose link was its heading and whose session
+had taken it: Link and Heading named the same heading, Goes and
+Sessions the same session."
+  (drover-items-test-with-view
+    (let ((own (list :id 7 :title "Vendor" :status 'open :heading "H-WAITING"
+                     :link '("id:H-WAITING" . "the vendor")))
+          (other (list :id 8 :title "Vendor" :status 'open :heading "H-WAITING"
+                       :link '("id:H-TODO" . "the fix")))
+          (unread (list :id 9 :title "Gone" :status 'open :heading "H-NOWHERE"
+                        :link '("id:h-nowhere" . "the old heading"))))
+      (should (equal (drover-items--quote-item own)
+                     "- Item 7, blocked: Vendor\n  Heading: [[id:H-WAITING][Hear from the vendor]]"))
+      ;; A link to something else than its heading is told beside it.
+      (should (equal (drover-items--quote-item other)
+                     (concat "- Item 8, blocked: Vendor\n  Link: [[id:H-TODO][the fix]]\n"
+                             "  Heading: [[id:H-WAITING][Hear from the vendor]]")))
+      ;; A heading not read yet is named by the link's text, whatever the case of its ID.
+      (should (equal (drover-items--quote-item unread)
+                     "- Item 9, open: Gone\n  Heading: [[id:H-NOWHERE][the old heading]]"))
+      ;; The details alike.
+      (should-not (assoc "Link" (drover-items--details own t)))
+      (should (equal (nth 1 (assoc "Heading" (drover-items--details own t))) "Hear from the vendor"))
+      (should (equal (nth 1 (assoc "Link" (drover-items--details other t))) "the fix\nid:H-TODO"))
+      (should (equal (nth 1 (assoc "Heading" (drover-items--details unread t))) "the old heading, not found")))))
+
 (ert-deftest drover-items-test-turned-from-a-session ()
   "Where an item goes is turned for a session, wherever its list shows, and the table tells it."
   (drover-items-test-with-view
@@ -2034,10 +2061,11 @@ another session showing only once it was hidden and shown again."
           (should (equal (drover-session-key (drover-items-taker item)) '(fake . "s2")))
           (should-not (drover-items--to-send-p item))
           (should (equal (drover-items--goes-words item) "another session: Session s2"))
-          ;; A prompt quoting the item names the session it went to.
-          (should (string-search (concat "  Goes: another session, [[agent-session:handfake/conv-2][Session s2]] (idle)\n"
-                                         "  Sessions: [[agent-session:handfake/conv-2][Session s2]] (idle)\n")
-                                 (drover-items--quote-item item)))
+          ;; A prompt quoting the item names the session it went to once, among its sessions,
+          ;; telling it took the item, rather than where the item goes too.
+          (let ((quote (drover-items--quote-item item)))
+            (should (string-search "  Sessions: [[agent-session:handfake/conv-2][Session s2]] (idle, took it)\n" quote))
+            (should-not (string-search "Goes:" quote)))
           ;; One the user sends elsewhere since goes where the user says; said to stay, it is
           ;; still with the session that took it.
           (should (eq (drover-items--turned item 1) 'subagent))
@@ -2060,12 +2088,12 @@ another session showing only once it was hidden and shown again."
           (let ((at (1- (line-end-position))))
             (should (eq (get-text-property at 'face) 'opencode-session-status-idle))
             (should (equal (get-text-property at 'help-echo) "Session s2: Idle")))
-          ;; Its details name where it went, and the session.
+          ;; Its details name the session it went to once, telling it took the item, and no
+          ;; place it goes.
           (magit-section-toggle (drover-items--section 1))
-          (should (equal (seq-subseq (member " Goes" (drover-items-test-lines)) 0 2)
-                         '(" Goes" " another session: Session s2")))
+          (should-not (member " Goes" (drover-items-test-lines)))
           (should (equal (seq-subseq (member " Link" (drover-items-test-lines)) 3 5)
-                         '(" Session" " · idle · Session s2"))))
+                         '(" Session" " · idle, took it · Session s2"))))
         ;; Its glyph follows the session's status.
         (setq drover-test-sessions
               (list s1 (drover-test-session "s2" :status 'working :engine 'handfake :engine-id "conv-2")))

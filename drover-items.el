@@ -1120,6 +1120,21 @@ another host is that host's to let go."
         (format "[[%s][%s]]" (car link) (cdr link))
       (format "[[%s]]" (car link)))))
 
+(defun drover-items--link-names-heading-p (item)
+  "Return non-nil when the link of ITEM is to its heading, id:ID of it.
+Its heading then tells what the link would, once."
+  (when-let* ((id (plist-get item :heading))
+              (target (car (plist-get item :link)))
+              ((string-prefix-p "id:" target)))
+    (string-equal-ignore-case (substring target 3) id)))
+
+(defun drover-items--heading-title (item)
+  "Return the title of ITEM's heading, as last read, or nil.
+Else, while the heading is not read, the text of the item's link to it."
+  (or (car (drover-items-heading-told item))
+      (and (drover-items--link-names-heading-p item)
+           (cdr (plist-get item :link)))))
+
 (defun drover-items--quote-line (text)
   "Return TEXT on one line, without its properties, blanks counting as one."
   (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (substring-no-properties (format "%s" (or text ""))))))
@@ -1128,33 +1143,37 @@ another host is that host's to let go."
   "Return ITEM, of a list, as a prompt quotes it: an entry of a list.
 Its number, its status in a word and its title, whole, on a line; then,
 each on a line of its own under it, what it has of: its link, as the
-item holds it; its Org heading, a link to it by its ID; where it goes,
-when it leaves its session; the sessions
-that took it or serve its heading, each a link followed by its status;
-its next step; its note.  No icon, and nothing cut but the sessions,
+item holds it, unless it is to its heading; its Org heading, a link to
+it by its ID; where it goes, when it leaves its session, unless another
+session took it; the sessions that took it or serve its heading, each a
+link followed by its status, the one that took it told so; its next
+step; its note.  Each thing once: what took the item is among its
+sessions.  No icon, and nothing cut but the sessions,
 `drover-items-sessions-told' at most, how many more told."
   (let* ((cut (drover-items-sessions-cut item drover-items-sessions-told "in a quote"))
          (sessions (car cut))
-         (leaves (drover-items--leaves item)))
+         (leaves (drover-items--leaves item))
+         (taken (and (eq leaves 'taken) sessions t)))
     (string-join
      (delq nil
            (list (format "- Item %d, %s: %s" (plist-get item :id) (drover-items-item-status item)
                          (drover-items--quote-line (plist-get item :title)))
-                 (when-let* ((link (drover-items-link-text item)))
+                 (when-let* ((link (drover-items-link-text item))
+                             ((not (drover-items--link-names-heading-p item))))
                    (concat "  Link: " (drover-items--quote-line link)))
                  (when-let* ((id (plist-get item :heading)))
                    (concat "  Heading: "
-                           (if-let* ((title (car (drover-items-heading-told item))))
+                           (if-let* ((title (drover-items--heading-title item)))
                                (format "[[id:%s][%s]]" id
                                        (string-replace "]" ")" (string-replace "[" "(" (drover-items--quote-line title))))
                              (format "[[id:%s]]" id))))
-                 (and leaves
-                      (concat "  Goes: " (alist-get leaves drover-items--destination-labels)
-                              (if-let* ((taker (drover-items-taker item)))
-                                  (concat ", " (drover-items--table-session taker))
-                                "")))
+                 (and leaves (not taken)
+                      (concat "  Goes: " (alist-get leaves drover-items--destination-labels)))
                  (and sessions
-                      (concat "  Sessions: " (mapconcat #'drover-items--table-session sessions "; ")
+                      (concat "  Sessions: "
+                              (drover-items--table-session (car sessions) taken)
+                              (mapconcat (lambda (session) (concat "; " (drover-items--table-session session)))
+                                         (cdr sessions) "")
                               (if (> (cdr cut) 0)
                                   (format "; and %d more, left out" (cdr cut))
                                 "")))
@@ -1301,18 +1320,20 @@ a parenthesis."
         (format "[[%s][%s]]" target (string-replace "]" ")" (string-replace "[" "(" text)))
       text)))
 
-(defun drover-items--table-session (session)
+(defun drover-items--table-session (session &optional took)
   "Return SESSION, serving an item, as the table tells it.
 A link to it showing its title, as `org-store-link' stores one, with its
 host for a session of another host; its title alone while no link names
-it.  Then its status, an archived one told so."
-  (format "%s (%s)"
+it.  Then its status, an archived one told so, and with TOOK, that it
+took the item."
+  (format "%s (%s%s)"
           (drover-items--table-link (when-let* ((conversation (drover-links-conversation session)))
                                       (drover-links-link conversation))
                                     (drover-bound-line (format "%s" (drover-session-display-title session)) 60))
           (if (drover-session-archived session)
               "archived"
-            (or (drover-session-status session) 'idle))))
+            (or (drover-session-status session) 'idle))
+          (if took ", took it" "")))
 
 (defun drover-items--table-row (item &optional faces)
   "Return the row of ITEM, of a list, in the table of its list.
@@ -2278,13 +2299,17 @@ how many more."
   "Return the details of ITEM, as a list of (LABEL TEXT LINES FACE).
 What its line cuts or leaves out: its title, unless WHOLE, where it
 goes and its status in words, its next step, its note, its link, its
-heading, its sessions and the place of its heading.  A session shows
-its glyph, how it stands in words, which the glyph alone does not tell,
-then its title, dimmed for one archived, on a line of its own where
-the window is too narrow for both.  TEXT
-takes at most LINES lines, wrapped; FACE, if any, is that of TEXT."
-  (let ((told (drover-items-heading-told item))
-        (details nil))
+heading, its sessions and the place of its heading.  Each thing once:
+a link to its heading is the heading, and an item another session took
+tells no place it goes, its first session telling it took the item.  A
+session shows its glyph, how it stands in words, which the glyph alone
+does not tell, then its title, dimmed for one archived, on a line of
+its own where the window is too narrow for both.  TEXT takes at most
+LINES lines, wrapped; FACE, if any, is that of TEXT."
+  (let* ((told (drover-items-heading-told item))
+         (sessions (drover-items-sessions item))
+         (taken (and (eq (drover-items-goes item) 'taken) sessions t))
+         (details nil))
     (cl-flet ((add (label text lines &optional face)
                 (when (and text (not (string-blank-p text)))
                   (push (list label text lines face) details))))
@@ -2292,24 +2317,29 @@ takes at most LINES lines, wrapped; FACE, if any, is that of TEXT."
         (add "Title" (plist-get item :title) 4))
       (add "Status" (symbol-name (drover-items-item-status item)) 1
            (drover-items--status-face (drover-items-item-status item)))
-      (add "Goes" (drover-items--goes-words item) 2)
+      (unless taken
+        (add "Goes" (drover-items--goes-words item) 2))
       (add "Next" (plist-get item :next) 4)
       (add "Note" (plist-get item :note) drover-items-note-lines)
-      (add "Link" (when-let* ((link (plist-get item :link)))
-                    (if (cdr link) (concat (cdr link) "\n" (car link)) (car link)))
-           4)
+      (unless (drover-items--link-names-heading-p item)
+        (add "Link" (when-let* ((link (plist-get item :link)))
+                      (if (cdr link) (concat (cdr link) "\n" (car link)) (car link)))
+             4))
       (add "Heading" (when told
-                       (if (cdr told)
-                           (or (car told) (plist-get item :heading))
-                         (concat (or (car told) (plist-get item :heading)) ", not found")))
+                       (let ((title (or (drover-items--heading-title item) (plist-get item :heading))))
+                         (if (cdr told) title (concat title ", not found"))))
            2 (and (not (cdr told)) 'drover-dim))
-      (dolist (session (drover-items-sessions item))
-        (add "Session" (let ((title (drover-list--one-line (drover-session-display-title session))))
-                         (concat (drover-items--session-glyph session) " "
-                                 (drover-face (downcase (drover-items--session-words session)) 'drover-dim)
-                                 (drover-face " · " 'drover-dim)
-                                 (if (drover-session-archived session) (drover-face title 'drover-dim) title)))
-             2))
+      (let ((first taken))
+        (dolist (session sessions)
+          (add "Session" (let ((title (drover-list--one-line (drover-session-display-title session))))
+                           (concat (drover-items--session-glyph session) " "
+                                   (drover-face (concat (downcase (drover-items--session-words session))
+                                                        (if first ", took it" ""))
+                                                'drover-dim)
+                                   (drover-face " · " 'drover-dim)
+                                   (if (drover-session-archived session) (drover-face title 'drover-dim) title)))
+               2)
+          (setq first nil)))
       (add "Place" (plist-get (plist-get item :place) :name) 2))
     (nreverse details)))
 

@@ -937,7 +937,7 @@ The icon of where an item goes shows highlighted while the session is still to b
 | later       | =nf-md-bookmark_outline=     | =decided=   | =nf-md-check_circle= (U+F05E0)        |
 | another session | =nf-md-chat_outline=     |             |                                       |
 
-An item another session took went to that session.  Nobody chooses that: a piece of the session sent to another session records it (see [[*Handing a piece off][Handing a piece off]]), and so does an agent that names the =session= of an item.  The item then goes to =another session=, not =here=, wherever drover tells where it goes: its icon in the side list, dimmed, since nothing is left to tell its session; =Goes: another session: Rework the cache= in its details; the icon after its status in the table; =Goes: another session,= followed by the session's link, in a quote; =goes= =taken= in the tools' answers and to peers.  The session it went to, one started for it or one that ran already, is the first of its sessions.  =<right>= and =<left>= still send it elsewhere, from =here=; said to stay, it is still with the session that took it.
+An item another session took went to that session.  Nobody chooses that: a piece of the session sent to another session records it (see [[*Handing a piece off][Handing a piece off]]), and so does an agent that names the =session= of an item.  The item then goes to =another session=, not =here=, wherever drover tells where it goes: its icon in the side list, dimmed, since nothing is left to tell its session; the icon after its status in the table; =goes= =taken= in the tools' answers and to peers.  The session it went to, one started for it or one that ran already, is the first of its sessions, and its details and a quote tell it there, as =took it=, rather than in a line of where the item goes: =Session ● idle, took it · Rework the cache= in its details, =Sessions: [[agent-session:…][Rework the cache]] (idle, took it)= in a quote.  =<right>= and =<left>= still send it elsewhere, from =here=; said to stay, it is still with the session that took it.
 
 The icons of statuses (=drover-items-status-icons=) are the same wherever drover shows a list: the side list, the table in the conversation, the message of Claude Code's hook.  An item done and one decided share an icon; the table tells them apart by the word after the icon, and the side list in the details of an item (=TAB=).
 
@@ -967,7 +967,7 @@ A tooltip on a line tells the item's title, its status and where it goes in word
 | =g=                   | =revert-buffer=              | read the headings again                                                 |
 | =q=, =*=              | =drover-items-quit=, =drover-items= | hide the side list; the choices stay                             |
 
-The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, its sessions, and the place of its heading.  Each session shows its glyph, how it stands in words, such as =archived= or =working=, then its title, dimmed for one archived.  Drover writes each choice to the file as you make it.
+The details are what the line cuts or leaves out: the title when the line cuts it, the status and where the item goes in words, the next step, the note, the link, the heading, its sessions, and the place of its heading.  Each thing shows once: a link to the item's own heading shows as its heading, and an item another session took tells that session among its sessions, not where it goes.  Each session shows its glyph, how it stands in words, such as =archived= or =working=, then its title, dimmed for one archived.  Drover writes each choice to the file as you make it.
 
 The menu shows the key as =* Items= in its Conversation group, with the count of open items of the session at point.
 
@@ -975,17 +975,17 @@ A list waits for no review.  It did at first: an agent asked for one with the ar
 
 ** Quoting items
 
-=C-' "= in the side list quotes items, not the lines of the buffer: each item the region touches, whole and once, whether its details show or not, or the item at point.  The quote begins as a quote of the session's own buffer does, with the link of the session whose list it is, of whatever host.  Each item is an entry of a list: its number, its status and its title, then, on lines of their own, its link, its heading, where it goes when it leaves, its sessions, each a link with its status, its next step and its note.
+=C-' "= in the side list quotes items, not the lines of the buffer: each item the region touches, whole and once, whether its details show or not, or the item at point.  The quote begins as a quote of the session's own buffer does, with the link of the session whose list it is, of whatever host.  Each item is an entry of a list: its number, its status and its title, then, on lines of their own, its link, its heading, where it goes when it leaves, its sessions, each a link with its status, its next step and its note.  Each thing shows once: a link to the item's own heading is left out, the heading line naming it, and an item another session took has no line of where it goes, the session that took it coming first among its sessions, =took it= after its status.
 
 #+begin_example
-  From agent session [[agent-session:opencode/ses_1][Drover workflow]]:
-  - Item 17, open: Reload the Mac's config for its new .emacs.d commit
-    Goes: later
-    Next: Restart the Mac's Emacs, or reapply the changed block of 73176f7
-  - Item 18, open: Mac SSH drops: cause
-    Goes: another session, [[agent-session://core/opencode/ses_2][SSH drops]] (working)
-    Sessions: [[agent-session://core/opencode/ses_2][SSH drops]] (working)
-    Note: Seen twice on the VPN
+From agent session [[agent-session:opencode/ses_1][Drover workflow]]:
+- Item 17, open: Reload the Mac's config for its new .emacs.d commit
+  Goes: later
+  Next: Restart the Mac's Emacs, or reapply the changed block of 73176f7
+- Item 18, open: Mac SSH drops: cause
+  Heading: [[id:5D1C…][Mac SSH drops]]
+  Sessions: [[agent-session://core/opencode/ses_2][SSH drops]] (working, took it); [[agent-session:opencode/ses_3][VPN audit]] (idle)
+  Note: Seen twice on the VPN
 #+end_example
 
 Rows of the table of an OpenCode buffer quote as the same text (see [[*The list in the conversation][The list in the conversation]]).
