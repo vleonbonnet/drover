@@ -2797,7 +2797,7 @@ key, then h, hands off as \\[universal-argument] after it does."
            ("." "Last answer" drover-prompt-last-answer
             :inapt-if-not (lambda () (drover-dispatch-prompt-p 'last-answer)))
            ("*" drover-items :description drover--dispatch-items-description)
-           ("t" "Work through" drover-items-work-through
+           ("t" "Threads+Turns" drover-items-work-through
             :advice* drover--dispatch-in-list
             :inapt-if-not (lambda () (drover-dispatch-session :submit)))
            ("O" "Open link" drover-prompt-open-link :if drover-dispatch-prompt-buffer-p
