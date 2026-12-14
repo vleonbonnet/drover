@@ -2,6 +2,14 @@
 # failed in `make test-all', which `make test-promote' puts first, with
 # the date.  A test's name a line, then that date for one that failed.
 # Past its budget on a machine, `make test' names tests to move out.
+drover-cheap-test-external 2026-12-13
+drover-cheap-test-external-failures 2026-12-13
+drover-cheap-test-external-refused 2026-12-13
+drover-cheap-test-generate-quick 2026-12-13
+drover-cheap-test-generate-hedged 2026-12-13
+drover-cheap-test-quick-rank 2026-12-13
+drover-cheap-test-quick-resolved-apart 2026-12-13
+drover-cheap-test-variant 2026-12-13
 drover-agent-shell-test-actions
 drover-agent-shell-test-apply-options-in-order
 drover-agent-shell-test-apply-options-variant-and-refusals

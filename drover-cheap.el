@@ -26,7 +26,18 @@
 ;; host's OpenCode service offer, as the user prefers them, chosen from
 ;; the service's catalogs alone.  `drover-cheap-generate' has them
 ;; write what a prompt asks, trying the next when one is unavailable,
-;; and waiting for a model the service is still loading.
+;; and waiting for a model the service is still loading.  A request
+;; someone waits for, such as a description in a prompt for the user,
+;; is quick: its chain tries the quickest tiers first
+;; (`drover-cheap-quick-tiers'), at the least effort they offer
+;; (`drover-cheap-quick-variant').
+;;
+;; Programs outside Emacs ask through emacsclient:
+;; `drover-cheap-external-generate' takes a request a program left in a
+;; directory of its own and returns at once, the answer written there
+;; once the model answered.  The program etc/drover-cheap.mjs does that
+;; for any program: a prompt on its standard input, the answer on its
+;; standard output.
 ;;
 ;; Every model of a tier of `drover-cheap-families' a usable provider
 ;; offers is ranked.  A model is current when its version, read from
@@ -227,8 +238,41 @@ The next is asked only when one was unavailable (see
 
 (defcustom drover-cheap-variant "low"
   "Variant `drover-cheap-generate' runs a model at, when it offers it, or nil.
-Such as low, the least effort.  A model without it runs its default."
-  :type '(choice (const :tag "The model's default" nil) string)
+Such as low, the least effort Haiku offers.  A list of names is
+taken in order, the first the model offers.  A model offering none
+runs its default."
+  :type '(choice (const :tag "The model's default" nil) string (repeat :tag "The first offered" string))
+  :group 'drover-cheap)
+
+(defcustom drover-cheap-quick-tiers '(alias luna)
+  "Tiers of `drover-cheap-families' tried first for a request someone waits for.
+Such as the description of a script in a prompt waiting for the
+user, which `drover-cheap-generate' asks with QUICK: these tiers come
+first, in this order, the others after them in theirs, and the
+providers stay in the order of the host's kind.  On 2026-12-13 Copilot's
+gpt-6-luna described a script at none in 0.5 to 0.75 s, its
+claude-haiku-5.5 at low in 1 to 6 s, mostly 2 to 2.7, on both hosts."
+  :type '(repeat (symbol :tag "Tier"))
+  :group 'drover-cheap)
+
+(defcustom drover-cheap-quick-variant '("none" "minimal" "low")
+  "Variant a request someone waits for runs a model at, as `drover-cheap-variant'.
+A name, a list of names, the first the model offers, or nil for its
+default.  The least effort first: no reasoning, for a model that
+offers it."
+  :type '(choice (const :tag "The model's default" nil) string (repeat :tag "The first offered" string))
+  :group 'drover-cheap)
+
+(defcustom drover-cheap-quick-hedge 0.5
+  "Seconds a request someone waits for gives a model before asking the next too.
+The next of the chain is then asked as well, and the first answer
+wins, so that a slow provider costs that long at most rather than its
+whole timeout; nil asks the next only once a model failed.  On
+2026-12-13 Copilot's gpt-6-luna described a script at none in 0.5 to
+1 s, ChatGPT's, first on a personal host signed in to both, in 1 to
+19 s; asking the next after 0.5 s answered in 1 to 1.7 s there, after
+0.75 s in 1.3 to 1.6, after none in 1.2 to 3.9."
+  :type '(choice (const :tag "Only once a model failed" nil) number)
   :group 'drover-cheap)
 
 (defcustom drover-cheap-request-timeout 60
@@ -532,7 +576,16 @@ version, a list of numbers or nil, and whether it is outdated (see
                                           (and (stringp name) name)))
                                       (alist-get 'variants model))))))
 
-(defun drover-cheap-rank (models providers auths &optional kind)
+(defun drover-cheap--families (quick)
+  "Return the tiers of cheap models in the order a request tries them.
+`drover-cheap-families', those of `drover-cheap-quick-tiers' first
+for a QUICK request, someone waiting for it."
+  (if (not quick)
+      drover-cheap-families
+    (let ((first (seq-keep (lambda (tier) (assq tier drover-cheap-families)) drover-cheap-quick-tiers)))
+      (append first (seq-remove (lambda (entry) (memq entry first)) drover-cheap-families)))))
+
+(defun drover-cheap-rank (models providers auths &optional kind quick)
   "Return every cheap model of MODELS a host of KIND may choose, best first.
 MODELS and PROVIDERS are the service's model and provider catalogs,
 AUTHS how it is signed in to its integrations (see
@@ -541,7 +594,9 @@ AUTHS how it is signed in to its integrations (see
 of a class of KIND's order (see `drover-cheap-provider-orders') and
 it is of a tier of `drover-cheap-families'.  The current come first
 \(see `drover-cheap-versions'), then the provider of the class first in
-KIND's order, then the tier; see `drover-cheap--better-p'.  A model
+KIND's order, then the tier, those of `drover-cheap-quick-tiers' first
+when QUICK is non-nil, for a request someone waits for; see
+`drover-cheap--better-p'.  A model
 listed without its date released takes the date the catalog gives its
 name elsewhere.  Each model is a plist: :model, \"PROVIDER/ID\";
 :provider-id, :provider-name, :id, :name, :family, :tier, :class,
@@ -549,28 +604,30 @@ name elsewhere.  Each model is a plist: :model, \"PROVIDER/ID\";
 identifier tells, as \"5.5\", or nil, :outdated, non-nil when a newer
 version of its family is offered, and :variants, the names of its
 variants."
-  (mapcar #'drover-cheap--describe
-          (sort (drover-cheap--candidates models providers auths (or kind drover-cheap-host-kind))
-                :lessp #'drover-cheap--better-p)))
+  (let ((drover-cheap-families (drover-cheap--families quick)))
+    (mapcar #'drover-cheap--describe
+            (sort (drover-cheap--candidates models providers auths (or kind drover-cheap-host-kind))
+                  :lessp #'drover-cheap--better-p))))
 
-(defun drover-cheap-chain (models providers auths &optional kind)
+(defun drover-cheap-chain (models providers auths &optional kind quick)
   "Return the models a host of KIND tries in turn, the best of each provider.
 The models of MODELS as `drover-cheap-rank' ranks them, from PROVIDERS
-and AUTHS, as it takes them, a provider's best alone: what makes a
-model unavailable, a quota, a login, an outage, is mostly its
-provider's, so that its other models would fail as well."
+and AUTHS, as it takes them, for a QUICK request when non-nil, a
+provider's best alone: what makes a model unavailable, a quota, a
+login, an outage, is mostly its provider's, so that its other models
+would fail as well."
   (let ((seen nil))
     (seq-filter (lambda (model)
                   (unless (member (plist-get model :provider-id) seen)
                     (push (plist-get model :provider-id) seen)))
-                (drover-cheap-rank models providers auths kind))))
+                (drover-cheap-rank models providers auths kind quick))))
 
-(defun drover-cheap-resolve (models providers auths &optional kind)
+(defun drover-cheap-resolve (models providers auths &optional kind quick)
   "Return the cheap model of MODELS a host of KIND would choose, or nil.
-The first of `drover-cheap-chain' of MODELS, PROVIDERS and AUTHS,
-with :fallbacks, the models of the chain after it, each described as
-the first is (see `drover-cheap-rank')."
-  (when-let* ((chain (drover-cheap-chain models providers auths kind)))
+The first of `drover-cheap-chain' of MODELS, PROVIDERS and AUTHS, for
+a QUICK request when non-nil, with :fallbacks, the models of the chain
+after it, each described as the first is (see `drover-cheap-rank')."
+  (when-let* ((chain (drover-cheap-chain models providers auths kind quick)))
     (append (car chain) (list :fallbacks (cdr chain)))))
 
 (defun drover-cheap-none-reason (&optional kind)
@@ -600,6 +657,10 @@ as of EPOCH, a value of `drover-cheap--epoch'.")
   "The cheap model last resolved, (KEY . ANSWER), or nil.
 KEY is what it was resolved from (see `drover-cheap--key'), ANSWER the
 plist of `drover-cheap-resolve', or (:none REASON).")
+
+(defvar drover-cheap--resolved-quick nil
+  "The cheap model last resolved for quick requests, as `drover-cheap--resolved'.
+Those someone waits for: see `drover-cheap-quick-tiers'.")
 
 (defvar drover-cheap--following nil
   "Non-nil once the changes of the local service's integrations are followed.")
@@ -721,12 +782,13 @@ service told of a change since."
                          (drover-cheap--settle-auths (opencode-error-describe error))))))
           (error (drover-cheap--settle-auths (drover-error-message err))))))))
 
-(defun drover-cheap--key ()
-  "Return what this host's cheap model is resolved from, compared with `equal'."
+(defun drover-cheap--key (&optional quick)
+  "Return what this host's cheap model is resolved from, compared with `equal'.
+For a QUICK request, someone waiting for it, when non-nil."
   (list (bound-and-true-p opencode-catalog-generation) (car drover-cheap--auths)
         drover-cheap-host-kind drover-cheap-provider-classes drover-cheap-provider-orders
         drover-cheap-excluded-providers drover-cheap-excluded-models drover-cheap-families
-        drover-cheap-versions drover-cheap-premium-regexp))
+        drover-cheap-versions drover-cheap-premium-regexp (and quick drover-cheap-quick-tiers)))
 
 (defun drover-cheap--ready-p ()
   "Return non-nil when the local service's catalogs and integrations are read."
@@ -736,23 +798,25 @@ service told of a change since."
          (drover-cheap--local #'opencode-catalog-cached-p 'model directory)
          (drover-cheap--local #'opencode-catalog-cached-p 'provider directory))))
 
-(defun drover-cheap--answer ()
+(defun drover-cheap--answer (&optional quick)
   "Return this host's cheap model, from what was read, or (:none REASON).
-It is resolved again only once a catalog, the integrations or the
-options changed."
-  (let ((key (drover-cheap--key)))
-    (unless (equal (car drover-cheap--resolved) key)
+For a QUICK request, someone waiting for it, when non-nil (see
+`drover-cheap-quick-tiers').  It is resolved again only once a
+catalog, the integrations or the options changed."
+  (let ((key (drover-cheap--key quick))
+        (place (if quick 'drover-cheap--resolved-quick 'drover-cheap--resolved)))
+    (unless (equal (car (symbol-value place)) key)
       (let* ((directory (drover-cheap--directory))
              (models (drover-cheap--local #'opencode-catalog 'model directory))
              (providers (drover-cheap--local #'opencode-catalog 'provider directory)))
-        (setq drover-cheap--resolved
-              (cons key (or (drover-cheap-resolve models providers (cdr drover-cheap--auths))
-                            (list :none (drover-cheap-none-reason)))))))
-    (cdr drover-cheap--resolved)))
+        (set place (cons key (or (drover-cheap-resolve models providers (cdr drover-cheap--auths) nil quick)
+                                 (list :none (drover-cheap-none-reason)))))))
+    (cdr (symbol-value place))))
 
-(defun drover-model-cheap-fetch (callback)
+(defun drover-model-cheap-fetch (callback &optional quick)
   "Call CALLBACK once with this host's cheap model, reading what it needs.
-CALLBACK gets the plist of `drover-cheap-resolve', (:none REASON) when
+CALLBACK gets the plist of `drover-cheap-resolve', for a QUICK request
+when non-nil (see `drover-cheap-quick-tiers'), (:none REASON) when
 no model resolves, or (:failure MESSAGE) when the local service does
 not run or its catalogs could not be read.  The catalogs read are the
 local service's, through opencode.el's cache; it is never started.
@@ -769,7 +833,7 @@ CALLBACK may be called before this returns."
                     (drover-with-reporting "cheap model"
                       (funcall callback (if failure
                                             (list :failure failure)
-                                          (drover-cheap--answer)))))))
+                                          (drover-cheap--answer quick)))))))
         (drover-cheap--local
          (lambda ()
            (dolist (kind '(model provider))
@@ -860,21 +924,36 @@ the model, or why there is none."
         (drover-message "No cheap model on this %s host: %s" drover-cheap-host-kind (plist-get answer :none))
         nil)
        (t
-        (drover-message "Cheap model of this %s host: %s (%s), %s, %s%s%s"
-                        drover-cheap-host-kind
-                        (plist-get answer :model) (or (plist-get answer :name) (plist-get answer :id))
-                        (or (plist-get answer :provider-name) (plist-get answer :provider-id))
-                        (plist-get answer :class)
-                        (if-let* ((released (plist-get answer :released)))
-                            (format-time-string ", released %F" (/ released 1000.0))
-                          "")
-                        (if-let* ((fallbacks (plist-get answer :fallbacks)))
-                            (format "; then %s"
-                                    (mapconcat (lambda (model) (plist-get model :model))
-                                               (seq-take fallbacks (max 0 (1- drover-cheap-attempts)))
-                                               ", "))
-                          ""))
+        (let* ((quick (drover-cheap--answer t))
+               (named (drover-cheap--named-at answer drover-cheap-variant))
+               (quick-named (and (not (plist-get quick :none))
+                                 (drover-cheap--named-at quick drover-cheap-quick-variant))))
+          (drover-message "Cheap model of this %s host: %s (%s), %s, %s%s%s%s"
+                          drover-cheap-host-kind
+                          named
+                          (or (plist-get answer :name) (plist-get answer :id))
+                          (or (plist-get answer :provider-name) (plist-get answer :provider-id))
+                          (plist-get answer :class)
+                          (if-let* ((released (plist-get answer :released)))
+                              (format-time-string ", released %F" (/ released 1000.0))
+                            "")
+                          (if-let* ((fallbacks (plist-get answer :fallbacks)))
+                              (format "; then %s"
+                                      (mapconcat (lambda (model) (plist-get model :model))
+                                                 (seq-take fallbacks (max 0 (1- drover-cheap-attempts)))
+                                                 ", "))
+                            "")
+                          (if (or (null quick-named) (equal quick-named named))
+                              ""
+                            (format "; for requests someone waits for, %s" quick-named))))
         answer)))))
+
+(defun drover-cheap--named-at (model variant)
+  "Return MODEL, a plist of `drover-cheap-rank', named with the VARIANT it runs at.
+VARIANT as `drover-cheap-variant' takes it."
+  (if-let* ((name (drover-cheap--variant model variant)))
+      (format "%s at %s" (plist-get model :model) name)
+    (plist-get model :model)))
 
 ;;;; Asking it
 
@@ -900,13 +979,25 @@ Its variants are not known: a variant asked is sent as it is."
          (list :model model :provider-id (substring model 0 slash) :id (substring model (1+ slash))
                :variants t))))
 
+(defun drover-cheap--variant (model variant)
+  "Return the variant MODEL runs at for VARIANT, a name, or nil for its default.
+MODEL is a plist of `drover-cheap-rank'.  VARIANT is a name, a list
+of names, the first MODEL offers, or nil.  A model named by its
+caller, whose variants are not known, runs at the first name."
+  (let ((names (ensure-list variant))
+        (offered (plist-get model :variants)))
+    (if (eq offered t)
+        (car names)
+      (seq-find (lambda (name) (member name offered)) names))))
+
 (defun drover-cheap--ref (model variant)
   "Return MODEL, a plist of `drover-cheap-rank', as OpenCode's model reference.
-It names VARIANT when MODEL offers it."
+It names the variant of VARIANT it runs at, if any (see
+`drover-cheap--variant')."
   `((providerID . ,(plist-get model :provider-id))
     (id . ,(plist-get model :id))
-    ,@(and variant (or (eq (plist-get model :variants) t) (member variant (plist-get model :variants)))
-           `((variant . ,variant)))))
+    ,@(when-let* ((name (drover-cheap--variant model variant)))
+        `((variant . ,name)))))
 
 (defconst drover-cheap--load-interval 0.25
   "Seconds between two reads of the models of a location loading.")
@@ -1002,7 +1093,8 @@ unavailable provider."
 
 ;;;###autoload
 (cl-defun drover-cheap-generate (prompt system callback
-                                        &key model (variant drover-cheap-variant)
+                                        &key model quick
+                                        (variant (if quick drover-cheap-quick-variant drover-cheap-variant))
                                         (timeout drover-cheap-request-timeout)
                                         (attempts drover-cheap-attempts))
   "Have this host's cheap model write what PROMPT asks, then call CALLBACK.
@@ -1015,10 +1107,16 @@ neither lists nor usage totals of sessions show.
 The models asked are this host's cheap model, then the others of its
 chain (see `drover-cheap-chain'), ATTEMPTS at most, by default
 `drover-cheap-attempts': the next only when one was unavailable (see
-`drover-cheap-fallback-p').  MODEL, \"PROVIDER/ID\", names the one model
-to ask instead.  Each runs at VARIANT, by default
-`drover-cheap-variant', when it offers it, and is waited for TIMEOUT
-seconds, by default `drover-cheap-request-timeout'.  A model the
+`drover-cheap-fallback-p').  QUICK non-nil tells someone waits for the
+answer, such as the user for a prompt: the chain tries the tiers of
+`drover-cheap-quick-tiers' first, and asks the next model as well
+whenever none answered in `drover-cheap-quick-hedge' seconds, the
+first answer winning.  MODEL, \"PROVIDER/ID\", names the
+one model to ask instead.  Each runs at VARIANT, a name or a list of
+names, the first it offers (see `drover-cheap--variant'), by default
+`drover-cheap-variant', or `drover-cheap-quick-variant' when QUICK,
+and is waited for TIMEOUT seconds, by default
+`drover-cheap-request-timeout'.  A model the
 service does not know, once per request, is first waited for while the
 service loads the location generating, `drover-cheap-load-wait' seconds
 at most, and asked again once listed (see `drover-cheap--await-model').
@@ -1034,16 +1132,37 @@ blocks, nor starts the service."
         (failures nil)
         (waited nil)
         (wait nil)
+        (rest nil)
+        (asking 0)
+        (hedge nil)
         (text (drover-cheap-fold-system prompt system)))
     (cl-labels
-        ((finish (result)
+        ((stop-hedge ()
+           (when (timerp hedge)
+             (cancel-timer hedge))
+           (setq hedge nil))
+         (finish (result)
            (unless done
              (setq done t)
+             (stop-hedge)
              (funcall callback result)))
          (give-up ()
            (finish (list :failure (string-join (reverse failures) "; "))))
          (note (model message)
            (push (drover-bound-line (format "%s: %s" (plist-get model :model) message)) failures))
+         (next ()
+           ;; Ask the next model of the chain; nil when none is left.
+           (when-let* ((model (and (not done) (pop rest))))
+             (cl-incf asking)
+             (when (and quick drover-cheap-quick-hedge rest)
+               (stop-hedge)
+               (setq hedge (run-with-timer drover-cheap-quick-hedge nil
+                                           (lambda ()
+                                             (drover-with-reporting "cheap model"
+                                               (setq hedge nil)
+                                               (next))))))
+             (ask model)
+             t))
          (answered (model response)
            (let ((answer (alist-get 'text (opencode-request-data response))))
              (if (and (stringp answer) (not (string-blank-p answer)))
@@ -1051,54 +1170,60 @@ blocks, nor starts the service."
                                :model (plist-get model :model) :name (plist-get model :name)))
                (note model "OpenCode answered no text")
                (give-up))))
-         (fall (chain error)
-           (note (car chain) (opencode-error-describe error))
-           (if (and (cdr chain) (drover-cheap-fallback-p error))
-               (ask (cdr chain))
-             (give-up)))
-         (failed (chain error)
+         (fall (model error)
+           (note model (opencode-error-describe error))
+           (cl-decf asking)
+           (cond
+            ((not (drover-cheap-fallback-p error)) (give-up))
+            ((next))
+            ;; A model asked as well, someone waiting, may still answer.
+            ((zerop asking) (give-up))))
+         (failed (model error)
            (cond
             ((and (not drover-cheap--former-path)
                   (eql (opencode-error-status error) 404)
                   (not (opencode-error-tag error)))
              ;; No such route, rather than no such model.
              (setq drover-cheap--former-path t)
-             (ask chain))
+             (ask model))
             ;; The location generating may be loading: once per request.
             ((and (not waited) (equal (opencode-error-tag error) "ModelNotFoundError"))
              (setq waited t
                    wait (drover-cheap--await-model
-                         (car chain)
+                         model
                          (lambda (listed)
                            (setq wait nil)
                            (unless done
-                             (if listed (ask chain) (fall chain error)))))))
-            (t (fall chain error))))
-         (ask (chain)
+                             (if listed (ask model) (fall model error)))))))
+            (t (fall model error))))
+         (ask (model)
            (unless done
-             (let ((model (car chain)))
-               (condition-case err
-                   (opencode-call-with-service
-                    nil #'opencode-request 'post
-                    (if drover-cheap--former-path "/api/experimental/generate" "/api/experimental/generate/text")
-                    :body `((prompt . ,text) (model . ,(drover-cheap--ref model variant)))
-                    :directory nil :buffer nil :timeout timeout
-                    :then (lambda (response)
-                            (drover-with-reporting "cheap model"
-                              (unless done (answered model response))))
-                    :else (lambda (error)
-                            (drover-with-reporting "cheap model"
-                              (unless done (failed chain error)))))
-                 (error (note model (drover-error-message err))
-                        (give-up)))))))
+             (condition-case err
+                 (opencode-call-with-service
+                  nil #'opencode-request 'post
+                  (if drover-cheap--former-path "/api/experimental/generate" "/api/experimental/generate/text")
+                  :body `((prompt . ,text) (model . ,(drover-cheap--ref model variant)))
+                  :directory nil :buffer nil :timeout timeout
+                  :then (lambda (response)
+                          (drover-with-reporting "cheap model"
+                            (unless done (answered model response))))
+                  :else (lambda (error)
+                          (drover-with-reporting "cheap model"
+                            (unless done (failed model error)))))
+               (error (note model (drover-error-message err))
+                      (give-up))))))
       (cond
-       ((not (drover-cheap-service-running-p))
-        (finish (list :failure "OpenCode's service does not run")))
        (model
-        (if-let* ((named (drover-cheap--named model)))
-            (ask (list named))
-          (finish (list :failure (format "Not a model, PROVIDER/ID: %s" (drover-bound-line (format "%s" model)))))))
+        (cond
+         ((not (drover-cheap-service-running-p))
+          (finish (list :failure "OpenCode's service does not run")))
+         ((drover-cheap--named model)
+          (setq rest (list (drover-cheap--named model)))
+          (next))
+         (t
+          (finish (list :failure (format "Not a model, PROVIDER/ID: %s" (drover-bound-line (format "%s" model))))))))
        (t
+        ;; It checks the service runs, which costs 40 ms on Windows: once.
         (drover-model-cheap-fetch
          (lambda (answer)
            (cond
@@ -1106,12 +1231,165 @@ blocks, nor starts the service."
             ((plist-get answer :failure) (finish (list :failure (plist-get answer :failure))))
             ((plist-get answer :none)
              (finish (list :failure (concat "no cheap model, " (plist-get answer :none)) :none t)))
-            (t (ask (seq-take (cons answer (plist-get answer :fallbacks)) (max 1 attempts)))))))))
+            (t (setq rest (seq-take (cons answer (plist-get answer :fallbacks)) (max 1 attempts)))
+               (next))))
+         quick)))
       (lambda ()
         (setq done t)
+        (stop-hedge)
         (when wait
           (funcall wait)
           (setq wait nil))))))
+
+;;;; Asked by programs outside Emacs
+
+(defconst drover-cheap--external-limit 1048576
+  "Bytes at most of a request another program leaves.")
+
+(defconst drover-cheap--external-timeout '(30 . 300)
+  "Seconds a request of another program is given, (DEFAULT . MOST).")
+
+(defvar drover-cheap--external (make-hash-table :test #'equal)
+  "The requests of other programs under way, by directory.
+Each value is a function cancelling the request, writing no answer.")
+
+(defun drover-cheap--external-read (file)
+  "Return the request another program left in FILE, (PROMPT SYSTEM . KEYS).
+KEYS are the keywords `drover-cheap-generate' takes and their values,
+:timeout among them.  Signal an error of one line when FILE holds no
+request."
+  (let ((attributes (file-attributes file)))
+    (unless attributes
+      (error "No request in %s" (abbreviate-file-name file)))
+    (when (> (file-attribute-size attributes) drover-cheap--external-limit)
+      (error "The request holds more than %d bytes" drover-cheap--external-limit))
+    (let ((request (with-temp-buffer
+                     (let ((coding-system-for-read 'utf-8))
+                       (insert-file-contents file))
+                     (condition-case nil
+                         (json-parse-buffer :object-type 'alist :null-object nil :false-object nil
+                                            :array-type 'list)
+                       (json-error (error "The request is not JSON"))))))
+      (unless (listp request)
+        (error "The request is not a JSON object"))
+      (cl-flet ((field (name valid what)
+                  (let ((value (alist-get name request)))
+                    (if (or (null value) (funcall valid value))
+                        value
+                      (error "The request's %s is not %s" name what)))))
+        (let ((prompt (field 'prompt #'stringp "text"))
+              (model (field 'model #'stringp "PROVIDER/ID"))
+              (variant (field 'variant (lambda (value)
+                                         (or (stringp value)
+                                             (and (proper-list-p value) (seq-every-p #'stringp value))))
+                              "a name or a list of names"))
+              (timeout (field 'timeout (lambda (value) (and (numberp value) (> value 0))) "a number of seconds")))
+          (when (or (null prompt) (string-blank-p prompt))
+            (error "The request has no prompt"))
+          `(,prompt
+            ,(field 'system #'stringp "text")
+            :quick ,(field 'quick (lambda (value) (eq value t)) "true or false")
+            ,@(and model (list :model model))
+            ;; Null names the model's default, rather than the default variant.
+            ,@(and (assq 'variant request) (list :variant variant))
+            :timeout ,(min (or timeout (car drover-cheap--external-timeout))
+                           (cdr drover-cheap--external-timeout))))))))
+
+(defun drover-cheap--external-answer (directory result)
+  "Write RESULT, of `drover-cheap-generate', as answer.json in DIRECTORY.
+The file is written whole at once, its program never reading half of
+it.  Nothing is written once the program removed DIRECTORY."
+  (let ((object (if-let* ((text (plist-get result :text)))
+                    `((text . ,text) (model . ,(or (plist-get result :model) ""))
+                      ,@(and (stringp (plist-get result :name)) `((name . ,(plist-get result :name)))))
+                  `((failure . ,(or (plist-get result :failure) "failed"))
+                    ,@(and (plist-get result :none) '((none . t)))))))
+    (condition-case err
+        (let* ((coding-system-for-write 'utf-8-unix)
+               (json (json-serialize object))
+               (temporary (make-temp-file (expand-file-name ".answer-" directory) nil ".tmp"
+                                          (if (multibyte-string-p json) json (decode-coding-string json 'utf-8)))))
+          (condition-case err
+              (rename-file temporary (expand-file-name "answer.json" directory) t)
+            (error (ignore-errors (delete-file temporary))
+                   (signal (car err) (cdr err)))))
+      (file-error
+       ;; The program gave up and took its directory away: nobody reads it.
+       (when (file-directory-p directory)
+         (signal (car err) (cdr err)))))))
+
+;;;###autoload
+(defun drover-cheap-external-generate (directory)
+  "Start the request another program left in DIRECTORY, and return at once.
+For a program outside Emacs, through emacsclient, as etc/drover-cheap.mjs
+asks: this host's cheap model, as `drover-cheap-generate' asks it.
+DIRECTORY holds request.json, a JSON object: prompt, the text;
+optionally system, the instructions; quick, true when someone waits
+for the answer; model, \"PROVIDER/ID\"; variant, a name, a list of
+names or null; timeout, seconds, 30 by default, 300 at most.  The
+file is deleted once read, so that what it asks stays no longer on
+disk.  Once the model answered, or the time ran out, answer.json is
+written there, whole at once: an object of text, model and name, or
+of failure, a line, and none, true when no cheap model resolves on
+this host.  A request under way for DIRECTORY is cancelled first.
+
+Return \"started\".  A request that cannot be read signals one line,
+which emacsclient prints, exiting 1.  Nothing shows, nothing asks."
+  (condition-case err
+      (drover-quietly
+        (let* ((directory (file-name-as-directory (expand-file-name directory)))
+               (file (expand-file-name "request.json" directory))
+               (request (unwind-protect (drover-cheap--external-read file)
+                          (when (file-exists-p file)
+                            (delete-file file))))
+               (timeout (plist-get (cddr request) :timeout))
+               (settled nil)
+               (cancel nil)
+               (timer nil))
+          (drover-cheap-external-cancel directory)
+          (cl-labels ((stop ()
+                        (setq settled t)
+                        (when timer
+                          (cancel-timer timer))
+                        (remhash directory drover-cheap--external))
+                      (settle (result)
+                        (unless settled
+                          (stop)
+                          (drover-cheap--external-answer directory result))))
+            (setq timer (run-with-timer timeout nil
+                                        (lambda ()
+                                          (drover-with-reporting "the cheap model for a program"
+                                            (setq timer nil)
+                                            (when cancel
+                                              (funcall cancel))
+                                            (settle (list :failure (format "no answer within %s s" timeout)))))))
+            (puthash directory
+                     (lambda ()
+                       (unless settled
+                         (stop)
+                         (when cancel
+                           (funcall cancel))))
+                     drover-cheap--external)
+            (condition-case err
+                (setq cancel (apply #'drover-cheap-generate (car request) (cadr request)
+                                    (lambda (result)
+                                      (drover-with-reporting "the cheap model for a program"
+                                        (settle result)))
+                                    (cddr request)))
+              (error (stop)
+                     (signal (car err) (cdr err)))))
+          "started"))
+    (error (user-error "%s" (or (drover-bound-line (drover-error-message err) 500) "failed")))))
+
+;;;###autoload
+(defun drover-cheap-external-cancel (directory)
+  "Cancel the request another program left in DIRECTORY, if under way.
+Return \"cancelled\", or \"none\" when none of DIRECTORY is under way.
+No answer is written: the program gave up."
+  (if-let* ((key (file-name-as-directory (expand-file-name directory)))
+            (cancel (gethash key drover-cheap--external)))
+      (progn (funcall cancel) "cancelled")
+    "none"))
 
 ;;;; OpenCode's titles
 
@@ -1243,9 +1521,10 @@ Only the local service reads the file; each host names its own."
     (drover-cheap-title-apply (list :none "off"))))
 
 (defun drover-cheap-unload-function ()
-  "Stop following the integrations of the local service."
+  "Stop following the local service's integrations, and the requests of programs."
   (when (timerp drover-cheap--title-timer)
     (cancel-timer drover-cheap--title-timer))
+  (mapc #'funcall (hash-table-values drover-cheap--external))
   (when drover-cheap--following
     (opencode-events-unregister "integration.updated" #'drover-cheap--integrations-changed)
     (opencode-events-unregister "server.connected" #'drover-cheap--integrations-changed)
