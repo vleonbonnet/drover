@@ -21,15 +21,15 @@
 ;; the user answered, read from the ledger each host's harnesses append
 ;; to: one JSON object a line, in `drover-permissions-directory', a
 ;; file per engine.  An OpenCode line is a request asked, the reply to
-;; one, by its request's identifier, or a call a plugin let pass
-;; unasked; a Claude Code line is a prompt asked, whose answer its
-;; conversation's transcript tells: a refused call's result says the
-;; user did not want to proceed.  The ledger and the transcripts are
-;; read in slices from timers, `drover-slice-delay' apart, only the
-;; lines that may tell parsed.  Each host reads its own, its peers
-;; answering through the protocol as for the prompts the user sent
-;; (`drover-prompts-gather-hosts'); the AI retro reads them through
-;; Anvil's `drover-permissions' tool.
+;; one, by its request's identifier, with what gave it, or a call a
+;; plugin let pass unasked; a Claude Code line is a prompt asked,
+;; whose answer its conversation's transcript tells: a refused call's
+;; result says the user did not want to proceed.  The ledger and the
+;; transcripts are read in slices from timers, `drover-slice-delay'
+;; apart, only the lines that may tell parsed.  Each host reads its
+;; own, its peers answering through the protocol as for the prompts
+;; the user sent (`drover-prompts-gather-hosts'); the AI retro reads
+;; them through Anvil's `drover-permissions' tool.
 
 ;;; Code:
 
@@ -74,12 +74,26 @@ ENGINE.jsonl.1, one JSON object a line."
 (defconst drover-permissions-transcript-bytes (* 64 1024 1024)
   "Bytes of a transcript read at most to learn its answers, its end kept.")
 
-(defconst drover-permissions-replies '("once" "always" "reject" "passed" "allowed" "unknown")
+(defconst drover-permissions-replies
+  '("once" "always" "reject" "batch" "saved" "plugin" "cancelled" "passed" "allowed" "unknown")
   "The replies a prompt may have.
-OpenCode's are once, always and reject; passed is a call a plugin let
-go unasked; Claude Code's are allowed and reject, as its transcript
-tells; unknown, an OpenCode prompt never answered, or a Claude one
-whose call the transcript does not show.")
+OpenCode's are once, always and reject, the user's answer to the
+prompt; batch, rejected with another request of the same step that
+the user rejected; saved, allowed by the approval an always reply to
+another request saved; plugin, a plugin's reply; cancelled, a request
+OpenCode cancelled before anyone answered, as it restarted or its
+session was deleted or moved.  Passed is a call a plugin let go
+unasked.  Claude Code's are allowed and reject, as its transcript
+tells.  Unknown is an OpenCode prompt never answered, or answered in
+a way this drover does not know, or a Claude one whose call the
+transcript does not show.")
+
+(defconst drover-permissions--opencode-causes
+  '(("user" . own) ("batch" . "batch") ("saved" . "saved") ("plugin" . "plugin")
+    ("closed" . "cancelled") ("deleted" . "cancelled") ("moved" . "cancelled"))
+  "The replies OpenCode's causes of a reply stand for, `own' for the user's.
+Its ledger lines tell the cause since OpenCode's permission.replied
+event does; earlier lines tell none, read as the user's.")
 
 ;;;; Reading the ledger
 
@@ -145,8 +159,7 @@ function stopping the reading, after which THEN is not called."
     (dolist (entry entries)
       (when (equal (plist-get entry :event) "replied")
         (when-let* ((request (plist-get entry :request))
-                    (reply (plist-get entry :reply))
-                    ((member reply '("once" "always" "reject"))))
+                    (reply (drover-permissions--opencode-reply entry)))
           (puthash request reply replies))))
     (dolist (entry entries)
       (pcase (plist-get entry :event)
@@ -164,6 +177,17 @@ function stopping the reading, after which THEN is not called."
              (when-let* ((prompt (drover-permissions--make 'opencode entry "passed")))
                (push prompt prompts)))))))
     (nreverse prompts)))
+
+(defun drover-permissions--opencode-reply (entry)
+  "Return the reply OpenCode's ledger ENTRY, a reply, tells, or nil.
+See `drover-permissions-replies'."
+  (let ((reply (plist-get entry :reply))
+        (cause (plist-get entry :cause)))
+    (when (member reply '("once" "always" "reject"))
+      (pcase (if cause (alist-get cause drover-permissions--opencode-causes nil nil #'equal) 'own)
+        ('own reply)
+        ('nil "unknown")
+        (stands stands)))))
 
 (defconst drover-permissions--refused-regexp
   "doesn't want to proceed\\|tool use was rejected\\|user rejected"
