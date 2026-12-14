@@ -75,7 +75,11 @@
         (should (equal (plist-get draft :text) "From the agent"))
         (should (eq (plist-get draft :status) 'draft))
         (should (equal (plist-get draft :to) '(:channel "C1" :thread nil :link nil :dm nil))))
-      ;; The agent changes it: told, it is read again.
+      ;; The agent changes it: told, it is read again, whole, its lines however many.
+      (drover-remote-test-command "draft-revise" :id "s0" :n 1
+                                  :text (mapconcat #'number-to-string (number-sequence 1 500) "\n"))
+      (should (drover-remote-test-wait
+               (lambda () (string-suffix-p "\n500" (plist-get (drover-drafts-get drover-remote-drafts-test-key 1) :text)))))
       (drover-remote-test-command "draft-revise" :id "s0" :n 1 :text "Changed by the agent")
       (should (drover-remote-test-wait
                (lambda () (equal (plist-get (drover-drafts-get drover-remote-drafts-test-key 1) :text)

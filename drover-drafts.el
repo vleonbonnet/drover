@@ -761,6 +761,7 @@ The agent is told once that the user changed what it wrote."
     (unless (equal text (plist-get draft :text))
       (when (string-blank-p text)
         (error "A draft needs a text: discard it instead"))
+      (drover-drafts-check-text (plist-get draft :kind) text)
       (let ((first (eq (plist-get draft :by) 'agent)))
         (drover-drafts--put key number :text text :revision (1+ (plist-get draft :revision)) :by 'user
                             :changed (float-time))

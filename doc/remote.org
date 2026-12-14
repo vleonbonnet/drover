@@ -1271,6 +1271,19 @@ A chain (design.org, Chains) for a session of another host is its host's: the vi
 
 Tests: =drover-schedule-test-hidden-delivery= delivers a prompt a peer scheduled, the frames and windows as they were; =drover-schedule-test-retry-job= retries without asking, sends now only when told, and runs the hook.  =drover-remote-test-jobs= schedules a prompt on the agent with options, once though asked twice, follows the queue, cancels and retries it, and is refused a past time, an unknown session, an empty prompt, an unknown event and an identifier of no known shape.
 
+** Drafts
+
+The phone shows the drafts of a session and acts on them with the requests of [[*Drafts of other hosts' sessions, as built][Drafts of other hosts' sessions]], as another host's Emacs does; nothing more is built for it on drover's side.  Until 2026-12-14 it showed none: a draft written for an OpenCode session on 2026-12-13 could be neither read nor sent from there, and the prompt =send #3= typed there approved nothing.  The client lives in =drover-android=, which this repository does not hold; as of its commit =5d48e89= (=protocol/…/drover/Drafts.kt=, =HostDrafts.kt=, =app/…/ui/drafts/=), it requires the capabilities =drafts=, =draft-files=, =send-user= and =draft-to=:
+
+| To                         | The phone sends                                                                                                                                    | It shows                                                                                                                                   |
+|----------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------|
+| follow the lists           | request =drafts= {=follow=: true} on each connection; request =drafts= {=key=} for a session shown, again as a message =drafts= names it           | the drafts above the items of a session's Items tab, those to send and those that went in the last hour; a card above the prompt for each to send |
+| change one                 | request =drafts-act=, =edit= and =edit-to= as the user saves, =editing= on while the user holds edits not saved and off as they are saved or left | a screen of its own: where it goes and its text, edited; its files, each removed after asking (=remove-file=)                                |
+| decide on one              | =approve=, =unapprove=, =send= (180 s), =discard=; each request with an identifier of its own, the same when asked again                           | its status, how it was approved, its outcome: a Slack permalink it opens, an email's Message-ID it copies, an error                         |
+| approve by a prompt        | every prompt it sends, the action =send=, with =user= true: its prompt bar's, a prompt sent to another session, a hand-off's, a notification's reply | the answer's =data=: "Draft #3 approved", or "Draft #3 not approved: put send #3 alone on the first line"                                  |
+
+What a host tells is bounded as it is read, as a viewer of Emacs bounds it: a text of 4000 lines and its kind's characters at most.  Read access shows the drafts and greys out what acts.  Tests there: =DraftsIT= against drover's test agent (read and followed, edited, recipients changed, a file removed, approved, withdrawn, discarded, sent, an edit held blocking the agent, a prompt approving a draft, one saying more approving nothing, read access refused), =DraftsTest=, =HostDraftsTest=, =DraftViewsTest=, =DraftEditorTest=.
+
 * Mirrors through restarts, and prompts during a turn, as built
 
 Core's Claude Code session "plan-android-drover-client" (=agent-session://core/claude-code/a60cd962-…=), mirrored on Reaver, showed four faults the same day, 2026-11-05.

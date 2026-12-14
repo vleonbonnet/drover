@@ -160,6 +160,9 @@ me's conversation is conv-me; other is a session drover knows."
       ;; The user edits it: told once, and the agent's next change is refused with the text.
       (drover-drafts-edit-text key 1 "Shorter, by me")
       (drover-drafts-edit-text key 1 "Shorter, by me again")
+      ;; Past the limit of its kind: refused.
+      (let ((drover-drafts-text-limits '((slack . 5))))
+        (should (string-match-p "5 at most" (cadr (should-error (drover-drafts-edit-text key 1 "Too long a text"))))))
       (should (equal (seq-count (lambda (text) (string-match-p "The user edited draft #1" text))
                                 (drover-drafts-test-notices))
                      1))

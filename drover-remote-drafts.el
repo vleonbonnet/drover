@@ -172,7 +172,7 @@ OFFSET is how far the clock of the host telling it is ahead."
            (outcome (plist-get value :o)))
       (when (and kind to (natnump number) (> number 0) (stringp text) status)
         (list :id number :kind kind :to to
-              :text (drover-bound-text text 400 (alist-get kind drover-drafts-text-limits 10000))
+              :text (drover-bound-text text 4000 (alist-get kind drover-drafts-text-limits 10000))
               :files (drover-remote-drafts--decode-files (plist-get value :f))
               :status status
               :revision (if (natnump (plist-get value :r)) (plist-get value :r) 1)
