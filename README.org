@@ -494,7 +494,7 @@ Programs outside Emacs ask the cheap model through =etc/drover-cheap.mjs= of dro
     --quick --system 'Describe this JavaScript in a few words.' --timeout 4
 #+end_src
 
-=--json= prints the answer as an object (=text=, =model= and =name=, or =failure=); =--model= and =--variant= name a model and its variant; =--emacsclient=, =-s= and =-f= (=--server-file=, needed on Windows when the program runs without =HOME=) choose the client and the Emacs, as emacsclient takes them. Emacs never waits on the program: it reads the request from a file in a temporary directory of the program's own, deletes it, and writes the answer there once the model answered (=drover-cheap-external-generate=). Each host's programs ask that host's Emacs.
+=--json= prints the answer as an object (=text=, =model= and =name=, or =failure=); =--model= and =--variant= name a model and its variant; =--emacsclient=, =-s= and =-f= (=--server-file=, needed on Windows when the program runs without =HOME=) choose the client and the Emacs, as emacsclient takes them. Emacs never waits on the program: it reads the request from a file in a temporary directory of the program's own, deletes it, and writes the answer there once the model answered (=drover-cheap-external-generate=). Each host's programs ask that host's Emacs. A Node.js program may import the file instead and call =ask(PROMPT, ARGV)=, ARGV the options above, which resolves to the object =--json= prints, without a process of its own.
 
 ** Prompt caches
 

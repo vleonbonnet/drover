@@ -144,6 +144,24 @@ and its standard error."
               (should (= status 0))
               (should (equal (nth 2 (car (read-from-string output)))
                              '(:quick nil :model "openai/gpt-6-luna" :variant nil :timeout 30))))
+            ;; Imported by a Node.js program: the same answer, nothing run on import.
+            (let ((importer (expand-file-name "importer.mjs" directory)))
+              (let ((coding-system-for-write 'utf-8-unix))
+                (with-temp-file importer
+                  (insert (format "import { ask } from %S;\n" (concat "file:///" (string-trim-left (expand-file-name drover-cheap-program-test-program) "/")))
+                          (format "console.log(JSON.stringify(await ask('« titre »', %s)));\n"
+                                  (json-serialize (vconcat common '("--quick"))))
+                          "await ask('x', ['--frobnicate']).catch(error => console.log(error.message.split('\\n')[0]));\n")))
+              (with-temp-buffer
+                (let ((coding-system-for-read 'utf-8))
+                  (should (= (call-process "node" nil t nil importer) 0)))
+                (let ((lines (split-string (buffer-string) "\n" t)))
+                  (should (length= lines 2))
+                  (let ((answer (json-parse-string (car lines) :object-type 'alist)))
+                    (should (equal (alist-get 'model answer) "stub/quick"))
+                    (should (equal (car (read-from-string (alist-get 'text answer)))
+                                   '("« titre »" nil (:quick t :timeout 30)))))
+                  (should (equal (cadr lines) "Unknown argument --frobnicate")))))
             ;; A failure: why, on the standard error, or in the JSON object.
             (pcase-let ((`(,status ,output ,errors) (ask "fail")))
               (should (= status 1))
@@ -174,7 +192,7 @@ and its standard error."
             (should (= (car (ask "x" "--frobnicate")) 2))
             (should (= (car (ask "x" "--timeout" "soon")) 2))
             (should (= (car (ask "x" "--model" "luna")) 2))
-            (should (length= (server 'test--asked) 6)))
+            (should (length= (server 'test--asked) 7)))
         (delete-process process)
         (kill-buffer (process-buffer process))
         (delete-directory directory t)))))
