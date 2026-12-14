@@ -223,13 +223,16 @@ restored after; without the functions of `message-sent-hook' left out."
               (let ((mu4e-compose-context-policy nil))
                 (setq buffer (drover-drafts-mail--buffer draft parent)))
               (with-current-buffer buffer
-                (let ((id (string-trim (or (message-fetch-field "Message-ID") "") "[ \t<]+" "[ \t>]+")))
+                (let ((id (message-fetch-field "Message-ID")))
                   (set-default 'message-sent-hook (seq-difference hook drover-drafts-mail-hooks-left-out))
                   (when (local-variable-p 'message-sent-hook)
                     (setq-local message-sent-hook (seq-difference message-sent-hook drover-drafts-mail-hooks-left-out)))
+                  ;; message makes the Message-ID it generated anew as it sends: the one that went is read after.
+                  (add-hook 'message-sent-hook (lambda () (setq id (message-fetch-field "Message-ID"))) nil t)
                   (message-send-and-exit)
-                  (list :link (and (not (string-empty-p id)) (concat "mu4e:msgid:" id))
-                        :label (format "sent%s" (if context (format " from %s" (mu4e-context-name context)) ""))))))
+                  (let ((id (string-trim (or id "") "[ \t<]+" "[ \t>]+")))
+                    (list :link (and (not (string-empty-p id)) (concat "mu4e:msgid:" id))
+                          :label (format "sent%s" (if context (format " from %s" (mu4e-context-name context)) "")))))))
           (set-default 'message-sent-hook hook)
           (when (buffer-live-p buffer)
             (with-current-buffer buffer
