@@ -3106,7 +3106,7 @@ which the prompt waits behind (see `drover-hold-handed-off')."
 (defun drover-remote--tell-prompt-data (title value)
   "Tell what a prompt of this host's user did on its session TITLE there.
 VALUE is what its owner answered (capability \"send-user\"): the
-drafts it approved, and those it named saying more, which it did not."
+drafts it approved, and those it named asking for more, which it did not."
   (when (plistp value)
     (cl-flet ((numbers (field)
                 (let ((given (plist-get value field)))
@@ -3120,7 +3120,7 @@ drafts it approved, and those it named saying more, which it did not."
         (when approved
           (drover-message "%s of %s approved" (funcall named approved) title))
         (when nearly
-          (drover-message "%s of %s not approved: a prompt approves %s with a first line saying only send %s"
+          (drover-message "%s of %s not approved: its first line asks for more than sending %s; put send %s alone on it"
                           (funcall named nearly) title (if (cdr nearly) "them" "it")
                           (mapconcat (lambda (number) (format "#%d" number)) nearly " and ")))))))
 

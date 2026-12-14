@@ -108,7 +108,7 @@
 (ert-deftest drover-remote-drafts-test-approved-by-a-prompt-here ()
   "A prompt the user wrote here for another host's session approves its drafts there, once.
 What an agent or a schedule submits there approves nothing; a first
-line saying more is told here, approving nothing."
+line asking for a change is told here, approving nothing."
   (drover-remote-drafts-test-with
     (drover-remote-test-command "draft-create" :id "s0" :channel "C1" :text "One")
     (drover-remote-test-command "draft-create" :id "s0" :channel "C1" :text "Two")
@@ -130,9 +130,9 @@ line saying more is told here, approving nothing."
         (should (drover-remote-test-wait (lambda () (seq-some (lambda (line) (string-match-p "\\`Draft #1 of .* approved\\'" line)) told)) 20))
         ;; Saying more: nothing approved there, the user told here.
         (let ((drover-sending-user-prompt t))
-          (drover-backend-call session :send "send #2, and tell me once it went" nil))
+          (drover-backend-call session :send "send #2, but shorter" nil))
         (should (drover-remote-test-wait
-                 (lambda () (seq-some (lambda (line) (string-match-p "\\`Draft #2 of .* not approved: a prompt approves it with a first line saying only send #2" line)) told))
+                 (lambda () (seq-some (lambda (line) (string-match-p "\\`Draft #2 of .* not approved: its first line asks for more than sending it; put send #2 alone on it" line)) told))
                  20))
         (should (equal (nth 1 (cadr (drover-remote-drafts-test-there))) "draft"))))))
 

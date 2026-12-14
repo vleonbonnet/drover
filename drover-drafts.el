@@ -848,7 +848,7 @@ The agent is told when the user discards it."
 ;;;; Approval by a prompt
 
 ;; The user approves drafts by a prompt to the session whose first line
-;; says only that: send #3, post #3 and #4, send, send it, go ahead.  A
+;; begins so: send #3, post #3 and #4, send, send it, go ahead.  A
 ;; prompt naming no draft approves the one draft waiting, and nothing
 ;; when several wait.  A prompt counts wherever the user wrote it:
 ;; drover hears of each through `drover-user-prompt-functions' (see
@@ -865,21 +865,68 @@ The agent is told when the user discards it."
 ;; out too what drover itself submitted for an agent or a schedule.
 ;; And it counts for the drafts as the user saw them: one changed after
 ;; the prompt was sent, or created after, is not what the user approved.
-;; A prompt naming drafts to send and saying more approves nothing,
-;; which the user is told.
+;; A prompt approving drafts may say more on its first line, as in
+;; send #3, and tell me once it went, unless what it says asks for a
+;; change of the draft or sets a condition, as in send #3, but shorter:
+;; that approves nothing, which the user is told.
 
 (defconst drover-drafts--approval-regexp
-  (concat "\\`[ \t]*\\(?:\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?\\(?:[ \t]+now\\)?"
-          "\\(?:[ \t]+\\(#[0-9]+\\(?:[ \t]*\\(?:,\\|&\\|and\\)?[ \t]*#[0-9]+\\)*\\)\\)?"
-          "\\|go[ \t]+ahead\\)[ \t]*[.!]?[ \t]*\\'")
-  "What the first line of a prompt approving drafts says, ignoring case.")
+  (concat "\\`[ \t]*\\(?:\\(\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?\\(?:[ \t]+now\\)?"
+          "\\(?:[ \t]+\\(#[0-9]+\\(?:[ \t]*\\(?:,\\|&\\|and\\)?[ \t]*#[0-9]+\\)*\\)\\(?:[ \t]+now\\)?\\)?\\)"
+          "\\|go[ \t]+ahead\\)")
+  "What begins the first line of a prompt approving drafts, ignoring case.
+Group 1 is a send, group 2 the numbers of the drafts it names.")
 
-(defconst drover-drafts--nearly-regexp
-  (concat "\\`[ \t]*\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?\\(?:[ \t]+now\\)?"
-          "[ \t]+\\(#[0-9]+\\(?:[ \t]*\\(?:,\\|&\\|and\\)?[ \t]*#[0-9]+\\)*\\)"
-          "[ \t]*[,;:.!-]?[ \t]*[^ \t]")
-  "What begins the first line of a prompt naming drafts to send, then saying more.
-Ignoring case.  Such a line approves nothing.")
+(defconst drover-drafts--approval-more-regexp
+  "\\`[ \t]*\\(?:[,;:.!]+\\|-+\\|—\\|\\(?:and\\|then\\)[ \t]\\)"
+  "What parts a send from what the first line of its prompt says after it.")
+
+(defcustom drover-drafts-approval-blocked-words
+  '("but" "except" "unless" "instead" "however" "only" "if" "first" "before" "wait" "hold"
+    "not" "no" "never" "without" "don't" "dont" "change" "edit" "fix" "correct" "rewrite"
+    "reword" "rephrase" "shorten" "shorter" "longer" "add" "remove" "drop" "replace" "update"
+    "include" "attach" "cc" "bcc")
+  "Words that keep a send followed by more from approving drafts.
+Said after send #3 on the first line of a prompt, as in send #3, but
+shorter, one asks for a change of the draft or sets a condition on
+sending it, which the agent cannot do to a draft approved: the user
+approves it again once it is as wanted.  Matched as whole words,
+ignoring case."
+  :type '(repeat string)
+  :group 'drover)
+
+(defun drover-drafts--approval (text)
+  "Return how the first line of TEXT, a prompt, reads as an approval, or nil.
+Nil when it begins with none; else (VERDICT . NAMED): VERDICT is
+`approves' or `nearly', NAMED the numbers of the drafts it names, or
+`one' for none, which approves the one draft waiting.  A send, or go
+ahead, alone on the line approves.  A send followed by more, after a
+comma, a stop, a dash, and or then, approves too, as in send #3, and
+tell me once it went, unless the rest holds one of
+`drover-drafts-approval-blocked-words'; so does nothing else saying
+more, such as send #3 to Ann."
+  (when (stringp text)
+    (let ((line (car (split-string text "\n")))
+          (case-fold-search t))
+      (when (string-match drover-drafts--approval-regexp line)
+        (let* ((send (match-beginning 1))
+               (numbers (match-string 2 line))
+               (rest (substring line (match-end 0)))
+               (named (if numbers (drover-drafts--numbers numbers) 'one)))
+          (cons (cond ((string-match-p "\\`[ \t]*[.!]?[ \t]*\\'" rest) 'approves)
+                      ((and send (string-match drover-drafts--approval-more-regexp rest)
+                            (not (drover-drafts--blocked-p (substring rest (match-end 0)))))
+                       'approves)
+                      (t 'nearly))
+                named))))))
+
+(defun drover-drafts--blocked-p (rest)
+  "Return non-nil when REST holds a word of `drover-drafts-approval-blocked-words'."
+  (let ((case-fold-search t))
+    (string-match-p (concat "\\(?:\\`\\|[^[:alnum:]']\\)"
+                            (regexp-opt drover-drafts-approval-blocked-words t)
+                            "\\(?:\\'\\|[^[:alnum:]']\\)")
+                    rest)))
 
 (defun drover-drafts--numbers (words)
   "Return the numbers WORDS name, such as #3, #5 & #6."
@@ -889,25 +936,18 @@ Ignoring case.  Such a line approves nothing.")
 
 (defun drover-drafts-prompt-approves (text)
   "Return what TEXT, a prompt, approves: a list of draft numbers, `one', or nil.
-`one' for a prompt naming no draft, which approves the one waiting."
-  (when (stringp text)
-    (let ((line (car (split-string text "\n")))
-          (case-fold-search t))
-      (when (string-match drover-drafts--approval-regexp line)
-        (if-let* ((numbers (match-string 1 line)))
-            (drover-drafts--numbers numbers)
-          'one)))))
+`one' for a prompt naming no draft, which approves the one waiting.
+See `drover-drafts--approval'."
+  (let ((approval (drover-drafts--approval text)))
+    (and (eq (car approval) 'approves) (cdr approval))))
 
 (defun drover-drafts-prompt-nearly (text)
   "Return the drafts TEXT, a prompt, names to send without approving them, or nil.
-Its first line begins as an approval naming them, such as send #3, then
-says more, as in send #3, and tell me once it went: such a line
-approves nothing."
-  (when (and (stringp text) (not (drover-drafts-prompt-approves text)))
-    (let ((line (car (split-string text "\n")))
-          (case-fold-search t))
-      (when (string-match drover-drafts--nearly-regexp line)
-        (drover-drafts--numbers (match-string 1 line))))))
+Its first line begins with a send naming them, such as send #3, then
+asks for more than sending them, as in send #3, but shorter, or send #3
+to Ann: such a line approves nothing."
+  (let ((approval (drover-drafts--approval text)))
+    (and (eq (car approval) 'nearly) (listp (cdr approval)) (cdr approval))))
 
 (defconst drover-drafts-known-keep 300
   "Seconds drover remembers a prompt it noted without an identifier.")
@@ -981,7 +1021,7 @@ and saying more approves nothing, which the user is told.  Return
       (when (and id (not approved))
         (drover-drafts--save))
       (when nearly
-        (drover-message "%s not approved: a prompt approves %s with a first line saying only send %s"
+        (drover-message "%s not approved: its first line asks for more than sending %s; put send %s alone on it"
                         (drover-drafts--numbers-text nearly)
                         (if (cdr nearly) "them" "it")
                         (mapconcat (lambda (number) (format "#%d" number)) nearly " and ")))
@@ -1134,7 +1174,7 @@ See `drover-drafts-send'."
      ((drover-drafts--refusal draft t)
       (funcall callback (list :failure (drover-drafts--refusal draft t))))
      ((and (eq by 'agent) (not (eq (plist-get draft :status) 'approved)))
-      (funcall callback (list :failure (format "The user has not approved draft #%d.  The user approves it in Emacs or on the phone, or by a prompt whose first line says only send #%d: ask, then end your turn" number number))))
+      (funcall callback (list :failure (format "The user has not approved draft #%d.  The user approves it in Emacs or on the phone, or by a prompt whose first line begins with send #%d and asks no change of it: ask, then end your turn" number number))))
      (t
       (drover-run-hook-reporting 'drover-drafts-before-send-functions key number)
       (setq draft (drover-drafts--put key number :status 'sending :error nil

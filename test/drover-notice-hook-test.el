@@ -257,9 +257,11 @@ SESSION is the tests' by default.  Return the file."
 ;;;; Prompts approving drafts
 
 (ert-deftest drover-notice-hook-test-approvals-noted ()
-  "A prompt whose first line approves drafts is written down for drover, with no notice pending too."
+  "A prompt whose first line may approve drafts is written down for drover, with no notice pending too.
+Drover decides what it approves, as it does of a prompt typed anywhere."
   (drover-notice-hook-test-with
-    (dolist (prompt '("send #3\nand thanks" "Write it shorter" "go ahead"))
+    (dolist (prompt '("send #3\nand thanks" "Write it shorter" "go ahead" "send #4, and tell me once it went"
+                      "sending it later"))
       (should (equal (car (drover-notice-hook-test-run
                            (drover-notice-hook-test-input "UserPromptSubmit" (cons 'prompt prompt))
                            directory))
@@ -269,7 +271,8 @@ SESSION is the tests' by default.  Return the file."
     (let* ((file (expand-file-name (concat "prompts/" drover-notice-hook-test-session ".jsonl") directory))
            (lines (with-temp-buffer (insert-file-contents file) (split-string (buffer-string) "\n" t)))
            (entries (mapcar (lambda (line) (json-parse-string line :object-type 'plist)) lines)))
-      (should (equal (mapcar (lambda (entry) (plist-get entry :prompt)) entries) '("send #3" "go ahead")))
+      (should (equal (mapcar (lambda (entry) (plist-get entry :prompt)) entries)
+                     '("send #3" "go ahead" "send #4, and tell me once it went")))
       (should (seq-every-p (lambda (entry) (> (plist-get entry :at) 1.7e9)) entries))
       ;; Beside the notices, where drover reads them.
       (let ((drover-state-directory directory))

@@ -17,11 +17,12 @@
 // a subagent, whose input holds agent_id, returns nothing: the notice
 // is the conversation's.
 //
-// On UserPromptSubmit, a prompt whose first line approves drafts of
-// messages (send #3, post #3 and #4, send, go ahead) is written down,
-// with its time, as a line of DIRECTORY/prompts/SESSION_ID.jsonl:
-// drover, which never sees what is typed in a terminal, reads it
-// before acting on a draft (see drover-drafts.el).
+// On UserPromptSubmit, a prompt whose first line may approve drafts of
+// messages (send #3, post #3 and #4, send, go ahead, send #3, and tell
+// me once it went) is written down, with its time, as a line of
+// DIRECTORY/prompts/SESSION_ID.jsonl: drover, which never sees what is
+// typed in a terminal, reads it before acting on a draft, and decides
+// what it approves (see drover-drafts.el).
 //
 // It never fails the session: whatever goes wrong, it prints nothing
 // and exits 0.  It needs Node.js alone.
@@ -56,11 +57,11 @@ function nativeDirectory(name, platform = process.platform) {
   return directory;
 }
 
-// What the first line of a prompt approving drafts says, as
-// `drover-drafts--approval-regexp' reads it.
-const APPROVAL = /^[ \t]*(?:(?:send|post)(?:[ \t]+(?:it|them|both))?(?:[ \t]+now)?(?:[ \t]+#[0-9]+(?:[ \t]*(?:,|&|and)?[ \t]*#[0-9]+)*)?|go[ \t]+ahead)[ \t]*[.!]?[ \t]*$/i;
+// What begins the first line of a prompt that may approve drafts, as
+// `drover-drafts--approval-regexp' begins: drover reads the rest.
+const APPROVAL = /^[ \t]*(?:send|post|go[ \t]+ahead)(?![A-Za-z])/i;
 
-// Write PROMPT down for drover when its first line approves drafts.
+// Write PROMPT down for drover when its first line may approve drafts.
 function noteApproval(directory, session, prompt) {
   if (typeof prompt !== 'string') return;
   const line = prompt.split(/\r?\n/)[0];

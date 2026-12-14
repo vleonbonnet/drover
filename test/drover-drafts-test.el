@@ -190,16 +190,33 @@ me's conversation is conv-me; other is a session drover knows."
 ;;;; Approval by a prompt
 
 (ert-deftest drover-drafts-test-prompt-grammar ()
-  "A prompt approves drafts when its first line says only that."
+  "A prompt approves drafts when its first line begins so, and asks no change of them."
   (should (equal (drover-drafts-prompt-approves "send #3") '(3)))
   (should (equal (drover-drafts-prompt-approves "Post #3 and #4.") '(3 4)))
   (should (equal (drover-drafts-prompt-approves "send #3, #5 & #6\nthen stop") '(3 5 6)))
+  (should (equal (drover-drafts-prompt-approves "send #3 now") '(3)))
   (should (eq (drover-drafts-prompt-approves "send") 'one))
   (should (eq (drover-drafts-prompt-approves "send it now!") 'one))
   (should (eq (drover-drafts-prompt-approves "Go ahead") 'one))
+  ;; Saying more, of no change: approved.
+  (should (equal (drover-drafts-prompt-approves "send #3, confirm once it's send that the attachement made it") '(3)))
+  (should (equal (drover-drafts-prompt-approves "send #3 and tell me once it went") '(3)))
+  (should (equal (drover-drafts-prompt-approves "Post #3 & #4; then stop") '(3 4)))
+  (should (equal (drover-drafts-prompt-approves "send #3 - thanks") '(3)))
+  (should (eq (drover-drafts-prompt-approves "send it, then open the PR") 'one))
+  ;; A change asked, a condition set, more said with no stop: nothing.
   (should-not (drover-drafts-prompt-approves "send #3 but shorter"))
+  (should-not (drover-drafts-prompt-approves "send #3, but shorter"))
+  (should-not (drover-drafts-prompt-approves "send #3, cc Bob"))
+  (should-not (drover-drafts-prompt-approves "send #3 and add the logs"))
+  (should-not (drover-drafts-prompt-approves "send #3, if Ann agrees"))
+  (should-not (drover-drafts-prompt-approves "send #3, don't forget the link"))
+  (should-not (drover-drafts-prompt-approves "send #3 to Ann"))
   (should-not (drover-drafts-prompt-approves "send it to Ann"))
-  (should-not (drover-drafts-prompt-approves "don't send")))
+  (should-not (drover-drafts-prompt-approves "sending it later"))
+  (should-not (drover-drafts-prompt-approves "don't send"))
+  ;; Go ahead says no send: more after it approves nothing.
+  (should-not (drover-drafts-prompt-approves "go ahead and run the tests")))
 
 (ert-deftest drover-drafts-test-approved-by-prompt ()
   "The user's prompt approves the drafts it names; what drover submits for an agent does not."
@@ -264,24 +281,28 @@ me's conversation is conv-me; other is a session drover knows."
       (should (eq (plist-get (drover-drafts-get key 1) :status) 'draft)))))
 
 (ert-deftest drover-drafts-test-prompt-nearly ()
-  "A first line naming drafts to send and saying more approves nothing, which the user is told."
-  (should (equal (drover-drafts-prompt-nearly "send #3, confirm once it's sent that the attachment made it") '(3)))
-  (should (equal (drover-drafts-prompt-nearly "Post #3 and #4 then stop") '(3 4)))
-  (should (equal (drover-drafts-prompt-nearly "send #3 but shorter") '(3)))
+  "A first line naming drafts to send and asking for more approves nothing, which the user is told."
+  (should (equal (drover-drafts-prompt-nearly "send #3, but shorter") '(3)))
+  (should (equal (drover-drafts-prompt-nearly "Post #3 and #4 instead of #2") '(3 4)))
+  (should (equal (drover-drafts-prompt-nearly "send #3 to Ann") '(3)))
   (should-not (drover-drafts-prompt-nearly "send #3"))
-  (should-not (drover-drafts-prompt-nearly "send #3."))
+  (should-not (drover-drafts-prompt-nearly "send #3, confirm once it's sent that the attachment made it"))
   (should-not (drover-drafts-prompt-nearly "send it to Ann"))
   (should-not (drover-drafts-prompt-nearly "sending #3 later"))
   (drover-drafts-test-with
+    (drover-drafts-test-create)
     (drover-drafts-test-create)
     (let ((key (drover-drafts-test-me))
           (told nil))
       (cl-letf (((symbol-function 'drover-message)
                  (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) told))))
-        (should (equal (drover-note-user-prompt key "send #1, and tell me once it went" (+ (float-time) 1))
-                       '(:approved nil :nearly (1)))))
+        (should (equal (drover-note-user-prompt key "send #1, but in French" (+ (float-time) 1))
+                       '(:approved nil :nearly (1))))
+        (should (equal (drover-note-user-prompt key "send #2, and tell me once it went" (+ (float-time) 1))
+                       '(:approved (2) :nearly nil))))
       (should (eq (plist-get (drover-drafts-get key 1) :status) 'draft))
-      (should (equal told '("Draft #1 not approved: a prompt approves it with a first line saying only send #1"))))))
+      (should (eq (plist-get (drover-drafts-get key 2) :status) 'approved))
+      (should (equal told '("Draft #1 not approved: its first line asks for more than sending it; put send #1 alone on it"))))))
 
 (ert-deftest drover-drafts-test-prompt-counts-once ()
   "A prompt counts once, by its identifier, and for the drafts as the user saw them."
