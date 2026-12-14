@@ -72,7 +72,7 @@
 (require 'drover-stall)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 51))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -369,7 +369,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
     "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
-    "draft-files")
+    "draft-files" "send-user" "draft-to")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -545,7 +545,12 @@ run's turn cost (request `routines', see `drover-routines'), and sends
 them; \"draft-files\": the drafts it tells name the files each carries,
 it removes one for the peer's user (`drafts-act' `remove-file'), and a
 draft it sends from here, or has a peer send, carries its files' bytes
-\(`draft-deliver').  Told with them,
+\(`draft-deliver'); \"send-user\": a prompt the peer's user wrote (an action
+`send' with :user true) counts as the user's here, as if typed here:
+it approves the drafts its first line names, and the answer tells, by
+session, those it approved and those it named saying more (:data, of
+:approved and :nearly); \"draft-to\": it changes where a draft goes
+for the peer's user (`drafts-act' `edit-to').  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -3080,8 +3085,9 @@ which the prompt waits behind (see `drover-hold-handed-off')."
         (drover-remote--act name "send" session
                             (append (list :text (substring-no-properties text))
                                     (and pending (list :pending (symbol-name pending)))
+                                    (and drover-sending-user-prompt (list :user t))
                                     (drover-remote--attachment-args name attachments title))
-                            (lambda (&optional queued)
+                            (lambda (&optional queued value)
                               (funcall release (not waited))
                               (cond
                                (waited
@@ -3089,12 +3095,34 @@ which the prompt waits behind (see `drover-hold-handed-off')."
                                                 title label))
                                (queued
                                 (drover-message "%s on %s queued the prompt: %s" title label queued))
-                               (t (drover-message "%s took the prompt" title))))
+                               (t (drover-message "%s took the prompt" title)))
+                              (drover-remote--tell-prompt-data title value))
                             (lambda (message)
                               (funcall release nil)
                               (drover-warn "%s did not take the prompt: %s; it is in the kill ring"
                                            title message))
                             (lambda () (setq waited t)))))))
+
+(defun drover-remote--tell-prompt-data (title value)
+  "Tell what a prompt of this host's user did on its session TITLE there.
+VALUE is what its owner answered (capability \"send-user\"): the
+drafts it approved, and those it named saying more, which it did not."
+  (when (plistp value)
+    (cl-flet ((numbers (field)
+                (let ((given (plist-get value field)))
+                  (and (vectorp given)
+                       (seq-take (seq-filter #'natnump (append given nil)) 16)))))
+      (let ((approved (numbers :approved))
+            (nearly (numbers :nearly))
+            (named (lambda (numbers)
+                     (format "Draft%s %s" (if (cdr numbers) "s" "")
+                             (mapconcat (lambda (number) (format "#%d" number)) numbers " and ")))))
+        (when approved
+          (drover-message "%s of %s approved" (funcall named approved) title))
+        (when nearly
+          (drover-message "%s of %s not approved: a prompt approves %s with a first line saying only send %s"
+                          (funcall named nearly) title (if (cdr nearly) "them" "it")
+                          (mapconcat (lambda (number) (format "#%d" number)) nearly " and ")))))))
 
 ;;;;; Files a prompt carries
 
@@ -3808,6 +3836,8 @@ A string tells why they do not fit."
                                           text))
                             (and (stringp pending) (list :pending (intern pending)))
                             (and files (list :files files))
+                            ;; The peer's user wrote it: it counts as typed here.
+                            (and (eq (plist-get args :user) t) (list :user t))
                             options)))))
       ("options" (drover-remote--check-options args t))
       ("fork" (let ((title (plist-get args :title)))
@@ -4088,10 +4118,17 @@ Nothing shows a window nor asks."
 As `drover-remote--perform' sends one, SETTLE told WAITS, non-nil when
 the prompt goes while RECORD waits on a request of the user's, which it
 then waits behind.  Its options apply first; a session that cannot take
-it now has it queued (see `drover-remote--queue-prompt')."
-  (cl-flet ((else (message) (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused"))))
+it now has it queued (see `drover-remote--queue-prompt').  A prompt the
+peer's user wrote (:user) counts as typed here (see
+`drover-note-user-prompt'), as it goes or is queued: what it did, such
+as the drafts it approved, goes back to the peer as the session's data."
+  (cl-flet ((else (message) (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused")))
+            (users () (and (plist-get args :user)
+                           (drover-remote--user-prompt-data
+                            (drover-note-user-prompt (drover--conversation-key record) (plist-get args :text))))))
     (let* ((options (or (plist-get args :agent) (plist-get args :model) (plist-get args :variant)))
-           (sent (lambda (&rest _) (funcall settle t nil waits)))
+           (data nil)
+           (sent (lambda (&rest _) (funcall settle t nil waits data)))
            (closed (and (drover-session-archived-p record)
                         (not (drover-archived-takes-prompt-p record :submit))))
            ;; Its files go as its backend's attachments, or named in the text.
@@ -4115,10 +4152,25 @@ it now has it queued (see `drover-remote--queue-prompt')."
         (else "it takes no prompt from another host"))
        (closed (else "it is archived, and its front end takes no prompt without its buffer"))
        ((stringp queued) (else queued))
-       (queued (funcall settle 'queued (cdr queued) waits))
-       ((not options) (funcall submit))
+       (queued
+        (setq data (users))
+        (funcall settle 'queued (cdr queued) waits data))
+       ((not options)
+        (setq data (users))
+        (funcall submit))
        ;; Its options first, as the prompt applies them before sending.
-       (t (drover-remote--apply-options record args (lambda (_ok &optional _message) (funcall submit))))))))
+       (t
+        (setq data (users))
+        (drover-remote--apply-options record args (lambda (_ok &optional _message) (funcall submit))))))))
+
+(defun drover-remote--user-prompt-data (done)
+  "Return what a prompt of the peer's user did here, DONE, as it travels, or nil.
+DONE is as `drover-note-user-prompt' returns it: the drafts the prompt
+approved and those it named without approving them, by number."
+  (let ((approved (plist-get done :approved))
+        (nearly (plist-get done :nearly)))
+    (when (or approved nearly)
+      (list :approved (vconcat approved) :nearly (vconcat nearly)))))
 
 (defun drover-remote--run (state)
   "Perform for a slice the actions of STATE's tasks, and come back for the rest.
@@ -4161,7 +4213,7 @@ all its sessions settled, or failed past its deadline."
                                   (when-let* (((and ok waits))
                                               (told (plist-get task :waits)))
                                     (aset told index t))
-                                  (when-let* (((and (eq ok t) data))
+                                  (when-let* (((and ok data))
                                               (returned (plist-get task :data)))
                                     (aset returned index data))
                                   (plist-put task :left (1- (plist-get task :left))))

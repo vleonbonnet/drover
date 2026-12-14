@@ -2414,6 +2414,7 @@ In FACE, dimmed by default."
 (declare-function drover-drafts-approve-toggle "drover-drafts" ())
 (declare-function drover-drafts-discard-at-point "drover-drafts" ())
 (declare-function drover-drafts-remove-file-at-point "drover-drafts" ())
+(declare-function drover-drafts-edit-recipients "drover-drafts" ())
 (declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
 (defvar drover-drafts-at-point-function)
 (defvar drover-drafts-files-count)
@@ -3146,6 +3147,7 @@ than the click it starts with, as in the sidebar."
   "C-c '" #'drover-drafts-edit
   "C-c C-k" #'drover-drafts-discard-at-point
   "C-c C-d" #'drover-drafts-remove-file-at-point
+  "C-c C-t" #'drover-drafts-edit-recipients
   "t" #'drover-items-work-through
   "q" #'drover-items-quit
   "*" #'drover-items

@@ -36,10 +36,12 @@
 ;; user sends it from Emacs at once (`drover-drafts-send-now', C-c
 ;; C-c), the session told how it went as a notice; or approves it alone
 ;; (`drover-drafts-approve', C-c C-a), or by a prompt of the session
-;; such as send #3, and the agent sends it with drover-draft-send,
-;; which refuses a draft not approved.  Either way the text sent is the
-;; draft as it stands then, the user's edits included, and its files
-;; hold what they held when attached, else it does not go.
+;; such as send #3, wherever the user wrote it, and the agent sends it
+;; with drover-draft-send, which refuses a draft not approved.  Either
+;; way the text sent is the draft as it stands then, the user's edits
+;; included, and its files hold what they held when attached, else it
+;; does not go.  The user changes where a draft goes too
+;; (`drover-drafts-edit-recipients', C-c C-t).
 ;;
 ;; A draft is sent by the host its kind goes from (`drover-drafts-hosts'):
 ;; a Slack message from the host whose Slack works, through that host's
@@ -59,7 +61,7 @@
 (require 'drover-ui)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 50))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 51))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-drafts-list "drover-remote-drafts" (key))
@@ -176,6 +178,12 @@ prompt do (see `drover-remote-attachment-limit').")
 (defconst drover-drafts--version 1
   "The version of the format of `drover-drafts-file'.")
 
+(defconst drover-drafts-prompts-kept 64
+  "Identifiers of prompts a list keeps at most, those that named its drafts last.
+A prompt whose source tells its identifier, as OpenCode's service does,
+counts once: told again, as a source catching up tells it, it is
+known.")
+
 (defvar drover-drafts-changed-hook nil
   "Abnormal hook run with a key of drafts and a number, once they changed.
 The key is that of a list of drafts, as `drover-drafts--key' gives it;
@@ -191,7 +199,9 @@ Front ends holding edits of the draft not kept yet keep them now.")
 ;; A list is a plist: :key, the key of its conversation (see
 ;; `drover--conversation-key'); :title, its session's as last set;
 ;; :next, the number its next draft takes; :drafts, oldest first;
-;; :updated.  A draft is a plist: :id, its number; :kind; :to, where it
+;; :prompts, the identifiers of the prompts that approved its drafts or
+;; named them, newest first, so that none counts twice; :updated.  A
+;; draft is a plist: :id, its number; :kind; :to, where it
 ;; goes, a plist of its kind (`drover-drafts--to-p'); :text; :files,
 ;; the files it carries, each a plist: :path, absolute on the host
 ;; keeping the draft, :name, :size, and :digest, the SHA-256 of what
@@ -202,7 +212,10 @@ Front ends holding edits of the draft not kept yet keep them now.")
 ;; created it; :host, the host it is sent from, nil for this one;
 ;; :approved, when the user approved it; :approval, how, `user' or
 ;; `prompt'; :outcome, (:link LINK :label LABEL) once sent; :error, why
-;; it did not go last; :created, :updated, :sent.
+;; it did not go last; :created, :changed, when what it says, where it
+;; goes or the files it carries changed last, or its approval was
+;; withdrawn, which a prompt sent before does not approve; :updated,
+;; :sent.
 ;;
 ;; The list of a session of another host is that host's to keep: this
 ;; host holds the one it told last, in memory, by the session's own key
@@ -280,7 +293,13 @@ As the file keeps it."
        (natnump (plist-get draft :revision))
        (memq (plist-get draft :by) '(agent user))
        (drover-drafts--text-p (plist-get draft :host) 200)
-       (numberp (plist-get draft :created))))
+       (numberp (plist-get draft :created))
+       (or (null (plist-get draft :changed)) (numberp (plist-get draft :changed)))))
+
+(defun drover-drafts--changed-at (draft)
+  "Return when what DRAFT says, where it goes or what it carries changed last.
+Or its approval was withdrawn: a prompt sent before approves nothing of it."
+  (or (plist-get draft :changed) (plist-get draft :created)))
 
 (defun drover-drafts--list-in (entry)
   "Return the list ENTRY, as read from the file, its drafts checked, or nil.
@@ -291,13 +310,18 @@ error saying it may have gone."
              (natnump (plist-get entry :next))
              (proper-list-p (plist-get entry :drafts))
              (numberp (plist-get entry :updated)))
-    (plist-put (copy-sequence entry) :drafts
-               (mapcar (lambda (draft)
-                         (if (eq (plist-get draft :status) 'sending)
-                             (plist-put (plist-put (copy-sequence draft) :status 'approved)
-                                        :error "Emacs stopped while it was being sent: look whether it went before sending it again")
-                           draft))
-                       (seq-filter #'drover-drafts--draft-p (plist-get entry :drafts))))))
+    (plist-put (plist-put (copy-sequence entry) :drafts
+                          (mapcar (lambda (draft)
+                                    (if (eq (plist-get draft :status) 'sending)
+                                        (plist-put (plist-put (copy-sequence draft) :status 'approved)
+                                                   :error "Emacs stopped while it was being sent: look whether it went before sending it again")
+                                      draft))
+                                  (seq-filter #'drover-drafts--draft-p (plist-get entry :drafts))))
+               :prompts (let ((prompts (plist-get entry :prompts)))
+                          (and (proper-list-p prompts)
+                               (seq-take (seq-filter (lambda (id) (and (stringp id) (drover-drafts--text-p id 200)))
+                                                     prompts)
+                                         drover-drafts-prompts-kept))))))
 
 (defun drover-drafts-load ()
   "Read the lists of drafts, once, and return the table.
@@ -470,6 +494,7 @@ joined by commas."
                (delq nil (list (and (plist-get to :reply) "reply to all")
                                (and (plist-get to :to) (concat "to " (plist-get to :to)))
                                (and (plist-get to :cc) (concat "cc " (plist-get to :cc)))
+                               (and (plist-get to :bcc) (concat "bcc " (plist-get to :bcc)))
                                (and (plist-get to :subject) (format "“%s”" (plist-get to :subject)))))
                ", ")))))
 
@@ -660,7 +685,7 @@ SESSION is the agent's.  TO is as `drover-drafts-check-to' returns it, TEXT as
          (now (float-time))
          (draft (list :id number :kind kind :to to :text text :files files :status 'draft
                       :revision 1 :by 'agent :seen 1 :origin (drover-drafts-origin text)
-                      :host (drover-drafts--sending-host kind) :created now :updated now)))
+                      :host (drover-drafts--sending-host kind) :created now :changed now :updated now)))
     (setq list (plist-put list :next (1+ number)))
     (setq list (plist-put list :title (drover-bound-line (format "%s" (drover-session-display-title session)) 200)))
     (setq list (plist-put list :drafts (append (plist-get list :drafts) (list draft))))
@@ -708,7 +733,7 @@ files, which the agent reads as it is refused.  Return the draft."
       (prog1 (drover-drafts--put key number
                                  :to (or to (plist-get draft :to)) :text (or text (plist-get draft :text))
                                  :files (cond ((eq files 'none) nil) (files) (t (plist-get draft :files)))
-                                 :revision revision :seen revision :by 'agent :error nil)
+                                 :revision revision :seen revision :by 'agent :error nil :changed (float-time))
         (drover-drafts--changed key number)))))
 
 (defun drover-drafts-seen (key numbers)
@@ -736,8 +761,10 @@ The agent is told once that the user changed what it wrote."
     (unless (equal text (plist-get draft :text))
       (when (string-blank-p text)
         (error "A draft needs a text: discard it instead"))
+      (drover-drafts-check-text (plist-get draft :kind) text)
       (let ((first (eq (plist-get draft :by) 'agent)))
-        (drover-drafts--put key number :text text :revision (1+ (plist-get draft :revision)) :by 'user)
+        (drover-drafts--put key number :text text :revision (1+ (plist-get draft :revision)) :by 'user
+                            :changed (float-time))
         (drover-drafts--changed key number)
         (when first
           (drover-drafts--tell key "The user edited draft #%d. Read it with drover-draft-get before you change or send it." number))))
@@ -753,11 +780,38 @@ the file left out.  The agent is told."
     (let ((file (or (seq-find (lambda (file) (equal (plist-get file :path) path)) (plist-get draft :files))
                     (error "Draft #%d carries no file %s" number path))))
       (drover-drafts--put key number :files (remove file (plist-get draft :files))
-                          :revision (1+ (plist-get draft :revision)) :by 'user)
+                          :revision (1+ (plist-get draft :revision)) :by 'user :changed (float-time))
       (drover-drafts--changed key number)
       (drover-drafts--tell key "The user removed the file %s from draft #%d. Read it with drover-draft-get before you change or send it."
                            path number))
     (drover-drafts-get key number)))
+
+(defun drover-drafts-edit-to (key number given)
+  "Have the draft NUMBER of KEY go where GIVEN says, the user's change.
+GIVEN is as `drover-drafts-check-to' reads it: for a Slack message, its
+:link, or its :channel and :thread; for an email, its :to, :cc, :bcc
+and :subject, the message it replies to and the address it goes from
+staying.  The user changes a draft until it went; one approved stays
+approved.  The agent is told."
+  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+    (unless (memq (plist-get draft :status) '(draft approved))
+      (error "Draft #%d was %s: it is not changed" number (plist-get draft :status)))
+    (let* ((kind (plist-get draft :kind))
+           (old (plist-get draft :to))
+           (to (drover-drafts-check-to
+                kind (pcase kind
+                       ('email (list :to (plist-get given :to) :cc (plist-get given :cc)
+                                     :bcc (plist-get given :bcc) :subject (plist-get given :subject)
+                                     :reply (plist-get old :reply) :from (plist-get old :from)))
+                       (_ (list :link (plist-get given :link) :channel (plist-get given :channel)
+                                :thread (plist-get given :thread)))))))
+      (unless (equal to old)
+        (drover-drafts--put key number :to to :revision (1+ (plist-get draft :revision)) :by 'user
+                            :changed (float-time))
+        (drover-drafts--changed key number)
+        (drover-drafts--tell key "The user changed where draft #%d goes: %s. Read it with drover-draft-get before you change or send it."
+                             number (drover-drafts-to-text (drover-drafts-get key number))))
+      (drover-drafts-get key number))))
 
 (defun drover-drafts-approve (key number on &optional how)
   "Approve the draft NUMBER of KEY when ON, else withdraw the approval.
@@ -768,8 +822,10 @@ given or withdrawn in Emacs."
     (unless (memq (plist-get draft :status) '(draft approved))
       (error "Draft #%d was %s" number (plist-get draft :status)))
     (unless (eq (eq (plist-get draft :status) 'approved) (and on t))
-      (drover-drafts--put key number :status (if on 'approved 'draft)
-                          :approved (and on (float-time)) :approval (and on (or how 'user)))
+      (apply #'drover-drafts--put key number :status (if on 'approved 'draft)
+             :approved (and on (float-time)) :approval (and on (or how 'user))
+             ;; Withdrawn: a prompt sent before approves it no more.
+             (and (not on) (list :changed (float-time))))
       (drover-drafts--changed key number)
       (unless (eq how 'prompt)
         (if on
@@ -794,19 +850,42 @@ The agent is told when the user discards it."
 ;; The user approves drafts by a prompt to the session whose first line
 ;; says only that: send #3, post #3 and #4, send, send it, go ahead.  A
 ;; prompt naming no draft approves the one draft waiting, and nothing
-;; when several wait.  Emacs sees the prompts the user sends from
-;; drover's prompt and the front ends' buffers (`drover-sent-text-functions');
-;; those typed in Claude Code's terminal reach drover through its hook
+;; when several wait.  A prompt counts wherever the user wrote it:
+;; drover hears of each through `drover-user-prompt-functions' (see
+;; `drover-note-user-prompt'), from drover's prompt and the front ends'
+;; buffers, the prompt or the mirror of another host or of the phone,
+;; and OpenCode's other clients, which its service tells of.  Those
+;; typed in Claude Code's terminal reach drover through its hook
 ;; (etc/drover-notice-hook.mjs), which writes them down, and drover
-;; reads them before acting on a draft (`drover-drafts--take-prompts').
-;; A prompt drover itself submitted for an agent or a schedule is no
-;; approval (`drover-drafts--submitted').
+;; reads them before acting on a draft, as it reads those a backend
+;; tells it missed (`drover-drafts-catch-up').
+;;
+;; Each prompt counts once: by its identifier, where its source tells
+;; one; else as drover notes it (`drover-drafts--known'), which leaves
+;; out too what drover itself submitted for an agent or a schedule.
+;; And it counts for the drafts as the user saw them: one changed after
+;; the prompt was sent, or created after, is not what the user approved.
+;; A prompt naming drafts to send and saying more approves nothing,
+;; which the user is told.
 
 (defconst drover-drafts--approval-regexp
   (concat "\\`[ \t]*\\(?:\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?\\(?:[ \t]+now\\)?"
           "\\(?:[ \t]+\\(#[0-9]+\\(?:[ \t]*\\(?:,\\|&\\|and\\)?[ \t]*#[0-9]+\\)*\\)\\)?"
           "\\|go[ \t]+ahead\\)[ \t]*[.!]?[ \t]*\\'")
   "What the first line of a prompt approving drafts says, ignoring case.")
+
+(defconst drover-drafts--nearly-regexp
+  (concat "\\`[ \t]*\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?\\(?:[ \t]+now\\)?"
+          "[ \t]+\\(#[0-9]+\\(?:[ \t]*\\(?:,\\|&\\|and\\)?[ \t]*#[0-9]+\\)*\\)"
+          "[ \t]*[,;:.!-]?[ \t]*[^ \t]")
+  "What begins the first line of a prompt naming drafts to send, then saying more.
+Ignoring case.  Such a line approves nothing.")
+
+(defun drover-drafts--numbers (words)
+  "Return the numbers WORDS name, such as #3, #5 & #6."
+  (mapcar (lambda (match) (string-to-number (substring match 1)))
+          (seq-filter (lambda (word) (string-prefix-p "#" word))
+                      (split-string words "[ \t,&]+\\|and" t))))
 
 (defun drover-drafts-prompt-approves (text)
   "Return what TEXT, a prompt, approves: a list of draft numbers, `one', or nil.
@@ -816,64 +895,112 @@ The agent is told when the user discards it."
           (case-fold-search t))
       (when (string-match drover-drafts--approval-regexp line)
         (if-let* ((numbers (match-string 1 line)))
-            (mapcar (lambda (match) (string-to-number (substring match 1)))
-                    (seq-filter (lambda (word) (string-prefix-p "#" word))
-                                (split-string numbers "[ \t,&]+\\|and" t)))
+            (drover-drafts--numbers numbers)
           'one)))))
 
-(defun drover-drafts-approve-by-prompt (key text)
-  "Approve the drafts of KEY that TEXT, a prompt of the user, approves.
-Return the numbers approved."
-  (let* ((approves (drover-drafts-prompt-approves text))
-         (waiting (seq-filter (lambda (draft) (eq (plist-get draft :status) 'draft))
-                              (plist-get (drover-drafts--list key) :drafts)))
-         (numbers (if (eq approves 'one)
-                      (and (length= waiting 1) (list (plist-get (car waiting) :id)))
-                    (seq-filter (lambda (number)
-                                  (seq-find (lambda (draft) (eql (plist-get draft :id) number)) waiting))
-                                approves))))
-    (dolist (number numbers)
-      (drover-drafts-approve key number t 'prompt))
-    numbers))
+(defun drover-drafts-prompt-nearly (text)
+  "Return the drafts TEXT, a prompt, names to send without approving them, or nil.
+Its first line begins as an approval naming them, such as send #3, then
+says more, as in send #3, and tell me once it went: such a line
+approves nothing."
+  (when (and (stringp text) (not (drover-drafts-prompt-approves text)))
+    (let ((line (car (split-string text "\n")))
+          (case-fold-search t))
+      (when (string-match drover-drafts--nearly-regexp line)
+        (drover-drafts--numbers (match-string 1 line))))))
 
-(defun drover-drafts--sent-text (session text _buffer _start)
-  "Approve the drafts TEXT approves, the user's prompt to SESSION.
-For `drover-sent-text-functions'.  The drafts of a session of another
-host are approved there."
-  (when (and session (drover-drafts-prompt-approves text))
-    (let ((key (drover-drafts--key session)))
-      (if (drover-drafts--there-p key)
-          (when (require 'drover-remote-drafts nil t)
-            (drover-remote-drafts-act key nil "prompt" (list :text text) #'ignore))
-        (when (drover-drafts--list key)
-          (drover-drafts-approve-by-prompt key text))))))
+(defconst drover-drafts-known-keep 300
+  "Seconds drover remembers a prompt it noted without an identifier.")
 
-(add-hook 'drover-sent-text-functions #'drover-drafts--sent-text)
+(defvar drover-drafts--known nil
+  "The prompts naming drafts drover noted lately, as (KEY LINE TIME), newest first.
+Those drover submitted for an agent or a schedule, which approve
+nothing, and those of the user's taken already: told again, as Claude
+Code's hook writes down what drover typed in its terminal, they count
+no more.  LINE is a prompt's first line.")
 
-(defconst drover-drafts-submitted-keep 300
-  "Seconds drover remembers a prompt it submitted, which approves nothing.")
+(defun drover-drafts--note-known (key line time)
+  "Note LINE, the first line of a prompt to the conversation KEY at TIME."
+  (let ((now (float-time)))
+    (setq drover-drafts--known
+          (cons (list key line time)
+                (seq-filter (lambda (entry) (< (- now (nth 2 entry)) drover-drafts-known-keep))
+                            drover-drafts--known)))))
 
-(defvar drover-drafts--submitted nil
-  "The prompts drover submitted lately, as (KEY TEXT TIME), newest first.")
-
-(defun drover-drafts--note-submitted (session text)
-  "Remember TEXT, a prompt drover submits to SESSION for an agent or a schedule.
-For `drover-submitted-text-functions'."
-  (when (drover-drafts-prompt-approves text)
-    (let ((now (float-time)))
-      (setq drover-drafts--submitted
-            (cons (list (drover--conversation-key session) (car (split-string text "\n")) now)
-                  (seq-filter (lambda (entry) (< (- now (nth 2 entry)) drover-drafts-submitted-keep))
-                              drover-drafts--submitted))))))
-
-(add-hook 'drover-submitted-text-functions #'drover-drafts--note-submitted)
-
-(defun drover-drafts--submitted-p (key line time)
-  "Return non-nil when drover submitted LINE to the conversation KEY near TIME."
+(defun drover-drafts--known-p (key line time)
+  "Return non-nil when drover noted LINE to the conversation KEY near TIME."
   (seq-find (lambda (entry)
               (and (equal (car entry) key) (equal (nth 1 entry) line)
                    (< (abs (- (nth 2 entry) time)) 120)))
-            drover-drafts--submitted))
+            drover-drafts--known))
+
+(defun drover-drafts--note-submitted (session text)
+  "Note TEXT, a prompt drover submits to SESSION for an agent or a schedule.
+It approves nothing.  For `drover-submitted-text-functions'."
+  (when (drover-drafts-prompt-approves text)
+    (drover-drafts--note-known (drover--conversation-key session) (car (split-string text "\n"))
+                               (float-time))))
+
+(add-hook 'drover-submitted-text-functions #'drover-drafts--note-submitted)
+
+(defun drover-drafts-take-prompt (key text time &optional id)
+  "Approve the drafts of KEY that TEXT, a prompt the user sent at TIME, approves.
+Those that waited then, as they stood: one created or changed since is
+not what the user approved.  ID names the prompt where its source tells
+one: known already, it counts no more.  A prompt naming drafts to send
+and saying more approves nothing, which the user is told.  Return
+\(:approved NUMBERS :nearly NUMBERS), or nil when it names no draft."
+  (when-let* ((list (drover-drafts--list key))
+              ((not (drover-drafts--there-p key)))
+              ((not (and id (member id (plist-get list :prompts)))))
+              (approves (or (drover-drafts-prompt-approves text) (drover-drafts-prompt-nearly text))))
+    (let* ((nearly (and (not (drover-drafts-prompt-approves text)) approves))
+           (waiting (seq-filter (lambda (draft)
+                                  (and (eq (plist-get draft :status) 'draft)
+                                       (<= (plist-get draft :created) time)))
+                                (plist-get list :drafts)))
+           (named (lambda (numbers)
+                    (seq-filter (lambda (number)
+                                  (seq-find (lambda (draft) (eql (plist-get draft :id) number)) waiting))
+                                numbers)))
+           (numbers (cond (nearly nil)
+                          ((eq approves 'one)
+                           (and (length= waiting 1) (list (plist-get (car waiting) :id))))
+                          (t (funcall named approves))))
+           (approved (seq-filter (lambda (number)
+                                   (<= (drover-drafts--changed-at (drover-drafts-get key number)) time))
+                                 numbers))
+           (nearly (funcall named nearly)))
+      (if id
+          (puthash key (plist-put list :prompts (seq-take (cons id (plist-get list :prompts))
+                                                          drover-drafts-prompts-kept))
+                   (drover-drafts--table-lists (drover-drafts-load)))
+        (drover-drafts--note-known key (car (split-string text "\n")) time))
+      (dolist (number approved)
+        (drover-drafts-approve key number t 'prompt))
+      (when (and id (not approved))
+        (drover-drafts--save))
+      (when nearly
+        (drover-message "%s not approved: a prompt approves %s with a first line saying only send %s"
+                        (drover-drafts--numbers-text nearly)
+                        (if (cdr nearly) "them" "it")
+                        (mapconcat (lambda (number) (format "#%d" number)) nearly " and ")))
+      (when (or approved nearly)
+        (list :approved approved :nearly nearly)))))
+
+(defun drover-drafts--numbers-text (numbers)
+  "Return NUMBERS, of drafts, as the user reads them, such as Drafts #3 and #4."
+  (format "Draft%s %s" (if (cdr numbers) "s" "")
+          (mapconcat (lambda (number) (format "#%d" number)) numbers " and ")))
+
+(defun drover-drafts--user-prompt (key text time id)
+  "Approve the drafts of KEY that TEXT, a prompt the user sent at TIME, approves.
+ID names the prompt, or is nil.  For `drover-user-prompt-functions'.
+See `drover-drafts-take-prompt'."
+  (unless (drover-drafts--there-p key)
+    (drover-drafts-take-prompt key text time id)))
+
+(add-hook 'drover-user-prompt-functions #'drover-drafts--user-prompt)
 
 (defun drover-drafts-prompts-directory ()
   "Return where Claude Code's hook writes the prompts approving drafts.
@@ -881,10 +1008,10 @@ Beside the notices it reads (see `drover-claude-code-notices-directory')."
   (expand-file-name "claude-code-notices/prompts/" drover-state-directory))
 
 (defun drover-drafts--take-prompts (key session)
-  "Approve the drafts of KEY the prompts typed in SESSION's terminal approve.
+  "Tell the prompts typed in SESSION's terminal, which approve drafts of KEY.
 Those Claude Code's hook wrote down for its conversation, taken away
-first, so that none approves twice; those drover submitted itself are
-left out."
+first, so that none counts twice; those drover typed there, for an
+agent or for the user, which it knows already, are left out."
   (when-let* ((engine (drover-session-engine-key session))
               ((eq (car engine) 'claude-code))
               ((stringp (cdr engine)))
@@ -902,13 +1029,78 @@ left out."
                           ((stringp text))
                           (time (plist-get entry :at))
                           ((numberp time))
-                          ((not (drover-drafts--submitted-p key (car (split-string text "\n")) time))))
-                (drover-drafts-approve-by-prompt key text)))
+                          ((not (drover-drafts--known-p key (car (split-string text "\n")) time))))
+                (drover-note-user-prompt key text time)))
           (ignore-errors (delete-file taken)))))))
 
 (defun drover-drafts-take-prompts (session)
-  "Approve the drafts of SESSION that prompts drover was not told of approve."
+  "Tell the prompts typed in SESSION's terminal that drover was not told of.
+Those of Claude Code, written down by its hook, which may approve
+drafts (see `drover-drafts--take-prompts')."
   (drover-drafts--take-prompts (drover-drafts--key session) session))
+
+(defcustom drover-drafts-catch-up-seconds 10
+  "Seconds drover waits at most for a backend to tell the prompts it missed.
+Before an agent's drover-draft-send decides, for a draft not approved
+\(see `drover-drafts-catch-up')."
+  :type 'number
+  :group 'drover)
+
+(defun drover-drafts--waiting-since (key)
+  "Return when the oldest draft of KEY waiting for the user was created, or nil."
+  (let ((times (mapcar (lambda (draft) (plist-get draft :created))
+                       (seq-filter (lambda (draft) (eq (plist-get draft :status) 'draft))
+                                   (plist-get (drover-drafts--list key) :drafts)))))
+    (and times (apply #'min times))))
+
+(defun drover-drafts-catch-up (session callback)
+  "Tell the prompts of the user's SESSION took that drover was not told of.
+Then call CALLBACK with no argument, once.  Those Claude Code's hook
+wrote down, and those the backend of SESSION reads (:user-prompts in
+`drover-register-backend'), sent since the oldest draft waiting was
+created: drover may have missed one, not following the backend then.
+CALLBACK is called past `drover-drafts-catch-up-seconds' all the same."
+  (let* ((key (drover-drafts--key session))
+         (since (drover-drafts--waiting-since key))
+         (called nil)
+         (timer nil))
+    (cl-flet ((done ()
+                (unless called
+                  (setq called t)
+                  (when (timerp timer)
+                    (cancel-timer timer))
+                  (drover-with-reporting "drafts caught up"
+                    (funcall callback)))))
+      (drover-drafts--take-prompts key session)
+      (if (not (and since (not (drover-drafts--there-p key))
+                    (drover-supports-p session :user-prompts)))
+          (done)
+        (setq timer (run-at-time drover-drafts-catch-up-seconds nil #'done))
+        (condition-case err
+            (drover-backend-call
+             session :user-prompts since
+             (lambda (prompts)
+               (drover-with-reporting "drafts caught up"
+                 (dolist (prompt prompts)
+                   (drover-note-user-prompt key (plist-get prompt :text) (plist-get prompt :time)
+                                            (plist-get prompt :id))))
+               (done)))
+          (error (drover-warn "Could not read the prompts of %s: %s" (drover-session-display-title session)
+                              (drover-error-message err))
+                 (done)))))))
+
+(defun drover-drafts-catch-up-waiting (backend)
+  "Tell the prompts drover missed, of BACKEND's sessions whose drafts wait.
+As `drover-drafts-catch-up' does, for each session of BACKEND, a name,
+whose drafts wait for the user: once BACKEND tells drover again, after
+it could not."
+  (maphash (lambda (key list)
+             (when-let* (((seq-some (lambda (draft) (eq (plist-get draft :status) 'draft))
+                                    (plist-get list :drafts)))
+                         (session (drover-drafts--session key))
+                         ((eq (drover-session-backend session) backend)))
+               (drover-drafts-catch-up session #'ignore)))
+           (drover-drafts--table-lists (drover-drafts-load))))
 
 ;;;; Sending
 
@@ -920,19 +1112,29 @@ left out."
 (defun drover-drafts-send (key number by callback)
   "Send the draft NUMBER of KEY, BY the `agent' or the `user'.
 Then call CALLBACK.  It gets the draft once it went, or (:failure
-MESSAGE).  The agent sends a draft the user approved alone; the user's
-sending approves it.
+MESSAGE).  The agent sends a draft the user approved alone, the prompts
+drover may have missed read first (see `drover-drafts-catch-up'); the
+user's sending approves it.
 The text goes as it stands, the edits the front ends hold kept first
 \(see `drover-drafts-before-send-functions').  The session is told how a
 draft the user sent went.  A draft goes from the host its kind goes
 from (see `drover-drafts-hosts')."
+  (let ((draft (drover-drafts-get key number))
+        (session (drover-drafts--session key)))
+    (if (and (eq by 'agent) session (eq (plist-get draft :status) 'draft))
+        (drover-drafts-catch-up session (lambda () (drover-drafts--send key number by callback)))
+      (drover-drafts--send key number by callback))))
+
+(defun drover-drafts--send (key number by callback)
+  "Send the draft NUMBER of KEY, BY the `agent' or the `user', then call CALLBACK.
+See `drover-drafts-send'."
   (let ((draft (drover-drafts-get key number)))
     (cond
      ((null draft) (funcall callback (list :failure (format "No draft #%s" number))))
      ((drover-drafts--refusal draft t)
       (funcall callback (list :failure (drover-drafts--refusal draft t))))
      ((and (eq by 'agent) (not (eq (plist-get draft :status) 'approved)))
-      (funcall callback (list :failure (format "The user has not approved draft #%d.  The user approves it in Emacs, or by a prompt such as send #%d: ask, then end your turn" number number))))
+      (funcall callback (list :failure (format "The user has not approved draft #%d.  The user approves it in Emacs or on the phone, or by a prompt whose first line says only send #%d: ask, then end your turn" number number))))
      (t
       (drover-run-hook-reporting 'drover-drafts-before-send-functions key number)
       (setq draft (drover-drafts--put key number :status 'sending :error nil
@@ -1054,11 +1256,11 @@ ran; the files DRAFT carries go with it, the text their message."
 
 (defun drover-drafts-act (key number op arguments callback)
   "Do OP to the draft NUMBER of KEY, with ARGUMENTS, for the user.
-Then call CALLBACK.  OP is \"edit\" (:text), \"remove-file\" (:file, its
-path), \"approve\", \"unapprove\", \"discard\", \"send\", \"editing\"
-\(:token, :on) or \"prompt\" (:text).  The drafts of a session of
-another host are acted on there.  CALLBACK gets the draft,
-\(:prompt-approved NUMBERS) for a prompt, or (:failure MESSAGE)."
+Then call CALLBACK.  OP is \"edit\" (:text), \"edit-to\" (:to, where it
+goes, as `drover-drafts-edit-to' takes it), \"remove-file\" (:file, its
+path), \"approve\", \"unapprove\", \"discard\", \"send\" or
+\"editing\" (:token, :on).  The drafts of a session of another host are
+acted on there.  CALLBACK gets the draft, or (:failure MESSAGE)."
   (if (drover-drafts--there-p key)
       (if (require 'drover-remote-drafts nil t)
           (drover-remote-drafts-act key number op arguments callback)
@@ -1066,6 +1268,7 @@ another host are acted on there.  CALLBACK gets the draft,
     (condition-case err
         (pcase op
           ("edit" (funcall callback (drover-drafts-edit-text key number (plist-get arguments :text))))
+          ("edit-to" (funcall callback (drover-drafts-edit-to key number (plist-get arguments :to))))
           ("remove-file" (funcall callback (drover-drafts-remove-file key number (plist-get arguments :file))))
           ("approve" (funcall callback (drover-drafts-approve key number t)))
           ("unapprove" (funcall callback (drover-drafts-approve key number nil)))
@@ -1073,7 +1276,6 @@ another host are acted on there.  CALLBACK gets the draft,
           ("send" (drover-drafts-send key number 'user callback))
           ("editing" (drover-drafts-editing key number (plist-get arguments :token) (plist-get arguments :on))
            (funcall callback (drover-drafts-get key number)))
-          ("prompt" (funcall callback (list :prompt-approved (drover-drafts-approve-by-prompt key (plist-get arguments :text)))))
           (_ (funcall callback (list :failure (format "Unknown action %s" op)))))
       (error (funcall callback (list :failure (drover-error-message err)))))))
 
@@ -1160,6 +1362,40 @@ The draft then goes without it.  Its agent is told."
     (drover-drafts-act key number "remove-file" (list :file path)
                        (drover-drafts--report (format "Draft #%d" number)))))
 
+(defun drover-drafts-read-to (draft)
+  "Read where DRAFT goes, as the user changes it: a plist for \"edit-to\".
+For an email, its recipients and subject, the current ones offered; a
+reply goes to all who got the message it answers, those read here
+added.  For a Slack message, a link to a message, a channel or a
+person, or a channel and a thread."
+  (let ((to (plist-get draft :to)))
+    (pcase (plist-get draft :kind)
+      ('email
+       (let ((reply (plist-get to :reply)))
+         (list :to (read-string (if reply "Also to: " "To: ") (plist-get to :to))
+               :cc (read-string (if reply "Also cc: " "Cc: ") (plist-get to :cc))
+               :bcc (read-string "Bcc: " (plist-get to :bcc))
+               :subject (read-string (if reply "Subject (empty keeps the reply's): " "Subject: ")
+                                     (plist-get to :subject)))))
+      (_
+       (let ((where (string-trim (read-string "Slack link, or channel: "
+                                              (or (plist-get to :link) (plist-get to :channel))))))
+         (if (string-match-p "\\`https?://" where)
+             (list :link where)
+           (list :channel where
+                 :thread (read-string "Thread ts (empty for a new message): " (plist-get to :thread)))))))))
+
+(defun drover-drafts-edit-recipients ()
+  "Change where the draft at point goes: recipients and subject, or channel.
+Its agent is told."
+  (interactive)
+  (pcase-let* ((`(,key ,number ,_) (drover-drafts--read t))
+               (draft (or (drover-drafts-get key number) (user-error "No draft #%s" number))))
+    (unless (memq (plist-get draft :status) '(draft approved))
+      (user-error "Draft #%d was %s" number (plist-get draft :status)))
+    (drover-drafts-act key number "edit-to" (list :to (drover-drafts-read-to draft))
+                       (drover-drafts--report (format "Draft #%d" number)))))
+
 ;;;; The buffer editing a draft
 
 (defvar-local drover-drafts--edited nil
@@ -1175,6 +1411,7 @@ The draft then goes without it.  Its agent is told."
   "C-c C-c" #'drover-drafts-edit-send
   "C-c C-a" #'drover-drafts-edit-approve
   "C-c C-d" #'drover-drafts-remove-file-at-point
+  "C-c C-t" #'drover-drafts-edit-recipients
   "C-c C-k" #'drover-drafts-edit-abort)
 
 (define-derived-mode drover-drafts-edit-mode text-mode "Draft"
@@ -1185,6 +1422,7 @@ The draft then goes without it.  Its agent is told."
 \\[drover-drafts-edit-send] keeps it and sends the draft.
 \\[drover-drafts-edit-approve] keeps it, and approves the draft or withdraws it.
 \\[drover-drafts-remove-file-at-point] removes a file the draft carries, which the header line names.
+\\[drover-drafts-edit-recipients] changes where it goes, which the header line tells.
 \\[drover-drafts-edit-abort] closes the buffer, dropping what was not kept.
 While the buffer holds edits not kept, the agent cannot change the
 draft."
@@ -1210,7 +1448,7 @@ draft."
                  (substitute-command-keys
                   (concat "\\<drover-drafts-edit-mode-map>\\[drover-drafts-edit-send] send · \\[drover-drafts-edit-approve] approve · "
                           (if (plist-get draft :files) "\\[drover-drafts-remove-file-at-point] remove a file · " "")
-                          "\\[drover-drafts-edit-finish] keep · \\[drover-drafts-edit-abort] close"))))
+                          "\\[drover-drafts-edit-recipients] recipients · \\[drover-drafts-edit-finish] keep · \\[drover-drafts-edit-abort] close"))))
       (format " Draft #%s is gone" number))))
 
 (defun drover-drafts--edit-buffer (key number)

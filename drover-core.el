@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 50
+(defconst drover-core-generation 51
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -2578,6 +2578,28 @@ operation, optional.
              `drover-notices-delivered', and those it holds no longer
              with `drover-notices-release', at once or later.  It must
              never wait.
+
+What drover does with the prompts the user sends, such as approving
+drafts (see `drover-note-user-prompt'), it learns of from drover's
+prompt and the front ends' buffers.  A backend whose sessions take
+prompts from clients drover does not see, as a service's other
+clients, tells them itself through the following operations, both
+optional.
+
+ :prompts-told
+             Non-nil when the backend tells drover, through
+             `drover-note-user-prompt', every prompt of the user's its
+             sessions take, wherever typed, drover's own prompt and
+             front end buffers included: those then tell nothing more,
+             so that a prompt is told once.
+ :user-prompts
+             Function of a SESSION, a time SINCE and a CALLBACK reading
+             the prompts of the user's SESSION took at SINCE or after,
+             those drover submitted left out, and calling CALLBACK once
+             with a list of plists of :id, :time and :text, or with nil
+             when it cannot tell.  It must never wait.  Drover asks it
+             before acting on what a prompt decides, as it may have
+             missed one while not following the backend.
 
 A session's parent and subagents need no operation: drover finds them
 among the sessions through `drover-session-parent'.
@@ -9026,8 +9048,10 @@ Scheduled prompts read it to offer watching what TEXT names (see
   "Run `drover-sent-text-functions' for TEXT the user sent to SESSION.
 BUFFER and START are as the functions get them.  Front ends call this,
 in the command that sent TEXT, for what the user sends in their own
-buffers, and drover's prompt for what it sends.  Return a function of
-one argument, the session started, which calls what the functions
+buffers, and drover's prompt for what it sends.  TEXT going to a
+session of this host is told to `drover-user-prompt-functions' too,
+unless its backend tells them itself (:prompts-told).  Return a function
+of one argument, the session started, which calls what the functions
 returned for SESSION nil; for another SESSION, it does nothing."
   (let ((later nil))
     (when (and (stringp text) (not (string-blank-p text)) (not inhibit-interaction))
@@ -9044,10 +9068,52 @@ returned for SESSION nil; for another SESSION, it does nothing."
         ;; The text is sent: a question quit answers no.
         (quit nil)))
     (setq later (nreverse later))
+    (when (and (drover-session-p session) (stringp text) (not (string-blank-p text)) (not inhibit-interaction)
+               (not (drover-session-host session))
+               (not (drover-backend-property session :prompts-told)))
+      (drover-note-user-prompt (drover--conversation-key session) text))
     (lambda (started)
       (dolist (function later)
         (drover-with-reporting "sent text"
           (funcall function started))))))
+
+;;;; Prompts the user sent, wherever written
+
+(defvar drover-user-prompt-functions nil
+  "Functions called with (KEY TEXT TIME ID) for a prompt the user sent.
+KEY is the key of the conversation of this host it went to (see
+`drover--conversation-key'), TEXT what the user wrote, TIME when it was
+sent, a float time, and ID what names it where its source does, a
+string, else nil: a source catching up may tell a prompt again, with
+its ID.  They are told of every prompt the user sends a session of this
+host, wherever written: drover's prompt and the front ends' buffers
+here (see `drover-note-sent-text'), the mirror of a terminal or a shell
+on another host or a phone, the prompt another host's user sent there,
+and, for a backend telling them (:prompts-told in
+`drover-register-backend'), what its sessions' other clients sent.
+Never a prompt drover submits for an agent or a schedule.  They run
+outside the command and never ask.  Each returns a plist of what it did,
+or nil.")
+
+(defvar drover-sending-user-prompt nil
+  "Non-nil while a prompt the user wrote goes to a backend's :send.
+Bound by drover's prompt as it sends what the user wrote, so that a
+backend of another host's sessions tells that host whose prompt it is.")
+
+(defun drover-note-user-prompt (key text &optional time id)
+  "Tell `drover-user-prompt-functions' of TEXT, a prompt the user sent.
+To the conversation KEY, at TIME, now by default; ID is as the
+functions get it.  Return what they did, their plists appended."
+  (let ((done nil))
+    (when (and key (stringp text) (not (string-blank-p text)))
+      (run-hook-wrapped 'drover-user-prompt-functions
+                        (lambda (function)
+                          (let ((result (drover-with-reporting "prompt of the user"
+                                          (funcall function key text (or time (float-time)) id))))
+                            (when (and result (plistp result))
+                              (setq done (append done result))))
+                          nil)))
+    done))
 
 (defun drover-pending-prompts (session)
   "Return how many pending prompts of SESSION its backend can withdraw, maybe 0.

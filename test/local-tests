@@ -516,11 +516,18 @@ drover-drafts-test-agent-changes
 drover-drafts-test-agent-sends-what-was-approved
 drover-drafts-test-approved-by-prompt
 drover-drafts-test-approved-in-claude-code
+drover-drafts-test-caught-up-before-the-agent-sends
+drover-drafts-test-claude-code-counts-once
 drover-drafts-test-create-and-keep
 drover-drafts-test-edit-buffer
+drover-drafts-test-edit-recipients
+drover-drafts-test-email-message-id-sent
 drover-drafts-test-email-new
 drover-drafts-test-email-reply
+drover-drafts-test-prompt-counts-once
 drover-drafts-test-prompt-grammar
+drover-drafts-test-prompt-nearly
+drover-drafts-test-prompts-told-by-the-backend
 drover-drafts-test-sent-from-its-host
 drover-drafts-test-slack-command
 drover-drafts-test-user-sends
@@ -1103,6 +1110,7 @@ drover-opencode-test-projects-signal-resets
 drover-opencode-test-projects-taken-from-events
 drover-opencode-test-projects-with-real-lookup
 drover-opencode-test-prompt-actions-run
+drover-opencode-test-prompts-told
 drover-opencode-test-real-displays
 drover-opencode-test-recap
 drover-opencode-test-recorded-catalogs
@@ -1780,6 +1788,7 @@ drover-test-unarchive
 drover-test-unarchive-confirmed
 drover-test-unarchive-to-send
 drover-test-unsupported-action
+drover-test-user-prompt
 drover-test-view-defaults
 drover-test-view-groups
 drover-test-view-trees-explicit-sessions

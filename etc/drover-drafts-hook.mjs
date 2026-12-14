@@ -115,7 +115,7 @@ export function message(draft) {
   }
   lines.push('');
   lines.push(
-    `In Emacs, * shows it in drover's side list: RET edits it, C-c C-c sends it, C-c C-a approves it${files.length > 0 ? ', C-c C-d removes a file' : ''}; or type send #${draft.number}.`,
+    `In Emacs, * shows it in drover's side list: RET edits it, C-c C-c sends it, C-c C-a approves it, C-c C-t changes where it goes${files.length > 0 ? ', C-c C-d removes a file' : ''}; the phone shows it too; or type send #${draft.number} alone on the first line of a prompt.`,
   );
   const text = lines.join('\n');
   return text.length > LIMIT ? `${text.slice(0, LIMIT)}…` : text;
