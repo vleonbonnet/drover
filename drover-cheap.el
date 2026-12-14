@@ -1276,7 +1276,8 @@ request."
                   (let ((value (alist-get name request)))
                     (if (or (null value) (funcall valid value))
                         value
-                      (error "The request's %s is not %s" name what)))))
+                      ;; The program reads it: no quote turned curly by this Emacs's style.
+                      (error "%s" (format "The request's %s is not %s" name what))))))
         (let ((prompt (field 'prompt #'stringp "text"))
               (model (field 'model #'stringp "PROVIDER/ID"))
               (variant (field 'variant (lambda (value)
