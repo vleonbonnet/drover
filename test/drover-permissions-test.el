@@ -19,9 +19,9 @@
 
 ;; The permission prompts of a period read from a ledger in a
 ;; throwaway directory, as the harnesses' hooks write it: OpenCode's
-;; requests with their replies, each once, the sends a plugin passed,
-;; Claude Code's prompts with the answers their transcripts tell; what
-;; travels to a peer and what is taken from one.
+;; requests with their replies and what gave them, each once, the
+;; sends a plugin passed, Claude Code's prompts with the answers their
+;; transcripts tell; what travels to a peer and what is taken from one.
 
 ;;; Code:
 
@@ -112,6 +112,26 @@
         (should (equal (plist-get passed :plugin) "slack-send-ask"))
         (should (string-match-p "send #3" (plist-get passed :message)))
         (should (= (plist-get result :cut) 0))))))
+
+(ert-deftest drover-permissions-test-opencode-causes ()
+  "An OpenCode reply the user gave is told apart from one another reply or OpenCode gave."
+  (drover-permissions-test-with
+    (let ((file (expand-file-name "opencode.jsonl" directory))
+          (time 0))
+      (pcase-dolist (`(,request ,reply ,cause)
+                     '(("per_1" "once" "user") ("per_2" "reject" "batch") ("per_3" "always" "saved")
+                       ("per_4" "once" "plugin") ("per_5" "reject" "closed") ("per_6" "reject" "deleted")
+                       ("per_7" "reject" "moved") ("per_8" "reject" nil) ("per_9" "once" "telepathy")))
+        (drover-permissions-test--write
+         file
+         (drover-permissions-test--line (cl-incf time) `((event . "asked") (session . "ses_a") (request . ,request)
+                                                         (action . "edit")))
+         ;; A line written before OpenCode told the cause has none, and reads as the user's.
+         (drover-permissions-test--line (cl-incf time) `((event . "replied") (session . "ses_a") (request . ,request)
+                                                         (reply . ,reply) ,@(and cause `((cause . ,cause)))))))
+      (should (equal (mapcar (lambda (prompt) (plist-get prompt :reply))
+                             (plist-get (drover-permissions-test-collect) :permissions))
+                     '("once" "batch" "saved" "plugin" "cancelled" "cancelled" "cancelled" "reject" "unknown"))))))
 
 (ert-deftest drover-permissions-test-claude-code ()
   "Claude Code's prompts, each answered as its transcript tells: allowed, refused, or unknown."
@@ -204,13 +224,15 @@
   (let* ((prompts (list (list :engine 'opencode :id "ses_a" :time 1.0e9 :action "shell" :reply "once"
                               :resources '("git push") :rules '("shell git push* ask") :directory "/w/")
                         (list :engine 'claude-code :id "s1" :time 1.1e9 :action "Bash" :reply "reject"
-                              :resources '("rm x") :message "m" :plugin "p")))
+                              :resources '("rm x") :message "m" :plugin "p")
+                        (list :engine 'opencode :id "ses_b" :time 1.2e9 :action "edit" :reply "cancelled")))
          (wire (drover-permissions--encode (list :permissions prompts :cut 2 :failures '((codex . "unreadable")))))
          (decoded (drover-permissions--decode (json-parse-string (json-serialize wire) :object-type 'plist) "core")))
     (should (equal (mapcar (lambda (prompt) (list (plist-get prompt :host) (plist-get prompt :action)
                                                   (plist-get prompt :reply) (plist-get prompt :resources)))
                            (plist-get decoded :permissions))
-                   '(("core" "shell" "once" ("git push")) ("core" "Bash" "reject" ("rm x")))))
+                   '(("core" "shell" "once" ("git push")) ("core" "Bash" "reject" ("rm x"))
+                     ("core" "edit" "cancelled" nil))))
     (should (equal (plist-get (car (plist-get decoded :permissions)) :rules) '("shell git push* ask")))
     (should (equal (plist-get (cadr (plist-get decoded :permissions)) :plugin) "p"))
     (should (= (plist-get decoded :cut) 2))
