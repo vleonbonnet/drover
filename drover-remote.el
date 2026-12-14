@@ -368,7 +368,8 @@ a host telling fewer runs an older drover, refused until it is updated
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
-    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines")
+    "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
+    "draft-files")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -541,7 +542,10 @@ Slack works (see `drover-remote-drafts'); \"routines\": it reads the
 routines of its agents over a period, its services' automations and
 its queue's prompts that come back, with their runs and what each
 run's turn cost (request `routines', see `drover-routines'), and sends
-them.  Told with them,
+them; \"draft-files\": the drafts it tells name the files each carries,
+it removes one for the peer's user (`drafts-act' `remove-file'), and a
+draft it sends from here, or has a peer send, carries its files' bytes
+\(`draft-deliver').  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -3158,32 +3162,35 @@ title or what starts, as their labels in the text alone."
       (and (length> (car encoded) 0)
            (list :files (car encoded))))))
 
-(defun drover-remote--check-files (value)
+(defun drover-remote--check-files (value &optional count limit)
   "Return VALUE, the files of a prompt a peer sent, checked, or a line why not.
 A list of (NAME . BYTES), NAME a file name of one component, all
-distinct, `drover-remote-attachment-count' of them at most, of
-`drover-remote-attachment-limit' bytes in all."
-  (if (not (and (vectorp value) (<= 1 (length value) drover-remote-attachment-count)))
-      (format "no files, or more than %d" drover-remote-attachment-count)
-    (let ((room drover-remote-attachment-limit)
-          (files nil))
-      (catch 'refused
-        (seq-doseq (file value)
-          (let* ((pair (and (vectorp file) (length= file 2)))
-                 (name (and pair (aref file 0)))
-                 (bytes (and pair (stringp (aref file 1))
-                             (<= (length (aref file 1)) (* 2 drover-remote-attachment-limit))
-                             (ignore-errors (base64-decode-string (aref file 1))))))
-            (cond
-             ((not (and (drover-remote--relative-name-p name 201) (not (string-search "/" name))
-                        (not (assoc name files))))
-              (throw 'refused "a file of no name, or of a name taken"))
-             ((not bytes) (throw 'refused "a file not in base64"))
-             ((length> bytes room)
-              (throw 'refused (format "files of more than %d MB" (/ drover-remote-attachment-limit 1024 1024)))))
-            (setq room (- room (length bytes)))
-            (push (cons name bytes) files)))
-        (nreverse files)))))
+distinct, COUNT of them at most, of LIMIT bytes in all: by default
+`drover-remote-attachment-count' and `drover-remote-attachment-limit',
+those of a prompt's files."
+  (let ((count (or count drover-remote-attachment-count))
+        (limit (or limit drover-remote-attachment-limit)))
+    (if (not (and (vectorp value) (<= 1 (length value) count)))
+        (format "no files, or more than %d" count)
+      (let ((room limit)
+            (files nil))
+        (catch 'refused
+          (seq-doseq (file value)
+            (let* ((pair (and (vectorp file) (length= file 2)))
+                   (name (and pair (aref file 0)))
+                   (bytes (and pair (stringp (aref file 1))
+                               (<= (length (aref file 1)) (* 2 limit))
+                               (ignore-errors (base64-decode-string (aref file 1))))))
+              (cond
+               ((not (and (drover-remote--relative-name-p name 201) (not (string-search "/" name))
+                          (not (assoc name files))))
+                (throw 'refused "a file of no name, or of a name taken"))
+               ((not bytes) (throw 'refused "a file not in base64"))
+               ((length> bytes room)
+                (throw 'refused (format "files of more than %d MB" (/ limit 1024 1024)))))
+              (setq room (- room (length bytes)))
+              (push (cons name bytes) files)))
+          (nreverse files))))))
 
 (defun drover-remote--attachments-directory ()
   "Return the directory where the files the prompts of peers carried are kept."

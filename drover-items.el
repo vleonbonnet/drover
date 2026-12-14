@@ -2406,8 +2406,10 @@ In FACE, dimmed by default."
 (declare-function drover-drafts-send-now "drover-drafts" ())
 (declare-function drover-drafts-approve-toggle "drover-drafts" ())
 (declare-function drover-drafts-discard-at-point "drover-drafts" ())
+(declare-function drover-drafts-remove-file-at-point "drover-drafts" ())
 (declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
 (defvar drover-drafts-at-point-function)
+(defvar drover-drafts-files-count)
 
 (defun drover-items--insert-drafts (metrics shown)
   "Insert the drafts of the session the side list shows, drawn with METRICS.
@@ -2430,7 +2432,8 @@ non-nil when there were some."
         (magit-insert-section (drover-items-draft-section value (not (member value shown)))
           (drover-list--insert-heading (drover-list--truncate (drover-drafts-line draft) (plist-get metrics :width)))
           (drover-items--insert-detail-lines
-           (mapcar (pcase-lambda (`(,label . ,text)) (list label text (if (equal label "Text") 30 3) nil))
+           (mapcar (pcase-lambda (`(,label . ,text))
+                     (list label text (pcase label ("Text" 30) ("Files" (* 2 drover-drafts-files-count)) (_ 3)) nil))
                    (drover-drafts-details draft))
            metrics))))
     (drover-items--insert-note 'items (drover-items--note-line "Items" metrics))
@@ -3135,6 +3138,7 @@ than the click it starts with, as in the sidebar."
   "C-c C-a" #'drover-drafts-approve-toggle
   "C-c '" #'drover-drafts-edit
   "C-c C-k" #'drover-drafts-discard-at-point
+  "C-c C-d" #'drover-drafts-remove-file-at-point
   "t" #'drover-items-work-through
   "q" #'drover-items-quit
   "*" #'drover-items

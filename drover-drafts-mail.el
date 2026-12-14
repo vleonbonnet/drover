@@ -29,6 +29,8 @@
 ;; user was in is restored after.  The functions of `message-sent-hook'
 ;; that would ask the user something, such as one capturing the
 ;; message in Org, are left out (`drover-drafts-mail-hooks-left-out').
+;; The files the draft carries are attached as MML parts, which message
+;; encodes as it sends.
 ;; The draft's outcome is the message's mu4e:msgid: link.
 ;;
 ;; mu4e has no function composing a message without showing it, so
@@ -58,6 +60,9 @@
 (declare-function message-fetch-field "message" (header &optional first))
 (declare-function message-replace-header "message" (header new-value &optional after force))
 (declare-function message-send-and-exit "message" (&optional arg))
+(declare-function mml-attach-file "mml" (file &optional type description disposition))
+(declare-function mm-default-file-type "mm-encode" (file))
+(defvar mml-attach-file-at-the-end)
 (defvar mu4e-contexts)
 (defvar mu4e-mu-binary)
 (defvar mu4e-mu-home)
@@ -184,8 +189,23 @@ As `mu4e--draft' makes one, without showing it."
         (message-replace-header "From" (plist-get to :from)))
       (message-goto-body)
       (insert (plist-get draft :text) "\n")
-      (when parent (insert "\n")))
+      (when parent (insert "\n"))
+      (drover-drafts-mail--attach (plist-get draft :files)))
     buffer))
+
+(defun drover-drafts-mail--attach (files)
+  "Attach FILES, as a draft carries them, at the end of this buffer's message.
+As `mml-attach-file' attaches a file, its type told by its name, given
+as an attachment, which goes once the message is sent."
+  (when files
+    (require 'mml)
+    (goto-char (point-max))
+    (unless (bolp) (insert "\n"))
+    (let ((mml-attach-file-at-the-end nil))
+      (dolist (file files)
+        (mml-attach-file (plist-get file :path)
+                         (or (mm-default-file-type (plist-get file :path)) "application/octet-stream")
+                         nil "attachment")))))
 
 (defun drover-drafts-mail--compose (draft parent)
   "Compose DRAFT, a reply to PARENT when non-nil, send it, and tell how it went.

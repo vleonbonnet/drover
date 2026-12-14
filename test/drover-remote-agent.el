@@ -124,10 +124,11 @@
 (defvar drover-owners-bot-agents)
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
 (declare-function drover-items-set "drover-items" (session items))
-(declare-function drover-drafts-create "drover-drafts" (session kind to text))
+(declare-function drover-drafts-create "drover-drafts" (session kind to text &optional files))
+(declare-function drover-drafts-check-files "drover-drafts" (kind paths &optional directory host))
 (declare-function drover-drafts--key "drover-drafts" (session))
 (declare-function drover-drafts-seen "drover-drafts" (key numbers))
-(declare-function drover-drafts-revise "drover-drafts" (key number to text))
+(declare-function drover-drafts-revise "drover-drafts" (key number to text &optional files))
 (declare-function drover-drafts-list-of "drover-drafts" (session))
 (declare-function drover-items-list-of "drover-items" (session))
 (declare-function drover-items-session-link "drover-items" (session))
@@ -779,12 +780,24 @@ noted, and their cancellations."
 (defvar drover-remote-agent--drafts-sent nil
   "The texts of the drafts the agent's test sender sent, newest first.")
 
+(defvar drover-remote-agent--drafts-files nil
+  "The files of the drafts the agent's test sender sent, newest first.
+Each a vector of [NAME CONTENT], as the sender found them.")
+
 (defun drover-remote-agent--drafts-sender ()
   "Have the agent send its drafts, and those of its peers, through a test sender.
-It keeps what it sent, and answers a link of its own."
+It keeps what it sent, the files read as it sends, and answers a link
+of its own."
   (setq drover-drafts-senders
         (list (cons 'slack (lambda (draft callback)
                              (push (plist-get draft :text) drover-remote-agent--drafts-sent)
+                             (push (vconcat (mapcar (lambda (file)
+                                                      (vector (plist-get file :name)
+                                                              (with-temp-buffer
+                                                                (insert-file-contents (plist-get file :path))
+                                                                (buffer-string))))
+                                                    (plist-get draft :files)))
+                                   drover-remote-agent--drafts-files)
                              (funcall callback (list :link (format "https://agent.slack.com/archives/C1/p%d"
                                                                    (length drover-remote-agent--drafts-sent)))))))))
 
@@ -1018,15 +1031,26 @@ It keeps what it sent, and answers a link of its own."
        (funcall reply (list :ok t)))
       ("draft-create"
        ;; A draft of session ID, as its agent writes it: a Slack message
-       ;; of TEXT to CHANNEL.  Its drafts are sent by the agent's test
-       ;; sender, which keeps what it sent (see "drafts-sent").
+       ;; of TEXT to CHANNEL, carrying FILES, paths of this host.  Its
+       ;; drafts are sent by the agent's test sender, which keeps what
+       ;; it sent (see "drafts-sent").
        (require 'drover-drafts)
        (drover-remote-agent--drafts-sender)
        (drover-changed-now)
        (let ((draft (drover-drafts-create (drover-index-session (cons 'fake (plist-get args :id)))
                                           'slack (list :channel (plist-get args :channel))
-                                          (plist-get args :text))))
+                                          (plist-get args :text)
+                                          (and (plist-get args :files)
+                                               (drover-drafts-check-files 'slack (append (plist-get args :files) nil))))))
          (funcall reply (list :n (plist-get draft :id)))))
+      ("draft-files"
+       ;; The paths of the files the draft N of session ID carries.
+       (require 'drover-drafts)
+       (let ((draft (seq-find (lambda (draft) (eql (plist-get draft :id) (plist-get args :n)))
+                              (plist-get (drover-drafts-list-of (drover-index-session (cons 'fake (plist-get args :id))))
+                                         :drafts))))
+         (funcall reply (list :paths (vconcat (mapcar (lambda (file) (plist-get file :path))
+                                                      (plist-get draft :files)))))))
       ("draft-revise"
        ;; The agent of session ID changes its draft N to TEXT.
        (require 'drover-drafts)
@@ -1049,10 +1073,15 @@ It keeps what it sent, and answers a link of its own."
                                                    (drover--conversation-key
                                                     (drover-index-session (cons 'fake (plist-get args :id)))))))))))
       ("drafts-sent"
-       ;; The texts the agent's test sender sent, oldest first.
+       ;; The texts the agent's test sender sent, oldest first, the files
+       ;; of each, and the directories of files sent for peers left.
        (require 'drover-drafts)
        (drover-remote-agent--drafts-sender)
-       (funcall reply (list :sent (vconcat (reverse drover-remote-agent--drafts-sent)))))
+       (let ((delivered (expand-file-name "drafts/delivered/" drover-state-directory)))
+         (funcall reply (list :sent (vconcat (reverse drover-remote-agent--drafts-sent))
+                              :files (vconcat (reverse drover-remote-agent--drafts-files))
+                              :left (length (and (file-directory-p delivered)
+                                                 (directory-files delivered nil "\\`[^.]")))))))
       ("items-set"
        ;; The list of session ID given ITEMS, as its agent gives them,
        ;; each [TITLE STATUS HEADING NUMBER], the last two when it has a

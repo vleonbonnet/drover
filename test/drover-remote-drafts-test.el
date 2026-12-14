@@ -133,5 +133,42 @@
         (should (string-match-p "goes from nowhere: nowhere is not a peer" (plist-get failed :failure)))
         (should (eq (plist-get (drover-drafts-get key 2) :status) 'approved))))))
 
+(ert-deftest drover-remote-drafts-test-files ()
+  "The files of another host's draft show here, are removed there, and travel to the host sending one."
+  (drover-remote-drafts-test-with
+    (let* ((files (expand-file-name "files/" drover-state-directory))
+           (one (expand-file-name "one.txt" files))
+           (two (expand-file-name "two é.txt" files)))
+      (make-directory files t)
+      (with-temp-file one (insert "first"))
+      (with-temp-file two (insert "second é"))
+      ;; Read from the agent: each file named, with its size and its path there.
+      (drover-remote-test-command "draft-create" :id "s0" :channel "C1" :text "See" :files (vector one two))
+      (drover-remote-drafts-read-key drover-remote-drafts-test-key)
+      (should (drover-remote-test-wait (lambda () (drover-drafts-get drover-remote-drafts-test-key 1))))
+      (should (equal (plist-get (drover-drafts-get drover-remote-drafts-test-key 1) :files)
+                     (list (list :path one :name "one.txt" :size 5)
+                           (list :path two :name "two é.txt" :size (length (encode-coding-string "second é" 'utf-8))))))
+      ;; Removed here: removed there, the draft read again.
+      (let ((draft (drover-remote-drafts-test-act "remove-file" (list :file one))))
+        (should (equal (mapcar (lambda (file) (plist-get file :name)) (plist-get draft :files)) '("two é.txt"))))
+      (should (equal (plist-get (drover-remote-test-command "draft-files" :id "s0" :n 1) :paths) (vector two)))
+      ;; A draft of this host going from the agent: its files travel there, and go with it.
+      (drover-remote-test-command "drafts-sent")
+      (let* ((drover-drafts-hosts '((slack . "agent")))
+             (session (drover-test-session "here" :engine 'fake :engine-id "conv-here"))
+             (key (drover-drafts--key session))
+             (result nil))
+        (drover-drafts-create session 'slack '(:channel "C1") "With files"
+                              (drover-drafts-check-files 'slack (list one two) nil "agent"))
+        (drover-drafts-send key 1 'user (lambda (outcome) (setq result outcome)))
+        (should (drover-remote-test-wait (lambda () result) 20))
+        (should (eq (plist-get result :status) 'sent))
+        (let ((sent (drover-remote-test-command "drafts-sent")))
+          (should (equal (aref (plist-get sent :sent) 0) "With files"))
+          (should (equal (aref (plist-get sent :files) 0) [["one.txt" "first"] ["two é.txt" "second é"]]))
+          ;; Written there for the send alone.
+          (should (equal (plist-get sent :left) 0)))))))
+
 (provide 'drover-remote-drafts-test)
 ;;; drover-remote-drafts-test.el ends here
