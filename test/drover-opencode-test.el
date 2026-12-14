@@ -2521,7 +2521,7 @@ fetches are none, at once."
             (progn
               (should (equal (drover-opencode--command-keys 'opencode-respond) "C-' A"))
               (should (equal (drover-opencode--command-keys 'opencode-interrupt) "C-' K"))
-              (should (equal (drover-opencode--command-keys 'opencode-revert-clear) "C-' T"))
+              (should (equal (drover-opencode--command-keys 'opencode-revert-clear) "C-' Y"))
               (should-not (drover-opencode--command-keys 'opencode-new-worktree))
               (should (equal (substring-no-properties (opencode-command-keys 'opencode-respond)) "C-' A")))
           (use-global-map global-map)))))
