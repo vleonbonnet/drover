@@ -803,7 +803,7 @@ SLOTS is a plist of slot names as keywords and values."
     (cl-letf (((symbol-function 'opencode-service-read-registration)
                (lambda () (list :url "http://127.0.0.1:1" :password "x" :pid (emacs-pid))))
               ((symbol-function 'drover-model-cheap-fetch)
-               (lambda (callback) (funcall callback cheap)))
+               (lambda (callback &optional _quick) (funcall callback cheap)))
               ((symbol-function 'opencode-request)
                (lambda (method path &rest arguments)
                  (push (list method path (plist-get arguments :body)) requests)

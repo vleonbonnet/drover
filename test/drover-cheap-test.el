@@ -538,7 +538,7 @@ settings hold a key; :activation."
     (cl-letf (((symbol-function 'opencode-service-read-registration)
                (lambda () (list :url "http://127.0.0.1:1" :password "x" :pid (emacs-pid))))
               ((symbol-function 'drover-model-cheap-fetch)
-               (lambda (callback)
+               (lambda (callback &optional _quick)
                  (funcall callback (drover-cheap-resolve drover-cheap-test-aiur-models drover-cheap-test-aiur-providers
                                                          nil 'aiur))))
               ((symbol-function 'opencode-request)
@@ -624,6 +624,7 @@ without the route."
          (drover-cheap--waiters nil)
          (drover-cheap--signed-in-waiters nil)
          (drover-cheap--resolved nil)
+         (drover-cheap--resolved-quick nil)
          (drover-cheap--following t)
          (drover-cheap-host-kind 'mongodb)
          (opencode-catalog-generation 0)
@@ -845,17 +846,23 @@ kept in `drover-cheap-test-timers', for the test to run."
          (drover-cheap--former-path nil)
          (drover-cheap-attempts 4)
          (drover-cheap-variant "low")
+         (drover-cheap-quick-tiers '(alias luna))
+         (drover-cheap-quick-variant '("none" "minimal" "low"))
+         (drover-cheap-quick-hedge 0.75)
+         (drover-cheap--external (make-hash-table :test #'equal))
          (drover-cheap-load-wait 5)
          (process-environment (cons "OPENCODE_CONFIG_DIR=/oc" process-environment)))
      (cl-letf (((symbol-function 'opencode-service-read-registration)
                 (lambda () (list :url "http://127.0.0.1:1" :password "x" :pid (emacs-pid))))
                ((symbol-function 'drover-model-cheap-fetch)
-                (lambda (callback)
-                  (funcall callback (drover-cheap-resolve drover-cheap-test-reaver-models
-                                                          drover-cheap-test-reaver-providers
-                                                          (drover-cheap-integration-auths
-                                                           drover-cheap-test-reaver-integrations)
-                                                          'mongodb))))
+                (lambda (callback &optional quick)
+                  (funcall callback (if (not (drover-cheap-service-running-p))
+                                        '(:failure "OpenCode's service does not run")
+                                      (drover-cheap-resolve drover-cheap-test-reaver-models
+                                                            drover-cheap-test-reaver-providers
+                                                            (drover-cheap-integration-auths
+                                                             drover-cheap-test-reaver-integrations)
+                                                            'mongodb quick)))))
                ((symbol-function 'run-with-timer)
                 (lambda (_seconds repeat function &rest arguments)
                   (should-not repeat)
@@ -1163,10 +1170,311 @@ kept in `drover-cheap-test-timers', for the test to run."
       (dolist (case '(((:none "no provider offers one") (:failure "no cheap model, no provider offers one" :none t))
                       ((:failure "Boom") (:failure "Boom"))))
         (setq results nil)
-        (cl-letf (((symbol-function 'drover-model-cheap-fetch) (lambda (callback) (funcall callback (car case)))))
+        (cl-letf (((symbol-function 'drover-model-cheap-fetch) (lambda (callback &optional _quick) (funcall callback (car case)))))
           (drover-cheap-generate "Changes" nil (lambda (result) (push result results))))
         (should-not drover-cheap-test-asked)
         (should (equal results (cdr case)))))))
+
+;;;; Requests someone waits for
+
+(ert-deftest drover-cheap-test-quick-rank ()
+  "A quick request tries the quickest tiers first, the providers kept in the host's order."
+  (let ((drover-cheap-quick-tiers '(alias luna))
+        (reaver (drover-cheap-integration-auths drover-cheap-test-reaver-integrations)))
+    (cl-flet ((chain (quick)
+                (mapcar (lambda (model) (plist-get model :model))
+                        (drover-cheap-chain drover-cheap-test-reaver-models drover-cheap-test-reaver-providers
+                                            reaver 'mongodb quick))))
+      (should (equal (seq-take (chain nil) 2) '("github-copilot/claude-haiku-5.5" "ai-gateway-openai/gpt-6-luna")))
+      (should (equal (seq-take (chain t) 2) '("github-copilot/gpt-6-luna" "ai-gateway-openai/gpt-6-luna")))
+      ;; Every provider is still tried, by its quickest model.
+      (cl-flet ((providers (chain) (sort (mapcar (lambda (model) (car (split-string model "/"))) chain) #'string<)))
+        (should (equal (providers (chain t)) (providers (chain nil)))))
+      (should (member "prodsec-gateway/claude-haiku-5-5" (chain t)))
+      ;; The tier a model ranks in is told as it is.
+      (should (eq (plist-get (drover-cheap-resolve drover-cheap-test-reaver-models drover-cheap-test-reaver-providers
+                                                   reaver 'mongodb t)
+                             :tier)
+                  'luna))
+      ;; A tier named that is no tier is passed over; none named, the order is the usual one.
+      (let ((drover-cheap-quick-tiers '(nonesuch luna)))
+        (should (equal (car (chain t)) "github-copilot/gpt-6-luna")))
+      (let ((drover-cheap-quick-tiers nil))
+        (should (equal (chain t) (chain nil)))))
+    ;; A personal host signed in to ChatGPT alone: its Luna either way.
+    (should (equal (plist-get (drover-cheap-resolve drover-cheap-test-core-models drover-cheap-test-core-providers
+                                                    (drover-cheap-integration-auths drover-cheap-test-core-integrations)
+                                                    'personal t)
+                              :model)
+                   "openai/gpt-6-luna"))))
+
+(ert-deftest drover-cheap-test-variant ()
+  "A model runs at the variant asked when it offers it, the first offered of several, else its default."
+  (let ((haiku '(:variants ("low" "medium" "high")))
+        (luna '(:variants ("none" "low" "medium")))
+        (named '(:variants t))
+        (alias '(:variants nil)))
+    (should (equal (drover-cheap--variant haiku "low") "low"))
+    (should-not (drover-cheap--variant haiku "none"))
+    (should (equal (drover-cheap--variant haiku '("none" "minimal" "low")) "low"))
+    (should (equal (drover-cheap--variant luna '("none" "minimal" "low")) "none"))
+    (should-not (drover-cheap--variant luna nil))
+    (should-not (drover-cheap--variant alias '("none" "low")))
+    ;; A model named by its caller, its variants unknown, runs at the first.
+    (should (equal (drover-cheap--variant named '("none" "low")) "none"))
+    (should (equal (drover-cheap--ref (list :provider-id "openai" :id "gpt-6-luna" :variants '("none" "low"))
+                                      '("minimal" "low"))
+                   '((providerID . "openai") (id . "gpt-6-luna") (variant . "low"))))))
+
+(ert-deftest drover-cheap-test-generate-quick ()
+  "A quick request asks the quickest model of the chain at the least effort it offers."
+  (let ((results nil)
+        (bodies nil))
+    (drover-cheap-test-with-generation (lambda (_path model) (push model bodies) "reading claim dates")
+      (drover-cheap-generate "The script" "Describe it." (lambda (result) (push result results)) :quick t)
+      (should (equal (drover-cheap-test-asked-models) '("github-copilot/gpt-6-luna")))
+      ;; Its Luna offers low and high here: the first of the quick variants it offers.
+      (should (equal (car bodies) '((providerID . "github-copilot") (id . "gpt-6-luna") (variant . "low"))))
+      (should (equal (plist-get (car results) :text) "reading claim dates"))
+      ;; A model named runs at the first quick variant; a variant asked wins.
+      (drover-cheap-generate "The script" nil #'ignore :quick t :model "openai/gpt-6-luna")
+      (should (equal (car bodies) '((providerID . "openai") (id . "gpt-6-luna") (variant . "none"))))
+      (drover-cheap-generate "The script" nil #'ignore :quick t :variant "high")
+      (should (equal (car bodies) '((providerID . "github-copilot") (id . "gpt-6-luna") (variant . "high"))))
+      ;; Not quick: Haiku at low, as before.
+      (drover-cheap-generate "The script" nil #'ignore)
+      (should (equal (car bodies) '((providerID . "github-copilot") (id . "claude-haiku-5.5") (variant . "low")))))))
+
+(defmacro drover-cheap-test-with-pending (&rest body)
+  "Run BODY with generations left pending, their callbacks in `pending'.
+`pending' maps each model asked, \"PROVIDER/ID\", to the list of its
+:then and :else, the newest request's."
+  (declare (indent 0) (debug t))
+  `(let ((pending nil))
+     (drover-cheap-test-with-generation (lambda (_path _model) 'hang)
+       (cl-letf* ((request (symbol-function 'opencode-request))
+                  ((symbol-function 'opencode-request)
+                   (lambda (method path &rest arguments)
+                     (let ((model (alist-get 'model (plist-get arguments :body))))
+                       (setf (alist-get (format "%s/%s" (alist-get 'providerID model) (alist-get 'id model))
+                                        pending nil nil #'equal)
+                             (list (plist-get arguments :then) (plist-get arguments :else))))
+                     (apply request method path arguments))))
+         ,@body))))
+
+(defun drover-cheap-test-answer-with (pending model text)
+  "Have MODEL of PENDING answer TEXT, or fail with TEXT, an `opencode-error'."
+  (let ((callbacks (alist-get model pending nil nil #'equal)))
+    (if (stringp text)
+        (funcall (car callbacks) `((data (text . ,text))))
+      (funcall (cadr callbacks) text))))
+
+(ert-deftest drover-cheap-test-generate-hedged ()
+  "A quick request asks the next model as well once one has not answered in time; the first answer wins."
+  (drover-cheap-test-with-pending
+    (let ((results nil))
+      (drover-cheap-generate "The script" nil (lambda (result) (push result results)) :quick t)
+      (should (equal (drover-cheap-test-asked-models) '("github-copilot/gpt-6-luna")))
+      (should (length= drover-cheap-test-timers 1))
+      (drover-cheap-test-fire)
+      (should (equal (drover-cheap-test-asked-models) '("github-copilot/gpt-6-luna" "ai-gateway-openai/gpt-6-luna")))
+      ;; The next is armed in turn; the first answer wins, a later one is dropped.
+      (should (length= drover-cheap-test-timers 1))
+      (drover-cheap-test-answer-with pending "ai-gateway-openai/gpt-6-luna" "reading claim dates")
+      (drover-cheap-test-answer-with pending "github-copilot/gpt-6-luna" "too late")
+      (should (equal results '((:text "reading claim dates" :model "ai-gateway-openai/gpt-6-luna" :name "gpt-6-luna"))))
+      ;; Answered, the next armed asks nothing.
+      (drover-cheap-test-fire)
+      (should (length= drover-cheap-test-asked 2))))
+  ;; One asked as well failing, the next is asked; the first may still answer.
+  (drover-cheap-test-with-pending
+    (let ((results nil))
+      (drover-cheap-generate "The script" nil (lambda (result) (push result results)) :quick t :attempts 3)
+      (drover-cheap-test-fire)
+      (drover-cheap-test-answer-with pending "ai-gateway-openai/gpt-6-luna"
+                                     (drover-cheap-test-error "ProviderRequestError" 502 :reason "rate_limit"))
+      (should (length= drover-cheap-test-asked 3))
+      (drover-cheap-test-answer-with pending "github-copilot/gpt-6-luna" "reading claim dates")
+      (should (equal (plist-get (car results) :model) "github-copilot/gpt-6-luna"))))
+  ;; Every model failing, the failures are told once the last one asked failed.
+  (drover-cheap-test-with-pending
+    (let ((results nil))
+      (drover-cheap-generate "The script" nil (lambda (result) (push result results)) :quick t :attempts 2)
+      (drover-cheap-test-fire)
+      (should-not drover-cheap-test-timers)
+      (drover-cheap-test-answer-with pending "ai-gateway-openai/gpt-6-luna"
+                                     (drover-cheap-test-error "ProviderRequestError" 502 :reason "rate_limit"))
+      (should-not results)
+      (drover-cheap-test-answer-with pending "github-copilot/gpt-6-luna"
+                                     (drover-cheap-test-error "ProviderRequestError" 502 :reason "overloaded"))
+      (should (length= (split-string (plist-get (car results) :failure) "; ") 2))))
+  ;; A failure any model would share ends the request at once.
+  (drover-cheap-test-with-pending
+    (let ((results nil))
+      (drover-cheap-generate "The script" nil (lambda (result) (push result results)) :quick t)
+      (drover-cheap-test-fire)
+      (drover-cheap-test-answer-with pending "ai-gateway-openai/gpt-6-luna"
+                                     (drover-cheap-test-error "ProviderRequestError" 502 :reason "content_filter"))
+      (should (plist-get (car results) :failure))
+      (drover-cheap-test-answer-with pending "github-copilot/gpt-6-luna" "too late")
+      (should (length= results 1))))
+  ;; Not quick, or without hedging: the next only once one failed.
+  (drover-cheap-test-with-pending
+    (drover-cheap-generate "The script" nil #'ignore)
+    (should-not drover-cheap-test-timers)
+    (let ((drover-cheap-quick-hedge nil))
+      (drover-cheap-generate "The script" nil #'ignore :quick t)
+      (should-not drover-cheap-test-timers)))
+  ;; Cancelled, nothing more is asked.
+  (drover-cheap-test-with-pending
+    (funcall (drover-cheap-generate "The script" nil #'ignore :quick t))
+    (drover-cheap-test-fire)
+    (should (length= drover-cheap-test-asked 1))))
+
+(ert-deftest drover-cheap-test-quick-resolved-apart ()
+  "The model of quick requests is resolved and kept apart, both resolved again as the catalogs change."
+  (let ((catalogs `((model . ,drover-cheap-test-reaver-models) (provider . ,drover-cheap-test-reaver-providers)))
+        (integrations drover-cheap-test-reaver-integrations)
+        (drover-cheap-quick-tiers '(alias luna))
+        (results nil))
+    (drover-cheap-test-with-service catalogs integrations
+      (drover-model-cheap-fetch (lambda (result) (push result results)) t)
+      (drover-model-cheap-fetch (lambda (result) (push result results)))
+      (should (equal (mapcar (lambda (result) (plist-get result :model)) results)
+                     '("github-copilot/claude-haiku-5.5" "github-copilot/gpt-6-luna")))
+      (should (eq (cdr drover-cheap--resolved-quick) (cadr results)))
+      (setf (alist-get 'model catalogs) (drover-cheap-test-without drover-cheap-test-reaver-models "github-copilot"))
+      (drover-model-cheap-fetch (lambda (result) (push result results)) t)
+      (should (equal (plist-get (car results) :model) "ai-gateway-openai/gpt-6-luna"))
+      (let ((drover-cheap-quick-tiers nil))
+        (drover-model-cheap-fetch (lambda (result) (push result results)) t)
+        (should (equal (plist-get (car results) :model) "ai-gateway-openai/gpt-6-luna"))))))
+
+;;;; Asked by programs outside Emacs
+
+(defmacro drover-cheap-test-with-request (request &rest body)
+  "Run BODY with `directory' a new directory holding REQUEST as request.json.
+REQUEST is an alist written as JSON, or a string written as it is."
+  (declare (indent 1) (debug t))
+  `(let ((directory (file-name-as-directory (make-temp-file "drover-cheap-request-" t))))
+     (unwind-protect
+         (let ((coding-system-for-write 'utf-8-unix)
+               (request ,request))
+           (write-region (if (stringp request) request (decode-coding-string (json-serialize request) 'utf-8))
+                         nil (expand-file-name "request.json" directory) nil 'silent)
+           ,@body)
+       (delete-directory directory t))))
+
+(defun drover-cheap-test-answer (directory)
+  "Return the answer written in DIRECTORY, an alist, or nil when there is none."
+  (let ((file (expand-file-name "answer.json" directory)))
+    (and (file-exists-p file)
+         (with-temp-buffer
+           (let ((coding-system-for-read 'utf-8))
+             (insert-file-contents file))
+           (json-parse-buffer :object-type 'alist)))))
+
+(ert-deftest drover-cheap-test-external ()
+  "A program's request is read and deleted at once, and its answer written whole once the model answered."
+  (let ((bodies nil))
+    (drover-cheap-test-with-generation (lambda (_path model) (push model bodies) "reading «claim» dates")
+      (drover-cheap-test-with-request '((prompt . "document.title") (system . "Describe it.") (quick . t)
+                                        (timeout . 5))
+        (should (equal (drover-cheap-external-generate directory) "started"))
+        (should-not (file-exists-p (expand-file-name "request.json" directory)))
+        (should (equal (drover-cheap-test-answer directory)
+                       '((text . "reading «claim» dates") (model . "github-copilot/gpt-6-luna")
+                         (name . "gpt-6-luna"))))
+        (should (equal (car drover-cheap-test-asked)
+                       '("/api/experimental/generate/text" "github-copilot/gpt-6-luna"
+                         "Describe it.\n\ndocument.title")))
+        (should (zerop (hash-table-count drover-cheap--external)))
+        ;; No temporary file is left beside the answer.
+        (should (equal (directory-files directory nil "\\`[^.]") '("answer.json"))))
+      ;; Not quick, a model's variant asked: as the request says; null is its default.
+      (drover-cheap-test-with-request '((prompt . "x") (variant . ["none" "high"]))
+        (drover-cheap-external-generate directory)
+        (should (equal (car bodies) '((providerID . "github-copilot") (id . "claude-haiku-5.5") (variant . "high")))))
+      (drover-cheap-test-with-request "{\"prompt\": \"x\", \"variant\": null, \"quick\": false}"
+        (drover-cheap-external-generate directory)
+        (should (equal (car bodies) '((providerID . "github-copilot") (id . "claude-haiku-5.5"))))))))
+
+(ert-deftest drover-cheap-test-external-failures ()
+  "A program is told why there is no answer: no model, no service, no answer in time."
+  (drover-cheap-test-with-generation (lambda (_path _model) 'hang)
+    ;; No answer in time: the request is cancelled, and the program told.
+    (drover-cheap-test-with-request '((prompt . "x") (timeout . 4))
+      (drover-cheap-external-generate directory)
+      (should-not (drover-cheap-test-answer directory))
+      (should (= (hash-table-count drover-cheap--external) 1))
+      (drover-cheap-test-fire)
+      (should (equal (drover-cheap-test-answer directory) '((failure . "no answer within 4 s"))))
+      (should (zerop (hash-table-count drover-cheap--external))))
+    ;; The time asked is bounded, 30 s by default.
+    (drover-cheap-test-with-request '((prompt . "x") (timeout . 9999))
+      (let (seconds)
+        (cl-letf (((symbol-function 'run-with-timer)
+                   (lambda (delay _repeat &rest _) (setq seconds delay) (timer-create))))
+          (drover-cheap-external-generate directory))
+        (should (= seconds 300))
+        (drover-cheap-external-cancel directory)))
+    (drover-cheap-test-with-request '((prompt . "x"))
+      (let (seconds)
+        (cl-letf (((symbol-function 'run-with-timer)
+                   (lambda (delay _repeat &rest _) (setq seconds delay) (timer-create))))
+          (drover-cheap-external-generate directory))
+        (should (= seconds 30))
+        (drover-cheap-external-cancel directory)))
+    ;; The program gave up: nothing is written, and asking again cancels nothing.
+    (drover-cheap-test-with-request '((prompt . "x"))
+      (drover-cheap-external-generate directory)
+      (should (equal (drover-cheap-external-cancel directory) "cancelled"))
+      (should (equal (drover-cheap-external-cancel directory) "none"))
+      (should-not (drover-cheap-test-answer directory))
+      (should (zerop (hash-table-count drover-cheap--external))))
+    ;; Its directory gone, the answer is written nowhere, and that is no error.
+    (drover-cheap-test-with-request '((prompt . "x") (timeout . 4))
+      (setq drover-cheap-test-timers nil)
+      (drover-cheap-external-generate directory)
+      (delete-directory directory t)
+      (drover-cheap-test-fire)
+      (should-not (file-exists-p directory))
+      (make-directory directory))
+    (cl-letf (((symbol-function 'opencode-service-read-registration) (lambda () nil)))
+      (drover-cheap-test-with-request '((prompt . "x"))
+        (drover-cheap-external-generate directory)
+        (should (equal (drover-cheap-test-answer directory) '((failure . "OpenCode's service does not run"))))))
+    (cl-letf (((symbol-function 'drover-model-cheap-fetch)
+               (lambda (callback &optional _quick) (funcall callback '(:none "no provider offers one")))))
+      (drover-cheap-test-with-request '((prompt . "x"))
+        (drover-cheap-external-generate directory)
+        (should (equal (drover-cheap-test-answer directory)
+                       '((failure . "no cheap model, no provider offers one") (none . t))))))))
+
+(ert-deftest drover-cheap-test-external-refused ()
+  "A request that does not read is refused on one line, and deleted; nothing is asked."
+  (drover-cheap-test-with-generation (lambda (_path _model) "never")
+    (dolist (case `(("not json" "The request is not JSON")
+                    ("[\"x\"]" "The request has no prompt")
+                    ("{\"system\": \"x\"}" "The request has no prompt")
+                    ("{\"prompt\": \"  \"}" "The request has no prompt")
+                    ("{\"prompt\": 3}" "The request's prompt is not text")
+                    ("{\"prompt\": \"x\", \"variant\": [\"low\", 3]}" "The request's variant is not a name or a list of names")
+                    ("{\"prompt\": \"x\", \"timeout\": -1}" "The request's timeout is not a number of seconds")
+                    ("{\"prompt\": \"x\", \"quick\": \"yes\"}" "The request's quick is not true or false")
+                    (,(concat "{\"prompt\": \"" (make-string drover-cheap--external-limit ?x) "\"}")
+                     ,(format "The request holds more than %d bytes" drover-cheap--external-limit))))
+      (drover-cheap-test-with-request (car case)
+        (should (equal (cadr (should-error (drover-cheap-external-generate directory) :type 'user-error))
+                       (cadr case)))
+        (should-not (directory-files directory nil "\\`[^.]"))))
+    (let ((directory (make-temp-file "drover-cheap-request-" t)))
+      (unwind-protect
+          (should (string-prefix-p "No request in "
+                                   (cadr (should-error (drover-cheap-external-generate directory) :type 'user-error))))
+        (delete-directory directory t)))
+    (should-not drover-cheap-test-asked)
+    (should (zerop (hash-table-count drover-cheap--external)))))
 
 ;;;; OpenCode's titles
 
