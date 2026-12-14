@@ -93,10 +93,13 @@
 (require 'opencode)
 (require 'seq)
 (require 'subr-x)
+(require 'url-util)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 51))
   (load "drover-core" nil t))
+
+(declare-function drover-drafts-catch-up-waiting "drover-drafts" (backend))
 
 ;; Recent additions to opencode.el.
 (declare-function opencode-fetch-sessions "opencode-sessions" (query callback &optional else cursor accumulated))
@@ -1280,6 +1283,90 @@ of another host's service is that host's drover's."
       (when-let* ((id (alist-get 'sessionID (alist-get 'data event)))
                   ((stringp id)))
         (drover-note-deleted (cons 'opencode id))))))
+
+;;;; Prompts the user sent, from every client
+
+;; The service tells each prompt its sessions take, whichever client
+;; sent it: opencode.el's buffers and drover's prompt, OpenCode's TUI,
+;; web app or CLI.  The backend tells drover those of the user's (see
+;; `drover-note-user-prompt'), by their identifiers, and drover's prompt
+;; and the buffers tell none (:prompts-told): what drover submitted for
+;; an agent, a schedule or another host carries
+;; `drover-opencode-submitted-metadata', and is left out; another host's
+;; prompt its user wrote is told by this host's remote layer.  The
+;; event stream replays nothing once it comes back: the prompts it may
+;; have missed are read from the service then, and before an agent's
+;; draft goes (:user-prompts, see `drover-drafts-catch-up').
+
+(defconst drover-opencode-prompts-read 30
+  "Messages of a session read at most, newest first, for the prompts drover missed.")
+
+(defun drover-opencode--submitted-p (metadata)
+  "Return non-nil when METADATA, a prompt's, says drover submitted it.
+For an agent, a schedule or another host (see
+`drover-opencode-submitted-metadata')."
+  (and (listp metadata)
+       (eq (alist-get 'submitted (alist-get 'drover metadata)) t)))
+
+(defun drover-opencode--prompt-enqueued (event)
+  "Tell drover of the prompt of the user's EVENT, `session.inbox.enqueued', tells.
+Whichever client sent it; not one drover submitted, nor one of another
+host's service, which that host's drover tells."
+  (drover-with-reporting "OpenCode prompts"
+    (unless (drover-opencode--remote-p)
+      (let* ((data (alist-get 'data event))
+             (item (alist-get 'item data))
+             (payload (alist-get 'payload item))
+             (session (alist-get 'sessionID data))
+             (id (alist-get 'inboxID data))
+             (text (alist-get 'text payload)))
+        (when (and (equal (alist-get 'type item) "user")
+                   (stringp session) (stringp id) (stringp text)
+                   (not (drover-opencode--submitted-p (alist-get 'metadata payload))))
+          (drover-note-user-prompt (cons 'opencode session) text
+                                   (or (opencode-time-seconds (alist-get 'created event)) (float-time))
+                                   id))))))
+
+(defun drover-opencode--prompts-missed (_event)
+  "Tell the prompts the service took while its events did not come.
+Those of the sessions whose drafts wait for the user (see
+`drover-drafts-catch-up-waiting'), once the stream is connected again."
+  (drover-with-reporting "OpenCode prompts"
+    (unless (drover-opencode--remote-p)
+      (when (featurep 'drover-drafts)
+        (drover-drafts-catch-up-waiting 'opencode)))))
+
+(defun drover-opencode--user-prompts (session since callback)
+  "Read the prompts of the user's SESSION took at SINCE or after.
+Then call CALLBACK once with them, each a plist of :id, :time and
+:text, newest first, or with nil when the service did not tell them.
+Among the session's last `drover-opencode-prompts-read' messages, those
+drover submitted left out.  The backend's :user-prompts."
+  (let ((called nil))
+    (cl-flet ((answer (prompts)
+                (unless called
+                  (setq called t)
+                  (drover-with-reporting "OpenCode prompts"
+                    (funcall callback prompts)))))
+      (condition-case nil
+          (opencode-request
+           'get (format "/api/session/%s/message" (url-hexify-string (drover-session-id session)))
+           :directory (drover-session-directory session) :buffer nil
+           :query `((limit . ,drover-opencode-prompts-read) (order . "desc"))
+           :then (lambda (response)
+                   (answer
+                    (seq-keep (lambda (message)
+                                (let ((id (alist-get 'id message))
+                                      (text (alist-get 'text message))
+                                      (time (opencode-time-seconds (alist-get 'created (alist-get 'time message)))))
+                                  (and (equal (alist-get 'type message) "user")
+                                       (stringp id) (stringp text) time (>= time since)
+                                       (not (drover-opencode--submitted-p (alist-get 'metadata message)))
+                                       (list :id id :time time :text text))))
+                              (let ((data (opencode-request-data response)))
+                                (and (listp data) data)))))
+           :else (lambda (_error) (answer nil)))
+        (error (answer nil))))))
 
 (defconst drover-opencode--moving-events
   '("session.archived" "session.unarchived" "session.deleted" "server.connected")
@@ -2775,6 +2862,9 @@ not follow a replacement; ELSE a line.  The backend's :automation-act."
      :attach-file #'drover-opencode--attach-file
      :attachment-file #'drover-opencode--attachment-file
      :notice #'drover-opencode--notice
+     ;; The service tells every prompt, whichever client sent it.
+     :prompts-told t
+     :user-prompts #'drover-opencode--user-prompts
      :goal-command #'drover-opencode--goal-command
      :goal-state #'drover-opencode--goal-state
      :automations #'drover-opencode--automations
@@ -3497,6 +3587,7 @@ the keys of `drover-opencode-items-mode', in every session buffer."
 (declare-function drover-drafts-approve-toggle "drover-drafts" ())
 (declare-function drover-drafts-discard-at-point "drover-drafts" ())
 (declare-function drover-drafts-remove-file-at-point "drover-drafts" ())
+(declare-function drover-drafts-edit-recipients "drover-drafts" ())
 (declare-function drover-drafts-file-lines "drover-drafts" (draft))
 (declare-function drover-drafts-edit "drover-drafts" ())
 (declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
@@ -3579,7 +3670,7 @@ buffer."
 (defun drover-opencode--draft-status-line (draft)
   "Return the line of DRAFT telling where it stands and the keys acting on it."
   (let ((hint (substitute-command-keys
-               (concat "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends · `\\[drover-drafts-approve-toggle]` approves for the agent to send · `\\[drover-drafts-edit]` edits apart · "
+               (concat "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends · `\\[drover-drafts-approve-toggle]` approves for the agent to send · `\\[drover-drafts-edit]` edits apart · `\\[drover-drafts-edit-recipients]` changes where it goes · "
                        (if (plist-get draft :files) "`\\[drover-drafts-remove-file-at-point]` removes a file · " "")
                        "`\\[drover-drafts-discard-at-point]` discards"))))
     (pcase (plist-get draft :status)
@@ -3671,7 +3762,8 @@ on a draft alone."
   "C-c C-a" '(menu-item "" drover-drafts-approve-toggle :filter drover-opencode--draft-key)
   "C-c '" '(menu-item "" drover-drafts-edit :filter drover-opencode--draft-key)
   "C-c C-k" '(menu-item "" drover-drafts-discard-at-point :filter drover-opencode--draft-key)
-  "C-c C-d" '(menu-item "" drover-drafts-remove-file-at-point :filter drover-opencode--draft-key))
+  "C-c C-d" '(menu-item "" drover-drafts-remove-file-at-point :filter drover-opencode--draft-key)
+  "C-c C-t" '(menu-item "" drover-drafts-edit-recipients :filter drover-opencode--draft-key))
 
 (define-minor-mode drover-opencode-drafts-mode
   "Keys on the drafts the calls of an OpenCode buffer show.
@@ -3681,6 +3773,7 @@ On a draft:
 \\[drover-drafts-approve-toggle] approves it for its agent to send, or withdraws that.
 \\[drover-drafts-edit] edits it in a buffer of its own.
 \\[drover-drafts-remove-file-at-point] removes the file of the line at point, or one asked for.
+\\[drover-drafts-edit-recipients] changes where it goes.
 \\[drover-drafts-discard-at-point] discards it.
 Its text is edited in place.  Anywhere else, these keys are what they
 are without the mode."
@@ -3809,11 +3902,16 @@ prompts are edited there, unless the user chose functions of their own
   (when (and (boundp 'opencode-session-summary-function) (null opencode-session-summary-function))
     (setq opencode-session-summary-function #'drover-opencode-brief)
     (drover-opencode--show-briefs))
+  ;; Here rather than as the backend starts: a drover loaded anew follows them at once.
+  (opencode-events-register "session.inbox.enqueued" #'drover-opencode--prompt-enqueued)
+  (opencode-events-register "server.connected" #'drover-opencode--prompts-missed)
   (drover-opencode--items-install)
   (drover-opencode--drafts-install))
 
 (defun drover-opencode--uninstall ()
   "Undo `drover-opencode--install'."
+  (opencode-events-unregister "session.inbox.enqueued" #'drover-opencode--prompt-enqueued)
+  (opencode-events-unregister "server.connected" #'drover-opencode--prompts-missed)
   (drover-opencode--items-uninstall)
   (drover-opencode--drafts-uninstall)
   (remove-hook 'opencode-session-mode-hook #'drover-opencode--setup-session-buffer)

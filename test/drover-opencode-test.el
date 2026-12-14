@@ -2173,6 +2173,54 @@ closes then, and the close tells only of the input kept."
         (drover-opencode--session-deleted '((type . "session.deleted") (data (sessionID . "ses_there")))))
       (should (equal deleted '((opencode . "ses_gone")))))))
 
+(ert-deftest drover-opencode-test-prompts-told ()
+  "The service tells the user's prompts, whichever client sent them; drover's own are left out.
+And the prompts the event stream missed are read from the service."
+  (drover-opencode-test-with nil
+    (drover-start)
+    (let* ((told nil)
+           (drover-user-prompt-functions (list (lambda (&rest arguments) (push arguments told) nil)))
+           (event (lambda (type text &optional metadata)
+                    `((type . "session.inbox.enqueued") (created . 1795000000000)
+                      (data (sessionID . "ses_a") (inboxID . "msg_1")
+                            (item (type . ,type) (payload (text . ,text) ,@(and metadata `((metadata . ,metadata))))
+                                  (delivery . "steer")))))))
+      (should (memq #'drover-opencode--prompt-enqueued (gethash "session.inbox.enqueued" opencode-events--handlers)))
+      (should (memq #'drover-opencode--prompts-missed (gethash "server.connected" opencode-events--handlers)))
+      (should (drover-backend-property 'opencode :prompts-told))
+      ;; Typed in the TUI, the web app, a buffer: told by the service, with its identifier.
+      (drover-opencode--prompt-enqueued (funcall event "user" "send #1" '((thinkingLoss . "ask"))))
+      (should (equal told '(((opencode . "ses_a") "send #1" 1795000000.0 "msg_1"))))
+      ;; Submitted by drover, for an agent, a schedule or another host; or no prompt of a user.
+      (drover-opencode--prompt-enqueued (funcall event "user" "send #1" '((drover (submitted . t)))))
+      (drover-opencode--prompt-enqueued (funcall event "synthetic" "send #1"))
+      (cl-letf (((symbol-function 'drover-opencode--remote-p) (lambda () t)))
+        (drover-opencode--prompt-enqueued (funcall event "user" "send #1")))
+      (should (length= told 1))
+      ;; drover's prompt and the buffers tell nothing more: the service told it.
+      (drover-note-sent-text (drover-session-create :backend 'opencode :id "ses_a") "send #1")
+      (should (length= told 1))
+      ;; What the stream missed, read from the service: the user's prompts since the time asked.
+      (drover-opencode-test-with-service
+        (let ((read 'none))
+          (drover-opencode--user-prompts (drover-session-create :backend 'opencode :id "ses_a" :directory "/work/")
+                                         1795000000.0 (lambda (prompts) (setq read prompts)))
+          (pcase-let ((`(get ,path . ,keys) (car requests)))
+            (should (equal path "/api/session/ses_a/message"))
+            (should (equal (plist-get keys :directory) "/work/"))
+            (funcall (plist-get keys :then)
+                     `((data ((type . "assistant") (id . "msg_4") (time (created . 1795000004000)))
+                             ((type . "user") (id . "msg_3") (text . "send #2") (time (created . 1795000003000)))
+                             ((type . "user") (id . "msg_2") (text . "send #2") (time (created . 1795000002000))
+                              (metadata (drover (submitted . t))))
+                             ((type . "user") (id . "msg_0") (text . "earlier") (time (created . 1794999999000)))))))
+          (should (equal read '((:id "msg_3" :time 1795000003.0 :text "send #2"))))
+          ;; A service not answering tells nothing.
+          (drover-opencode--user-prompts (drover-session-create :backend 'opencode :id "ses_b") 0
+                                         (lambda (prompts) (setq read prompts)))
+          (funcall (plist-get (cddr (car requests)) :else) 'refused)
+          (should-not read))))))
+
 (ert-deftest drover-opencode-test-archived-fetched-again ()
   "Archiving, restoring or deleting a session fetches the lists shown again, once a burst ends."
   (drover-opencode-test-with nil

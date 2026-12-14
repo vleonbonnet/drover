@@ -126,6 +126,7 @@
 (declare-function drover-items-set "drover-items" (session items))
 (declare-function drover-drafts-create "drover-drafts" (session kind to text &optional files))
 (declare-function drover-drafts-check-files "drover-drafts" (kind paths &optional directory host))
+(declare-function drover-drafts-check-to "drover-drafts" (kind given))
 (declare-function drover-drafts--key "drover-drafts" (session))
 (declare-function drover-drafts-seen "drover-drafts" (key numbers))
 (declare-function drover-drafts-revise "drover-drafts" (key number to text &optional files))
@@ -787,19 +788,21 @@ Each a vector of [NAME CONTENT], as the sender found them.")
 (defun drover-remote-agent--drafts-sender ()
   "Have the agent send its drafts, and those of its peers, through a test sender.
 It keeps what it sent, the files read as it sends, and answers a link
-of its own."
-  (setq drover-drafts-senders
-        (list (cons 'slack (lambda (draft callback)
-                             (push (plist-get draft :text) drover-remote-agent--drafts-sent)
-                             (push (vconcat (mapcar (lambda (file)
-                                                      (vector (plist-get file :name)
-                                                              (with-temp-buffer
-                                                                (insert-file-contents (plist-get file :path))
-                                                                (buffer-string))))
-                                                    (plist-get draft :files)))
-                                   drover-remote-agent--drafts-files)
-                             (funcall callback (list :link (format "https://agent.slack.com/archives/C1/p%d"
-                                                                   (length drover-remote-agent--drafts-sent)))))))))
+of its own: a Slack permalink, or an email's mu4e link."
+  (cl-flet ((sender (link)
+              (lambda (draft callback)
+                (push (plist-get draft :text) drover-remote-agent--drafts-sent)
+                (push (vconcat (mapcar (lambda (file)
+                                         (vector (plist-get file :name)
+                                                 (with-temp-buffer
+                                                   (insert-file-contents (plist-get file :path))
+                                                   (buffer-string))))
+                                       (plist-get draft :files)))
+                      drover-remote-agent--drafts-files)
+                (funcall callback (list :link (format link (length drover-remote-agent--drafts-sent)))))))
+    (setopt drover-drafts-senders
+            (list (cons 'slack (sender "https://agent.slack.com/archives/C1/p%d"))
+                  (cons 'email (sender "mu4e:msgid:%d@agent.example"))))))
 
 (defun drover-remote-agent--command (_connection message reply)
   "Run MESSAGE, a command, and answer through REPLY."
@@ -1031,17 +1034,25 @@ of its own."
        (funcall reply (list :ok t)))
       ("draft-create"
        ;; A draft of session ID, as its agent writes it: a Slack message
-       ;; of TEXT to CHANNEL, carrying FILES, paths of this host.  Its
-       ;; drafts are sent by the agent's test sender, which keeps what
-       ;; it sent (see "drafts-sent").
+       ;; of TEXT to CHANNEL, or, KIND "email", an email of TEXT TO an
+       ;; address, of SUBJECT, or replying to the message REPLY,
+       ;; carrying FILES, paths of this host.  Its drafts are sent by
+       ;; the agent's test sender, which keeps what it sent (see
+       ;; "drafts-sent").
        (require 'drover-drafts)
        (drover-remote-agent--drafts-sender)
        (drover-changed-now)
-       (let ((draft (drover-drafts-create (drover-index-session (cons 'fake (plist-get args :id)))
-                                          'slack (list :channel (plist-get args :channel))
-                                          (plist-get args :text)
-                                          (and (plist-get args :files)
-                                               (drover-drafts-check-files 'slack (append (plist-get args :files) nil))))))
+       (let* ((kind (if (equal (plist-get args :kind) "email") 'email 'slack))
+              (draft (drover-drafts-create (drover-index-session (cons 'fake (plist-get args :id)))
+                                           kind
+                                           (if (eq kind 'email)
+                                               (drover-drafts-check-to 'email (list :to (plist-get args :to)
+                                                                                    :subject (plist-get args :subject)
+                                                                                    :reply (plist-get args :reply)))
+                                             (list :channel (plist-get args :channel)))
+                                           (plist-get args :text)
+                                           (and (plist-get args :files)
+                                                (drover-drafts-check-files kind (append (plist-get args :files) nil))))))
          (funcall reply (list :n (plist-get draft :id)))))
       ("draft-files"
        ;; The paths of the files the draft N of session ID carries.

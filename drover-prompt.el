@@ -87,7 +87,7 @@
 (require 'drover-codex)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 42))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 51))
   (load "drover-core" nil t))
 
 (declare-function org-id-get-create "org-id" (&optional force))
@@ -1674,7 +1674,8 @@ prompt, are then told their pieces went to SESSION (see
           session explicit
           (lambda ()
             (unwind-protect
-                (when (drover-prompt--deliver session target text token (plist-get content :attachments))
+                (when (let ((drover-sending-user-prompt t))
+                        (drover-prompt--deliver session target text token (plist-get content :attachments)))
                   (when (drover-prompt--unchanged-p content buffer)
                     (drover-prompt-consume content buffer))
                   (when (drover-prompt--hands-off-p session token)
@@ -1758,7 +1759,8 @@ of HANDED, quoted in it, are told their pieces went to the new session
                             (when (drover-prompt--hiding
                                    hidden
                                    (lambda ()
-                                     (drover-prompt--deliver session nil text nil (plist-get content :attachments))))
+                                     (let ((drover-sending-user-prompt t))
+                                       (drover-prompt--deliver session nil text nil (plist-get content :attachments)))))
                               (when (drover-prompt--unchanged-p content buffer)
                                 (drover-prompt-consume content buffer))
                               (drover-prompt--sent session t)

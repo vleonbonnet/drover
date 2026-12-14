@@ -61,7 +61,7 @@ me's conversation is conv-me; other is a session drover knows."
                                  (drover-test-session "other" :engine 'fake :engine-id "conv-other"))
                            "me"
      (let ((drover-drafts--table nil)
-           (drover-drafts--submitted nil)
+           (drover-drafts--known nil)
            (drover-drafts-hosts nil)
            (drover-drafts-senders '((slack . drover-drafts-test-sender) (email . drover-drafts-test-sender)))
            (drover-drafts-test-sent nil)
@@ -241,7 +241,152 @@ me's conversation is conv-me; other is a session drover knows."
       (should (eq (plist-get (drover-drafts-get key 2) :status) 'approved))
       (should-not (file-exists-p file)))))
 
+(ert-deftest drover-drafts-test-claude-code-counts-once ()
+  "A prompt drover typed in Claude Code's terminal for the user counts once, not again from its hook."
+  (drover-drafts-test-with
+    (let* ((session (drover-test-session "cc" :engine 'claude-code :engine-id "abc-123"))
+           (key (drover-drafts--key session))
+           (file (expand-file-name "abc-123.jsonl" (drover-drafts-prompts-directory))))
+      (drover-drafts-create session 'slack '(:channel "C1") "One")
+      (drover-drafts--put key 1 :created (- (float-time) 10) :changed (- (float-time) 10))
+      ;; The user sends it from drover's prompt: approved there.
+      (drover-note-sent-text session "send #1")
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'approved))
+      ;; The user withdraws it; the hook's copy of the same prompt counts no more.
+      (drover-drafts-approve key 1 nil)
+      (make-directory (drover-drafts-prompts-directory) t)
+      (with-temp-file file
+        (insert (json-serialize `((prompt . "send #1") (at . ,(+ (float-time) 1)))) "\n"))
+      (drover-drafts-take-prompts session)
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'draft)))))
+
+(ert-deftest drover-drafts-test-prompt-nearly ()
+  "A first line naming drafts to send and saying more approves nothing, which the user is told."
+  (should (equal (drover-drafts-prompt-nearly "send #3, confirm once it's sent that the attachment made it") '(3)))
+  (should (equal (drover-drafts-prompt-nearly "Post #3 and #4 then stop") '(3 4)))
+  (should (equal (drover-drafts-prompt-nearly "send #3 but shorter") '(3)))
+  (should-not (drover-drafts-prompt-nearly "send #3"))
+  (should-not (drover-drafts-prompt-nearly "send #3."))
+  (should-not (drover-drafts-prompt-nearly "send it to Ann"))
+  (should-not (drover-drafts-prompt-nearly "sending #3 later"))
+  (drover-drafts-test-with
+    (drover-drafts-test-create)
+    (let ((key (drover-drafts-test-me))
+          (told nil))
+      (cl-letf (((symbol-function 'drover-message)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) told))))
+        (should (equal (drover-note-user-prompt key "send #1, and tell me once it went" (+ (float-time) 1))
+                       '(:approved nil :nearly (1)))))
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'draft))
+      (should (equal told '("Draft #1 not approved: a prompt approves it with a first line saying only send #1"))))))
+
+(ert-deftest drover-drafts-test-prompt-counts-once ()
+  "A prompt counts once, by its identifier, and for the drafts as the user saw them."
+  (drover-drafts-test-with
+    (let ((key (drover-drafts-test-me))
+          (now (float-time)))
+      (drover-drafts-test-create)
+      (drover-drafts--put key 1 :created (- now 60) :changed (- now 60))
+      ;; Told twice, as a source catching up tells it: approved once.
+      (should (equal (drover-note-user-prompt key "send #1" (- now 30) "msg_1") '(:approved (1) :nearly nil)))
+      (drover-drafts-approve key 1 nil)
+      (should-not (drover-note-user-prompt key "send #1" (- now 30) "msg_1"))
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'draft))
+      ;; Kept across a restart.
+      (setq drover-drafts--table nil)
+      (should (member "msg_1" (plist-get (drover-drafts--list key) :prompts)))
+      ;; Sent before the user withdrew it: that approval is older than the withdrawal.
+      (should-not (drover-note-user-prompt key "send #1" (- now 30) "msg_2"))
+      ;; A prompt sent before the agent changed the draft approves nothing of it.
+      (drover-drafts-test-create)
+      (drover-drafts--put key 2 :created (- now 60) :changed (- now 10))
+      (should-not (drover-note-user-prompt key "send #2" (- now 20) "msg_3"))
+      (should (eq (plist-get (drover-drafts-get key 2) :status) 'draft))
+      ;; Nor a bare send a draft created after it: the one waiting then goes.
+      (should-not (drover-note-user-prompt key "send" (- now 70) "msg_4"))
+      (should (equal (drover-note-user-prompt key "send #2" now "msg_5") '(:approved (2) :nearly nil))))))
+
+(ert-deftest drover-drafts-test-prompts-told-by-the-backend ()
+  "A backend telling its prompts is drover's one source of them: its sessions' prompts typed here count once."
+  (drover-drafts-test-with
+    (apply #'drover-register-backend 'fake (append (list :prompts-told t) (alist-get 'fake drover--backends)))
+    (drover-drafts-test-create)
+    (let ((key (drover-drafts-test-me))
+          (session (drover-index-session '(fake . "me"))))
+      ;; Typed in drover's prompt: the backend tells it, not drover's prompt.
+      (drover-note-sent-text session "send #1")
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'draft))
+      (drover-note-user-prompt key "send #1" (+ (float-time) 1) "msg_1")
+      (should (eq (plist-get (drover-drafts-get key 1) :status) 'approved)))))
+
+(ert-deftest drover-drafts-test-caught-up-before-the-agent-sends ()
+  "The agent sending a draft not approved has the prompts drover missed read first."
+  (drover-drafts-test-with
+    (let ((told nil)
+          (results nil))
+      (apply #'drover-register-backend 'fake
+             (append (list :user-prompts (lambda (_session since callback)
+                                           (push since told)
+                                           (funcall callback (list (list :id "msg_9" :time (+ since 1) :text "send #1")))))
+                     (alist-get 'fake drover--backends)))
+      (drover-drafts-test-create)
+      (let ((key (drover-drafts-test-me)))
+        (drover-drafts-send key 1 'agent (lambda (result) (push result results)))
+        (should (equal told (list (plist-get (drover-drafts-get key 1) :created))))
+        (should (eq (plist-get (car results) :status) 'sent))
+        (should (eq (plist-get (drover-drafts-get key 1) :approval) 'prompt))
+        ;; A backend that never answers: refused once the wait ran out.
+        (apply #'drover-register-backend 'fake
+               (append (list :user-prompts #'ignore) (alist-get 'fake drover--backends)))
+        (drover-drafts-test-create)
+        (let ((drover-drafts-catch-up-seconds 0.05))
+          (drover-drafts-send key 2 'agent (lambda (result) (push result results)))
+          (should-not (cdr results))
+          (should (with-timeout (5 nil) (while (not (cdr results)) (accept-process-output nil 0.05)) t))
+          (should (string-match-p "has not approved draft #2" (plist-get (car results) :failure))))))))
+
 ;;;; Sending
+
+(ert-deftest drover-drafts-test-edit-recipients ()
+  "The user changes where a draft goes; the agent is told, and reads it before changing it."
+  (drover-drafts-test-with
+    (drover-drafts-test-create "email" "Hello Ann" nil nil nil "ann@example.com" nil nil "Lunch")
+    (let ((key (drover-drafts-test-me))
+          (session (drover-index-session '(fake . "me"))))
+      (let ((draft (drover-drafts-edit-to key 1 '(:to "ann@example.com, bob@example.com" :cc "cy@example.com"
+                                                      :subject "Lunch on Friday"))))
+        (should (equal (plist-get draft :to) '(:to "ann@example.com, bob@example.com" :cc "cy@example.com"
+                                                   :bcc nil :subject "Lunch on Friday" :reply nil :from nil)))
+        (should (eq (plist-get draft :by) 'user))
+        (should (equal (plist-get draft :revision) 2)))
+      (should (seq-some (lambda (text) (string-search "The user changed where draft #1 goes: to ann@example.com, bob@example.com, cc cy@example.com, “Lunch on Friday”" text))
+                        (drover-drafts-test-notices)))
+      (should (string-match-p "changed draft #1 since you read it"
+                              (drover-drafts-test-refusal #'drover-anvil--tool-draft-update 1 "Mine")))
+      ;; What does not go anywhere is refused, the draft as it was.
+      (should (string-match-p "Name where it goes" (cadr (should-error (drover-drafts-edit-to key 1 '(:to " "))))))
+      ;; A reply keeps the message it answers and the address it goes from.
+      (drover-drafts-test-create "email" "Yes" nil nil nil nil nil nil nil "orig@x.example")
+      (drover-drafts--put key 2 :to (plist-put (plist-get (drover-drafts-get key 2) :to) :from "me@x.example"))
+      (should (equal (plist-get (drover-drafts-edit-to key 2 '(:cc "dan@x.example" :reply "other@x.example")) :to)
+                     '(:to nil :cc "dan@x.example" :bcc nil :subject nil :reply "orig@x.example" :from "me@x.example")))
+      ;; A Slack message moves by its link; the command reads it.
+      (drover-drafts-test-create)
+      (with-temp-buffer
+        (setq-local drover-drafts-at-point-function (lambda () (cons session 3)))
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (_prompt &rest _) "https://x.slack.com/archives/C7/p1795000000000009")))
+          (drover-drafts-edit-recipients)))
+      (should (equal (plist-get (drover-drafts-get key 3) :to)
+                     '(:channel "C7" :thread "1795000000.000009"
+                                :link "https://x.slack.com/archives/C7/p1795000000000009" :dm nil)))
+      ;; Sent: changed no more.
+      (drover-drafts-act key 3 "send" nil #'ignore)
+      (should (string-match-p "was sent" (cadr (should-error (drover-drafts-edit-to key 3 '(:link "https://x.slack.com/archives/C1"))))))
+      ;; Through the act of a view, here or of another host.
+      (let ((result nil))
+        (drover-drafts-act key 1 "edit-to" (list :to '(:to "eve@example.com" :subject "Lunch")) (lambda (draft) (setq result draft)))
+        (should (equal (plist-get (plist-get result :to) :to) "eve@example.com"))))))
 
 (ert-deftest drover-drafts-test-agent-sends-what-was-approved ()
   "The agent sends a draft once approved, as it stands, and gets its link."
@@ -433,6 +578,52 @@ what was sent: the message's text, and `message-sent-hook' then."
         (drover-drafts-mail-send '(:kind email :to (:reply "none@x.example") :text "Hm")
                                  (lambda (result) (setq outcome result))))
       (should (string-match-p "no message of Message-ID none@x.example" (plist-get outcome :failure))))))
+
+(ert-deftest drover-drafts-test-email-message-id-sent ()
+  "The link of an email sent names the Message-ID that went, which message makes anew as it sends.
+Through message itself, its transport stood in for: mu4e composes with
+a Message-ID message may delete and generate again, as it did."
+  (require 'message)
+  (let* ((user-mail-address "me@work.example")
+         (mu4e-contexts nil)
+         (mu4e-mu-binary "mu")
+         (mu4e-compose-pre-hook nil)
+         (message-sent-hook nil)
+         (went nil)
+         (composed nil)
+         (outcome nil)
+         (message-send-mail-function
+          (lambda ()
+            (save-restriction
+              (message-narrow-to-headers-or-head)
+              (push (message-fetch-field "Message-ID") went)))))
+    (cl-letf (((symbol-function 'require)
+               (let ((require (symbol-function 'require)))
+                 (lambda (feature &rest more) (or (eq feature 'mu4e) (apply require feature more)))))
+              ((symbol-function 'mu4e-context-current) #'ignore)
+              ((symbol-function 'mu4e-context-determine) #'ignore)
+              ((symbol-function 'mu4e--prepare-draft) #'ignore)
+              ((symbol-function 'mu4e--decoded-message) #'ignore)
+              ((symbol-function 'mu4e--compose-cite) #'ignore)
+              ;; As mu4e does: the headers message generates, deletable.
+              ((symbol-function 'mu4e--prepare-draft-buffer)
+               (lambda (_type _parent)
+                 (message-generate-headers '(From Subject Date Message-ID))
+                 (setq composed (message-fetch-field "Message-ID"))))
+              ((symbol-function 'mu4e--message-call)
+               (lambda (function &rest arguments)
+                 (cl-letf (((symbol-function 'message-pop-to-buffer)
+                            (lambda (name &rest _) (set-buffer (get-buffer-create name)) (erase-buffer))))
+                   (apply function arguments)
+                   (current-buffer)))))
+      (drover-drafts-mail-send '(:kind email :to (:to "ann@x.example" :subject "Lunch") :text "Shall we?")
+                               (lambda (result) (setq outcome result))))
+    (should (length= went 1))
+    ;; Made anew: the one composed went nowhere.
+    (should-not (equal composed (car went)))
+    (should (string-match-p "\\`<[^>]+>\\'" (car went)))
+    (should (equal (plist-get outcome :link)
+                   (concat "mu4e:msgid:" (string-trim (car went) "<" ">"))))))
 
 (ert-deftest drover-drafts-test-email-attachments ()
   "The files an email carries are attached to it, at its end, as MML parts."

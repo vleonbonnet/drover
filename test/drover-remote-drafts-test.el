@@ -102,13 +102,52 @@
       (should (eq (plist-get (drover-drafts-get drover-remote-drafts-test-key 1) :status) 'sent)))))
 
 (ert-deftest drover-remote-drafts-test-approved-by-a-prompt-here ()
-  "A prompt typed here for another host's session approves its drafts there."
+  "A prompt the user wrote here for another host's session approves its drafts there, once.
+What an agent or a schedule submits there approves nothing; a first
+line saying more is told here, approving nothing."
   (drover-remote-drafts-test-with
     (drover-remote-test-command "draft-create" :id "s0" :channel "C1" :text "One")
+    (drover-remote-test-command "draft-create" :id "s0" :channel "C1" :text "Two")
+    (drover-remote-drafts-read-key drover-remote-drafts-test-key)
+    (should (drover-remote-test-wait (lambda () (drover-drafts-get drover-remote-drafts-test-key 2))))
+    (let ((session (drover-remote-test-session "s0"))
+          (told nil)
+          (submitted nil))
+      (cl-letf (((symbol-function 'drover-message)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) told))))
+        ;; Submitted for an agent: no approval.
+        (drover-backend-call session :submit "send #1" (lambda (&rest _) (setq submitted t)) #'ignore)
+        (should (drover-remote-test-wait (lambda () submitted) 20))
+        (should (equal (mapcar (lambda (draft) (nth 1 draft)) (drover-remote-drafts-test-there)) '("draft" "draft")))
+        ;; Written by the user in drover's prompt.
+        (let ((drover-sending-user-prompt t))
+          (drover-backend-call session :send "send #1" nil))
+        (should (drover-remote-test-wait (lambda () (equal (nth 1 (car (drover-remote-drafts-test-there))) "approved")) 20))
+        (should (drover-remote-test-wait (lambda () (seq-some (lambda (line) (string-match-p "\\`Draft #1 of .* approved\\'" line)) told)) 20))
+        ;; Saying more: nothing approved there, the user told here.
+        (let ((drover-sending-user-prompt t))
+          (drover-backend-call session :send "send #2, and tell me once it went" nil))
+        (should (drover-remote-test-wait
+                 (lambda () (seq-some (lambda (line) (string-match-p "\\`Draft #2 of .* not approved: a prompt approves it with a first line saying only send #2" line)) told))
+                 20))
+        (should (equal (nth 1 (cadr (drover-remote-drafts-test-there))) "draft"))))))
+
+(ert-deftest drover-remote-drafts-test-recipients-changed-here ()
+  "The user here changes where a draft of another host's session goes; the agent there is told."
+  (drover-remote-drafts-test-with
+    (drover-remote-test-command "draft-create" :id "s0" :kind "email" :to "ann@x.example" :subject "Lunch"
+                                :text "Shall we?")
     (drover-remote-drafts-read-key drover-remote-drafts-test-key)
     (should (drover-remote-test-wait (lambda () (drover-drafts-get drover-remote-drafts-test-key 1))))
-    (drover-note-sent-text (drover-remote-test-session "s0") "send #1")
-    (should (drover-remote-test-wait (lambda () (equal (nth 1 (car (drover-remote-drafts-test-there))) "approved")) 20))))
+    (let ((draft (drover-remote-drafts-test-act "edit-to" '(:to (:to "bob@x.example" :cc "cy@x.example"
+                                                                     :subject "Lunch on Friday")))))
+      (should (equal (plist-get draft :to) '(:to "bob@x.example" :cc "cy@x.example" :bcc nil
+                                                 :subject "Lunch on Friday" :reply nil :from nil))))
+    (should (seq-some (lambda (text) (string-match-p "The user changed where draft #1 goes: to bob@x.example" text))
+                      (plist-get (drover-remote-test-command "drafts" :id "s0") :notices)))
+    ;; What goes nowhere is refused there, said why.
+    (should (string-match-p "Name where it goes"
+                            (plist-get (drover-remote-drafts-test-act "edit-to" '(:to (:to ""))) :failure)))))
 
 (ert-deftest drover-remote-drafts-test-sent-from-another-host ()
   "A draft of this host goes from the host its kind goes from, which sends it."

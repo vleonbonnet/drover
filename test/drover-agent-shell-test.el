@@ -1796,21 +1796,30 @@ or dismissed, nor what runs out of a command, nor drover's own send."
                        (t prompt front-end nil)))))))
 
 (ert-deftest drover-agent-shell-test-sent-text ()
-  "A prompt the user submits is told with its text; one drover or the queue submits is not."
+  "A prompt the user submits is told with its text; one drover or the queue submits is not.
+One a viewer typed in the shell's mirror is the user's too: no command
+runs then, and it is told as a prompt of the user's alone."
   (drover-agent-shell-test-with
     (let ((shell (drover-agent-shell-test-followed 'claude-code))
-          (noted nil))
+          (noted nil)
+          (users nil))
       (cl-letf (((symbol-function 'drover-note-sent-text)
                  (lambda (session text &optional buffer start)
                    (push (list (eq (drover-session-buffer session) shell) text (eq buffer shell) start) noted)))
+                ((symbol-function 'drover-note-user-prompt)
+                 (lambda (key text &rest _) (push (list key text) users)))
                 ((symbol-function 'agent-shell-insert)
                  (lambda (&rest _) (drover-agent-shell-test-emit shell 'input-submitted :prompt "sent"))))
         (let ((this-command nil))
-          (drover-agent-shell-test-emit shell 'input-submitted :prompt "queued"))
+          (drover-agent-shell-test-emit shell 'input-submitted :prompt "queued")
+          (let ((drover-input-peer "adept"))
+            (drover-agent-shell-test-emit shell 'input-submitted :prompt "send #2")))
         (let ((this-command 'shell-maker-submit))
           (drover-agent-shell-test-emit shell 'input-submitted :prompt "typed")
           (drover-agent-shell--submit shell "sent")))
-      (should (equal noted '((t "typed" t nil)))))))
+      (should (equal noted '((t "typed" t nil))))
+      (should (equal (mapcar #'cadr users) '("send #2")))
+      (should (equal (caar users) (drover--conversation-key (drover-buffer-session shell)))))))
 
 (ert-deftest drover-agent-shell-test-unprompted-turn ()
   "A turn the agent begins of its own, out of any prompt, works until it ends.

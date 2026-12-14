@@ -96,7 +96,7 @@
 (require 'subr-x)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 51))
   (load "drover-core" nil t))
 
 ;; Drover does not require agent-shell, so this file compiles without
@@ -1454,10 +1454,15 @@ by their titles."
   "Note TEXT, a prompt the user submitted to the current shell.
 Only what a command of the user's submits, as for
 `drover-agent-shell--handed-back': not a prompt drover submits, nor one
-agent-shell takes from its queue."
-  (when (and this-command (not drover-agent-shell--submitting) (stringp text))
+agent-shell takes from its queue.  One a viewer typed in the shell's
+mirror, on another host or a phone, is its user's too, told as such
+\(see `drover-note-user-prompt'): no command of this Emacs runs then."
+  (when (and (not drover-agent-shell--submitting) (stringp text))
     (when-let* ((session (drover-agent-shell--buffer-session)))
-      (drover-note-sent-text session text (current-buffer)))))
+      (cond (drover-input-peer
+             (drover-note-user-prompt (drover--conversation-key session) text))
+            (this-command
+             (drover-note-sent-text session text (current-buffer)))))))
 
 (defun drover-agent-shell--end-activity ()
   "Note that the turn of the current shell ended now."

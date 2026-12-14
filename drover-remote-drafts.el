@@ -30,8 +30,10 @@
 ;; The owner answers its peers telling the capability `drafts': request
 ;; `drafts', the drafts of one of its sessions, and, with :follow, a
 ;; message `drafts' naming each list as it changes; `drafts-act', an
-;; action of the user on a draft (edit, remove-file, approve,
-;; unapprove, discard, send, editing, prompt).  Any host answers
+;; action of the user on a draft (edit, edit-to, remove-file, approve,
+;; unapprove, discard, send, editing).  A prompt the peer's user wrote
+;; approves drafts through the action `send' (see `drover-remote').  Any
+;; host answers
 ;; `draft-deliver', a draft to send from there, the bytes of its files
 ;; with it, written for the send and deleted after.  Reading takes
 ;; `read' access; acting and delivering `act', as a prompt sent does.
@@ -201,6 +203,24 @@ As a list of drafts.  OFFSET is how far NAME's clock is ahead."
   (when-let* ((id (drover-remote--wire-id (cdr key))))
     (vector (symbol-name (car key)) id)))
 
+(defun drover-remote-drafts--wire-given (given)
+  "Return GIVEN, where the user has a draft go, as it travels in `edit-to'.
+GIVEN is as `drover-drafts-edit-to' takes it."
+  (cl-flet ((field (name) (let ((value (plist-get given name))) (if (stringp value) value :false))))
+    (list :to (field :to) :cc (field :cc) :bcc (field :bcc) :sb (field :subject)
+          :l (field :link) :ch (field :channel) :th (field :thread))))
+
+(defun drover-remote-drafts--decode-given (value)
+  "Return VALUE, where a peer's user has a draft go, as the owner takes it.
+As `drover-drafts-edit-to' takes it, or nil when of no known shape.
+Each field is a line, empty leaving it unset."
+  (when (plistp value)
+    (cl-flet ((field (name &optional limit)
+                (let ((given (plist-get value name)))
+                  (and (stringp given) (drover-bound-line given (or limit drover-drafts-field-limit))))))
+      (list :to (field :to) :cc (field :cc) :bcc (field :bcc) :subject (field :sb 1000)
+            :link (field :l) :channel (field :ch 200) :thread (field :th 64)))))
+
 ;;;; On the owner
 
 (defvar drover-remote-drafts--followers (make-hash-table :test #'eq :weakness 'key)
@@ -301,22 +321,26 @@ asked again after its stream ended."
 
 (defun drover-remote-drafts--act (peer message finish)
   "Do what MESSAGE, PEER's, asks of a draft of this host, then call FINISH.
-FINISH gets (:draft DRAFT), the draft as it travels, (:approved
-NUMBERS) for a prompt, or (:failure WHY)."
+FINISH gets (:draft DRAFT), the draft as it travels, or (:failure WHY)."
   (let ((session (drover-remote-drafts--session message))
         (op (plist-get message :do))
-        (number (plist-get message :n)))
+        (number (plist-get message :n))
+        (given (and (equal (plist-get message :do) "edit-to")
+                    (drover-remote-drafts--decode-given (plist-get message :to)))))
     (cond
      ((null session) (funcall finish (list :failure "no such session here")))
-     ((not (member op '("edit" "remove-file" "approve" "unapprove" "discard" "send" "editing" "prompt")))
+     ((not (member op '("edit" "edit-to" "remove-file" "approve" "unapprove" "discard" "send" "editing")))
       (funcall finish (list :failure "unknown action")))
-     ((and (not (equal op "prompt")) (not (natnump number)))
+     ((not (natnump number))
       (funcall finish (list :failure "no draft named")))
+     ((and (equal op "edit-to") (not given))
+      (funcall finish (list :failure "where it goes, of no known shape")))
      (t
       (drover-drafts-act
        (drover-drafts--key session) number op
        (list :text (and (stringp (plist-get message :text))
                         (drover-bound-text (plist-get message :text) 4000 100000))
+             :to given
              :file (drover-remote-drafts--field (plist-get message :file) 4096)
              :token (format "%s %s" (drover-remote--peer-name peer)
                             (or (drover-remote--line (plist-get message :token) 200) ""))
@@ -324,9 +348,9 @@ NUMBERS) for a prompt, or (:failure WHY)."
        (lambda (result)
          (drover-with-reporting "remote drafts"
            (funcall finish
-                    (cond ((plist-get result :failure) result)
-                          ((plist-member result :prompt-approved) (list :approved (vconcat (plist-get result :prompt-approved))))
-                          (t (list :draft (drover-remote-drafts--wire-draft result))))))))))))
+                    (if (plist-get result :failure)
+                        result
+                      (list :draft (drover-remote-drafts--wire-draft result)))))))))))
 
 (defun drover-remote-drafts--deliver (message id finish)
   "Send from this host the draft MESSAGE, a peer's, tells, then call FINISH.
@@ -536,18 +560,15 @@ them.  What the host kept shows once it answered."
                           :key (drover-remote-drafts--wire key) :do op)
                     (and number (list :n number))
                     (and (plist-get arguments :text) (list :text (plist-get arguments :text)))
+                    (and (plist-get arguments :to) (list :to (drover-remote-drafts--wire-given (plist-get arguments :to))))
                     (and (plist-get arguments :file) (list :file (plist-get arguments :file)))
                     (and (plist-member arguments :token)
                          (list :token (drover-remote-drafts--token (plist-get arguments :token))
                                :on (if (plist-get arguments :on) t :false))))
        (lambda (reply error)
          (drover-with-reporting "remote drafts"
-           (cond
-            (error (funcall callback (list :failure error)))
-            ((plist-member reply :approved)
-             (drover-remote-drafts-read-key key)
-             (funcall callback (list :prompt-approved (append (plist-get reply :approved) nil))))
-            (t
+           (if error
+               (funcall callback (list :failure error))
              (let ((draft (drover-remote-drafts--decode-draft (plist-get reply :draft)
                                                               (drover-remote-drafts--offset peer)))
                    (list (drover-remote-drafts-list key)))
@@ -557,7 +578,7 @@ them.  What the host kept shows once it answered."
                                                    (if (eql (plist-get each :id) (plist-get draft :id)) draft each))
                                                  (plist-get list :drafts)))
                  (drover-run-hook-reporting 'drover-drafts-changed-hook key (plist-get draft :id)))
-               (funcall callback (or draft (list :failure "it told a draft of no known shape"))))))))
+               (funcall callback (or draft (list :failure "it told a draft of no known shape")))))))
        (+ (float-time) (if (equal op "send") 180 drover-remote-request-timeout))))))
 
 (defun drover-remote-drafts--encode-files (draft)

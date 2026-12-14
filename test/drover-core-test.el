@@ -412,6 +412,33 @@ started; asking nobody, nothing is told."
         (should (functionp (drover-note-sent-text 'known "hello"))))
       (should-not told))))
 
+(ert-deftest drover-test-user-prompt ()
+  "A prompt the user sent a session of this host is told once, joined what the functions did.
+Not one of another host's session, which that host tells, nor one of a
+backend telling its prompts itself, nor one nobody typed."
+  (drover-test-with-backend nil
+    (let* ((told nil)
+           (drover-sent-text-functions nil)
+           (drover-user-prompt-functions
+            (list (lambda (key text _time id) (push (list key text id) told) '(:approved (1)))
+                  (lambda (&rest _) (error "Broken"))
+                  (lambda (&rest _) '(:nearly (2)))))
+           (here (drover-test-session "a" :engine 'fake :engine-id "conv-a"))
+           (there (drover-test-session "b" :host "core")))
+      (cl-letf (((symbol-function 'drover-report-failure) #'ignore))
+        (drover-note-sent-text here "send #1")
+        (should (equal told '(((fake . "conv-a") "send #1" nil))))
+        (should (equal (drover-note-user-prompt '(fake . "conv-a") "send" 1.0 "msg_1") '(:approved (1) :nearly (2))))
+        (setq told nil)
+        (drover-note-sent-text there "send #1")
+        (let ((inhibit-interaction t))
+          (drover-note-sent-text here "send #1"))
+        (should-not (drover-note-user-prompt '(fake . "conv-a") " "))
+        (setq told nil)
+        (drover-register-backend 'fake :label "Fake" :sessions #'ignore :prompts-told t)
+        (drover-note-sent-text here "send #1")
+        (should-not told)))))
+
 (ert-deftest drover-test-recap ()
   "A recap comes from the backend once; a missing or failing :recap is a failure."
   (drover-test-with-backend nil
