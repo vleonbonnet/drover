@@ -35,7 +35,9 @@
 ;; default; DROVER_AGENT_DIAL, a registration file, has it dial the host
 ;; registered there as it starts; DROVER_AGENT_CAPS has it greet as a
 ;; drover telling those capabilities, comma-separated: an older one, or
-;; a viewer telling "viewer" among them, as a phone tells some.  Its
+;; a viewer telling "viewer" among them, as a phone tells some, which it
+;; is then as a viewer is, `drover-remote-viewer' set, asking its peers
+;; for the others alone.  Its
 ;; fake sessions may run terminals on command, a process in a pty
 ;; (`cat'), or through pipes where there is
 ;; no pty, or a comint buffer, which its backend shares as front ends'
@@ -1705,7 +1707,12 @@ With DROVER_AGENT_EVENTS, as the command loop waits for input."
               (push (vector url (or token :false) body) drover-remote-agent--pushes)
               (funcall callback drover-remote-agent--push-status))))
     (when-let* ((caps (getenv "DROVER_AGENT_CAPS")))
-      (setq drover-remote-capabilities (split-string caps "," t)))
+      (let ((caps (split-string caps "," t)))
+        ;; A role, which a viewer tells as `drover-remote-viewer' has it: in
+        ;; the list, the agent would require it of every peer, and refuse them.
+        (when (member "viewer" caps)
+          (setopt drover-remote-viewer t))
+        (setq drover-remote-capabilities (remove "viewer" caps))))
     (when-let* ((delay (getenv "DROVER_AGENT_UNSHARE")))
       (setq drover-remote-unshare-delay (string-to-number delay)))
     (when-let* ((heartbeat (getenv "DROVER_AGENT_HEARTBEAT")))
