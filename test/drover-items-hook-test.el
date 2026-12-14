@@ -141,6 +141,30 @@ MORE are other members, as an alist, which replace those of the same name."
                            (assq-delete-all 'show answer))))))
                  drover-items-hook-test-lines)))
 
+(ert-deftest drover-items-hook-test-taken-status ()
+  "The status of an item another session took shows its icon alone, the session's link in Next.
+In the table, that icon links to the session, which a terminal follows
+not: the link would widen the column of statuses."
+  (skip-unless (executable-find "node"))
+  (let* ((table (let ((drover-items-status-icons '((open . "o")))
+                      (drover-items-destination-icons '((taken . ">")))
+                      (drover-items--serving (make-hash-table :test #'equal)))
+                  (drover-items-table
+                   (list (list :id 1 :title "Port the parser" :status 'open :next "Review it"
+                               :session (list :engine 'claude-code :id "abc" :host "core" :title "Parser port"))))))
+         (link "[[agent-session://core/claude-code/abc][Parser port]]"))
+    ;; The table links the icon to the session.
+    (should (string-search "| o open [[agent-session://core/claude-code/abc][>]] |" table))
+    (should (equal (drover-items-hook-test-message
+                    (cdr (drover-items-hook-test-run
+                          (drover-items-hook-test-input
+                           (decode-coding-string (json-serialize `((count . 1) (table . ,table))) 'utf-8)))))
+                   (list "drover keeps 1 item:"
+                         ""
+                         "#  Status    Item             Next"
+                         "-  --------  ---------------  ----"
+                         (concat "1  o open >  Port the parser  " link " (archived) · Review it"))))))
+
 (ert-deftest drover-items-hook-test-nothing-shown ()
   "No table, a call updating some items, a subagent's call, another tool or event: nothing is printed."
   (skip-unless (executable-find "node"))

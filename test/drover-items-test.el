@@ -666,7 +666,8 @@ blocked."
                           ;; Neither a link, a session nor a next step.
                           ((title . "Drop the cache") (status . "decided"))
                           ;; A session and no heading, alone, then with a next step: it took the item,
-                          ;; which tells so after its status, as one the user sends away does.
+                          ;; which tells so after its status, as one the user sends away does, the icon
+                          ;; a link to that session.
                           ((title . "Port the parser") (status . "open") (session . "fake/other"))
                           ((title . "Port [the] lexer") (status . "open") (session . "fake/other")
                            (next . "Review it"))
@@ -683,8 +684,8 @@ blocked."
                            "| 3 | s scheduled | Rotate the keys |  |"
                            "| 4 | v done | Old fix |  |"
                            "| 5 | d decided | Drop the cache |  |"
-                           "| 6 | o open > | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
-                           "| 7 | o open > | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
+                           "| 6 | o open [[agent-session:fake/conv-other][>]] | Port the parser | [[agent-session:fake/conv-other][Session other]] (idle) |"
+                           "| 7 | o open [[agent-session:fake/conv-other][>]] | Port [the] lexer | [[agent-session:fake/conv-other][Session other]] (idle) · Review it |"
                            "| 8 | x blocked | [[id:H-WAITING][Hear (back)]] |  |")))
           ;; The same from the tool that reads, as drover holds the list then.
           (should (equal (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items))) table))
@@ -692,7 +693,12 @@ blocked."
                                                         :items))
                          table))
           (should (equal (alist-get 'count answer) 8))
-          (should (length= (alist-get 'items answer) 8)))
+          (should (length= (alist-get 'items answer) 8))
+          ;; A session that took an item, which no link names: its icon alone.
+          (should (string-prefix-p "| 9 | o open > | Elsewhere |"
+                                   (drover-items--table-row
+                                    (list :id 9 :title "Elsewhere" :status 'open
+                                          :session (list :key '(fake . "gone") :title "Gone"))))))
         ;; What drover holds after the call: a heading done since, a session working, one serving the heading too.
         (drover-items-test-todo file "H-WAITING" "DONE")
         (drover-task-note-session '(fake . "other") "H-WAITING")
@@ -710,7 +716,7 @@ blocked."
                                   "\n")))
           (should (equal (nth 3 rows) "| 2 | o open | Vendor terms | Ask again |"))
           (should (equal (nth 7 rows)
-                         "| 6 | o open > | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
+                         "| 6 | o open [[agent-session:fake/conv-other][>]] | Port the parser | [[agent-session:fake/conv-other][Session other]] (working) |"))
           ;; Two sessions: both serve the heading, the latest first.
           (should (equal (nth 9 rows)
                          (concat "| 8 | v done | [[id:H-WAITING][Hear (back)]] | "
@@ -737,12 +743,13 @@ blocked."
                                  "[[agent-session:fake/conv-c][Session c]] (archived); +2 more"
                                  " · Measure it |"))))
         ;; The status is plain text, its icon, a space, its word, then a space and the icon
-        ;; of where it went for one a session took: no character that
+        ;; of where it went for one a session took, a link to that session: no character that
         ;; shows otherwise than a space, as a figure space or a no-break space does in Emacs.
         (let ((table (alist-get 'table (drover-anvil-test-json (drover-anvil--tool-items)))))
           (should-not (string-match-p (format "[%c%c%c]" #x2007 #xa0 #x202f) table))
           (dolist (row (nthcdr 2 (split-string table "\n")))
-            (should (string-match-p "\\`[a-z] [a-z]+\\(?: >\\)?\\'" (string-trim (nth 2 (split-string row "|")))))))
+            (should (string-match-p "\\`[a-z] [a-z]+\\(?: \\[\\[agent-session:[^]]+\\]\\[>\\]\\]\\)?\\'"
+                                    (string-trim (nth 2 (split-string row "|")))))))
         ;; An icon that is none leaves the word alone.
         (let ((drover-items-status-icons nil))
           (should (string-search "| 4 | done | Old fix |"

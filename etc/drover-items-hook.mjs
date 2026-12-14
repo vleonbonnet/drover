@@ -131,9 +131,18 @@ function width(text) {
   return columns;
 }
 
+// Return TEXT with each Org link in it, [[TARGET][DESCRIPTION]], as its
+// description, or its target without one.
+function descriptions(text) {
+    return text.replace(/\[\[([^\]]+)\](?:\[([^\]]*)\])?\]/g, (_, target, description) => description || target);
+}
+
 // Return TABLE, a Markdown table, as lines of plain text, its columns
 // aligned: its header, a rule, then its rows.  Null when TABLE is no
-// table.
+// table.  The status of an item another session took ends with an icon
+// linking to that session, which the Next column names as a link too: a
+// terminal follows no link, and the status shows its icon alone, so
+// that its column stays narrow.
 function layOut(table) {
   const rows = [];
   for (const line of table.split(/\r?\n/)) {
@@ -144,6 +153,12 @@ function layOut(table) {
     rows.push(row);
   }
   if (rows.length < 2) return null;
+    const status = rows[0].indexOf('Status');
+    if (status >= 0) {
+        for (const row of rows.slice(1)) {
+            if (row[status] !== undefined) row[status] = descriptions(row[status]);
+        }
+    }
   const count = Math.max(...rows.map((row) => row.length));
   const widths = [];
   for (let column = 0; column < count; column += 1) {

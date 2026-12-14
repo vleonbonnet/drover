@@ -1036,7 +1036,7 @@ When a session's agent gives drover its list as a whole, drover shows the list i
 | Column   | What it holds                                                                                                                                              |
 |----------+------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | =#=      | the item's number                                                                                                                                          |
-| =Status= | the icon of its status in the side list (=drover-items-status-icons=), then the word, such as =󰥔 scheduled=; the heading's status for an item with a heading.  For an item that leaves the session, the icon of where it goes comes after the word, as in the side list |
+| =Status= | the icon of its status in the side list (=drover-items-status-icons=), then the word, such as =󰥔 scheduled=; the heading's status for an item with a heading.  For an item that leaves the session, the icon of where it goes comes after the word, as in the side list; for an item another session took, that icon is a link to the session, which opens it |
 | =Item=   | its title; when the item has a link, the title is the link's text, in the form the item holds the link: =[[id:ID][Title]]=                                 |
 | =Next=   | the sessions that took it or serve its heading, each a link, =[[agent-session:…][Title]]=, with its host for a session of another host, followed by its status; then its next step, while it is open or blocked |
 

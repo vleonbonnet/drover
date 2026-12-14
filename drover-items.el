@@ -1343,18 +1343,21 @@ Its number; the icon of its status, as the side list shows it (see
 item that leaves its session, the icon of where it goes, as the side
 list shows it (see `drover-items-destination-icons'), a space between
 each: the cell is plain text, and a renderer that narrows a column
-below its widest cell breaks it there.  With FACES, the icon of the
-status is in the face of the status, for a table shown in Emacs (see
-`drover-items--status-face'); its title, the
-text of its link when it has one, in the form the item holds the link;
-then the sessions that took it or serve its heading, each a link to the
-session followed by its status, the first `drover-items--table-sessions'
-named, and its next step, while it is open or blocked."
+below its widest cell breaks it there.  The icon of an item another
+session took is a link to that session, its first, when a link names
+it, so that it opens the session wherever the table shows.  With FACES,
+the icon of the status is in the face of the status, for a table shown
+in Emacs (see `drover-items--status-face'); its title, the text of its
+link when it has one, in the form the item holds the link; then the
+sessions that took it or serve its heading, each a link to the session
+followed by its status, the first `drover-items--table-sessions' named,
+and its next step, while it is open or blocked."
   (let* ((status (drover-items-item-status item))
          (icon (alist-get status drover-items-status-icons))
          (leaves (drover-items--leaves item))
          (goes (and leaves (drover-items--destination-icon leaves)))
          (sessions (drover-items-sessions item))
+         (taker (and (eq leaves 'taken) (car sessions)))
          (named (seq-take sessions drover-items--table-sessions))
          (more (- (length sessions) (length named)))
          (next (and (memq status '(open blocked)) (drover-bound-line (plist-get item :next) 300))))
@@ -1364,7 +1367,11 @@ named, and its next step, while it is open or blocked."
                    (cell (drover-items--table-cell
                           (concat (if shown (format "%s %s" icon status) (symbol-name status))
                                   (if (and (stringp goes) (not (string-blank-p goes)))
-                                      (concat " " goes)
+                                      (concat " " (drover-items--table-link
+                                                   (when-let* ((taker)
+                                                               (conversation (drover-links-conversation taker)))
+                                                     (drover-links-link conversation))
+                                                   goes))
                                     "")))))
               (when (and faces shown (string-prefix-p icon cell))
                 (let ((face (drover-items--status-face status)))
