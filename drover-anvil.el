@@ -3043,17 +3043,47 @@ sessions_left_out tells how many more."
        (sent . ,(and sent `((goes . ,(symbol-name (car sent))) (at . ,(drover-anvil--time (cdr sent))))))))))
 
 (declare-function drover-items-given-whole-p "drover-items" (list ids))
+(declare-function drover-items-listing-turn "drover-items" (session callback))
 
-(defun drover-anvil--items-show-p (session caller key list given)
-  "Return non-nil when drover shows LIST in the view of its session, SESSION.
-After a call of drover-session-items-set by the session CALLER, naming
-KEY, that gave the items GIVEN, plists: the call gave its own session's
-list, and gave it as a whole (see `drover-items-given-whole-p').  What
-the tool answers as show, which a front end reading the answer follows,
-as Claude Code's hook does."
-  (and (or (not (drover-anvil--given key))
-           (equal (drover-session-key session) caller))
-       (drover-items-given-whole-p list (mapcar (lambda (item) (plist-get item :id)) given))))
+(defconst drover-anvil--items-turn-wait 10
+  "Seconds at most drover-session-items-set waits to learn its caller's turn.
+Whether that turn is one of a command listing the items, which the
+session's backend tells, as `drover-recap' fetches it: a backend that
+never answers leaves the call shown by what it gave alone.")
+
+(defun drover-anvil--items-show (id session caller key list given then)
+  "Call THEN with `shown' or `hidden', whether drover shows LIST in its view.
+LIST is SESSION's, as kept after a call of drover-session-items-set by
+the session CALLER, naming KEY, that gave the items GIVEN, plists, for
+the job ID.  It shows when the call gave the caller's own list, and
+gave it as a whole (see `drover-items-given-whole-p'), or in a turn of
+a command listing the items (see `drover-items-listing-turn'), as its
+backend tells within `drover-anvil--items-turn-wait' seconds.  What the
+tool answers as show, which a front end reading the answer follows, as
+Claude Code's hook does.  THEN is called once, possibly before this
+returns."
+  (cond
+   ((not (or (not (drover-anvil--given key))
+             (equal (drover-session-key session) caller)))
+    (funcall then 'hidden))
+   ((drover-items-given-whole-p list (mapcar (lambda (item) (plist-get item :id)) given))
+    (funcall then 'shown))
+   (t
+    (let ((answered nil)
+          (timer nil))
+      (cl-flet ((answer (listing)
+                  (unless answered
+                    (setq answered t)
+                    (when (timerp timer)
+                      (cancel-timer timer))
+                    (drover-anvil--call id then (if listing 'shown 'hidden)))))
+        (setq timer (run-at-time drover-anvil--items-turn-wait nil
+                                 (lambda ()
+                                   (drover-with-reporting "Anvil items"
+                                     (answer nil)))))
+        (drover-items-listing-turn session (lambda (listing)
+                                             (drover-with-reporting "Anvil items"
+                                               (answer listing)))))))))
 
 (defun drover-anvil--items-answer (session list &optional outcome show)
   "Return what the tools answer of SESSION's LIST, as data, with OUTCOME.
@@ -3118,9 +3148,10 @@ kept, every item of it, with table, the list as a Markdown table (see
 leaves out when it leaves some out, and with show, true when drover shows
 the user that table in the session's view: after a call that gave the
 caller's own list as a whole, adding an item or giving every item it
-holds (see `drover-anvil--items-show-p').  The list of a session of another
-host is kept by its host, which is given the items, checks them and
-answers.
+holds, and after any call giving it in a turn of a command that lists
+the items, such as /threads (see `drover-anvil--items-show').  The list
+of a session of another host is kept by its host, which is given the
+items, checks them and answers.
 
 MCP Parameters:
   items - (array) The items, each an object with title and status, one
@@ -3168,14 +3199,12 @@ MCP Parameters:
                  (drover-anvil--fail id (format "%s keeps nothing: %s" (drover-host-label there)
                                                 (plist-get result :failure))))
                 (t (drover-anvil--call
-                    id (lambda ()
-                         (drover-anvil--done
-                          id (drover-anvil--items-answer
-                              (or (drover-index-session source) session)
-                              (plist-get result :list) "kept"
-                              (if (drover-anvil--items-show-p session caller key (plist-get result :list) given)
-                                  'shown
-                                'hidden))))))))))
+                    id #'drover-anvil--items-show id session caller key (plist-get result :list) given
+                    (lambda (show)
+                      (drover-anvil--done
+                       id (drover-anvil--items-answer
+                           (or (drover-index-session source) session)
+                           (plist-get result :list) "kept" show)))))))))
         (drover-anvil--call
          id #'drover-items-check session given
          (lambda (result)
@@ -3184,12 +3213,10 @@ MCP Parameters:
                  (if (cdr result)
                      (drover-anvil--fail id (drover-anvil--items-refusal (cdr result)))
                    (let ((list (drover-items-set session (car result) t)))
-                     (drover-anvil--done
-                      id (drover-anvil--items-answer
-                          session list "kept"
-                          (if (drover-anvil--items-show-p session caller key list (car result))
-                              'shown
-                            'hidden))))))))))
+                     (drover-anvil--items-show
+                      id session caller key list (car result)
+                      (lambda (show)
+                        (drover-anvil--done id (drover-anvil--items-answer session list "kept" show)))))))))))
       (drover-anvil--answer id))))
 
 (defconst drover-anvil--items-archived-wait 10

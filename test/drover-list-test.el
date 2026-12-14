@@ -2632,7 +2632,7 @@ still runs."
                         (should (eq (key-binding [??]) #'describe-mode)))
                        (t (should-not (commandp theirs))))))
                   drover-session-map)
-      (should (seq-set-equal-p keys '("o" "A" "D" "<tab>" "h" "*" "E" "K" "s" "w" "!" "J" "u" "c" "r" "x" "z" "Z" "g" "+" "v" "R" "G" "V"))))
+      (should (seq-set-equal-p keys '("o" "A" "D" "<tab>" "h" "*" "t" "E" "K" "s" "w" "!" "J" "M" "u" "c" "r" "x" "z" "Z" "g" "+" "v" "R" "G" "V"))))
     ;; h hands a session's last reply off, in the list and in the sidebar, where ? is describe-mode still.
     (should (eq (key-binding (kbd "h")) #'drover-handoff))
     (dolist (map (list drover-list-mode-map drover-list-sidebar-mode-map))

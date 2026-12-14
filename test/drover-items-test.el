@@ -914,6 +914,61 @@ backends show is kept."
       (should (stringp (alist-get 'table answer)))
       (should-not (assq 'show answer)))))
 
+(ert-deftest drover-items-test-shown-in-a-listing-turn ()
+  "In a turn of /threads, a call shows the list whatever items it gave.
+An agent sent /threads gave the 16 items of a list of 22 that changed:
+that gave no list as a whole, and the user saw no list."
+  (should (drover-items-list-command-p "/threads"))
+  (should (drover-items-list-command-p " /threads 3\nand more"))
+  (should-not (drover-items-list-command-p "/turns"))
+  (should-not (drover-items-list-command-p "/threadsmore"))
+  (should-not (drover-items-list-command-p nil))
+  (drover-items-test-with-tools
+    (drover-items-test-set '(((title . "One") (status . "open")) ((title . "Two") (status . "open"))))
+    (cl-flet ((update ()
+                (drover-items-test-set '(((id . 1) (title . "One") (status . "done")))))
+              (taken (job)
+                (let ((deadline (+ (float-time) 5))
+                      (answer nil))
+                  (while (and (eq (alist-get 'pending (setq answer (drover-anvil-test-json (drover-anvil--tool-job job))))
+                                  t)
+                              (< (float-time) deadline))
+                    (accept-process-output nil 0.02))
+                  answer)))
+      ;; A turn /threads began, as a command or typed.
+      (let ((drover-test-recaps '(("me" :command "/threads" :prompt "List every item"))))
+        (should (eq (alist-get 'show (update)) t)))
+      (let ((drover-test-recaps '(("me" :prompt "/threads"))))
+        (should (eq (alist-get 'show (update)) t)))
+      ;; Any other turn, or none told: an update shows nothing.
+      (let ((drover-test-recaps '(("me" :command "/turns" :prompt "/threads listed them"))))
+        (should (eq (alist-get 'show (update)) :false)))
+      (let ((drover-test-recaps '(("me" :failure "No transcript"))))
+        (should (eq (alist-get 'show (update)) :false)))
+      ;; Another session's list is not the caller's view's to show, whatever its turn.
+      (let ((drover-test-recaps '(("me" :command "/threads") ("other" :command "/threads"))))
+        (drover-items-test-set '(((title . "Theirs") (status . "open")) ((title . "More") (status . "open")))
+                               "fake/other")
+        (should (eq (alist-get 'show (drover-items-test-set '(((id . 1) (title . "Theirs") (status . "done")))
+                                                            "fake/other"))
+                    :false)))
+      ;; A backend telling the turn later: the answer waits for it.
+      (let* ((drover-test-recap-later t)
+             (drover-test-recap-pending nil)
+             (pending (update)))
+        (should (eq (alist-get 'pending pending) t))
+        (funcall (cdr (pop drover-test-recap-pending)) '(:command "/threads"))
+        (should (eq (alist-get 'show (taken (alist-get 'job pending))) t)))
+      ;; One that never tells: the call shows by what it gave, within its wait.
+      (let* ((drover-test-recap-later t)
+             (drover-test-recap-pending nil)
+             (drover-anvil--items-turn-wait 0.05)
+             (pending (update)))
+        (should (eq (alist-get 'pending pending) t))
+        (let ((answer (taken (alist-get 'job pending))))
+          (should (equal (alist-get 'outcome answer) "kept"))
+          (should (eq (alist-get 'show answer) :false)))))))
+
 ;;;; The side list and applying
 
 (defmacro drover-items-test-with-view (&rest body)
@@ -1738,6 +1793,74 @@ another session showing only once it was hidden and shown again."
               (should (string-prefix-p "From agent session \"Session s1\":\n- Item 2, done: Old fix\n"
                                        (drover-items-quote nil list (list (nth 1 (plist-get list :items)))))))))))))
 
+(ert-deftest drover-items-test-told-once ()
+  "A quote and the details tell each thing once: a link to the item's own heading is that heading.
+The user quoted an item whose link was its heading and whose session
+had taken it: Link and Heading named the same heading, Goes and
+Sessions the same session."
+  (drover-items-test-with-view
+    (let ((own (list :id 7 :title "Vendor" :status 'open :heading "H-WAITING"
+                     :link '("id:H-WAITING" . "the vendor")))
+          (other (list :id 8 :title "Vendor" :status 'open :heading "H-WAITING"
+                       :link '("id:H-TODO" . "the fix")))
+          (unread (list :id 9 :title "Gone" :status 'open :heading "H-NOWHERE"
+                        :link '("id:h-nowhere" . "the old heading"))))
+      (should (equal (drover-items--quote-item own)
+                     "- Item 7, blocked: Vendor\n  Heading: [[id:H-WAITING][Hear from the vendor]]"))
+      ;; A link to something else than its heading is told beside it.
+      (should (equal (drover-items--quote-item other)
+                     (concat "- Item 8, blocked: Vendor\n  Link: [[id:H-TODO][the fix]]\n"
+                             "  Heading: [[id:H-WAITING][Hear from the vendor]]")))
+      ;; A heading not read yet is named by the link's text, whatever the case of its ID.
+      (should (equal (drover-items--quote-item unread)
+                     "- Item 9, open: Gone\n  Heading: [[id:H-NOWHERE][the old heading]]"))
+      ;; The details alike.
+      (should-not (assoc "Link" (drover-items--details own t)))
+      (should (equal (nth 1 (assoc "Heading" (drover-items--details own t))) "Hear from the vendor"))
+      (should (equal (nth 1 (assoc "Link" (drover-items--details other t))) "the fix\nid:H-TODO"))
+      (should (equal (nth 1 (assoc "Heading" (drover-items--details unread t))) "the old heading, not found")))))
+
+(ert-deftest drover-items-test-open-session ()
+  "o opens the session working on the item at point, where the user works.
+With several, it asks which, the one that took the item first; one
+drover lists no more opens by its conversation."
+  (drover-items-test-with-view
+    (drover-handoff-test-sessions "s1" "s2")
+    (drover-task-note-session '(fake . "s1") "H-WAITING")
+    (with-current-buffer (drover-items-test-view)
+      (cl-flet ((open-on (number)
+                  ;; Opening selects the window where the user works, and its buffer.
+                  (with-current-buffer (drover-items-test-view)
+                    (goto-char (oref (drover-items--section number) start))
+                    (drover-items-open-session))))
+        ;; The one session serving its heading opens, without a question.
+        (setq drover-test-calls nil)
+        (cl-letf (((symbol-function 'drover-read-session) (lambda (&rest _) (error "Asked"))))
+          (open-on 3))
+        (should (equal (car drover-test-calls) '(:open "s1" nil)))
+        (should-not (eq (selected-window) (drover-items--side-window)))
+        ;; An item no session works on says so.
+        (should-error (open-on 4) :type 'user-error)
+        ;; Another session took it, and s1 serves its heading: asked, the one that took it first.
+        (drover-items-set (drover-find 'fake "s1")
+                          (list (list :id 3 :session (drover-items-session-of (drover-find 'fake "s2")))))
+        (let ((offered nil))
+          (setq drover-test-calls nil)
+          (cl-letf (((symbol-function 'drover-read-session)
+                     (lambda (_prompt sessions)
+                       (setq offered (mapcar #'drover-session-id sessions))
+                       (cadr sessions))))
+            (open-on 3))
+          (should (equal offered '("s2" "s1")))
+          (should (equal (car drover-test-calls) '(:open "s1" nil))))
+        ;; One drover lists no more opens by its conversation, as its link does.
+        (drover-items-set (drover-find 'fake "s1")
+                          (list (list :id 1 :session (list :engine 'handfake :id "conv-gone" :title "Gone"))))
+        (let ((opened nil))
+          (cl-letf (((symbol-function 'drover-links-open) (lambda (conversation &rest _) (setq opened conversation))))
+            (open-on 1))
+          (should (equal opened '(:engine handfake :id "conv-gone" :host nil))))))))
+
 (ert-deftest drover-items-test-turned-from-a-session ()
   "Where an item goes is turned for a session, wherever its list shows, and the table tells it."
   (drover-items-test-with-view
@@ -1979,10 +2102,11 @@ another session showing only once it was hidden and shown again."
           (should (equal (drover-session-key (drover-items-taker item)) '(fake . "s2")))
           (should-not (drover-items--to-send-p item))
           (should (equal (drover-items--goes-words item) "another session: Session s2"))
-          ;; A prompt quoting the item names the session it went to.
-          (should (string-search (concat "  Goes: another session, [[agent-session:handfake/conv-2][Session s2]] (idle)\n"
-                                         "  Sessions: [[agent-session:handfake/conv-2][Session s2]] (idle)\n")
-                                 (drover-items--quote-item item)))
+          ;; A prompt quoting the item names the session it went to once, among its sessions,
+          ;; telling it took the item, rather than where the item goes too.
+          (let ((quote (drover-items--quote-item item)))
+            (should (string-search "  Sessions: [[agent-session:handfake/conv-2][Session s2]] (idle, took it)\n" quote))
+            (should-not (string-search "Goes:" quote)))
           ;; One the user sends elsewhere since goes where the user says; said to stay, it is
           ;; still with the session that took it.
           (should (eq (drover-items--turned item 1) 'subagent))
@@ -2005,12 +2129,12 @@ another session showing only once it was hidden and shown again."
           (let ((at (1- (line-end-position))))
             (should (eq (get-text-property at 'face) 'opencode-session-status-idle))
             (should (equal (get-text-property at 'help-echo) "Session s2: Idle")))
-          ;; Its details name where it went, and the session.
+          ;; Its details name the session it went to once, telling it took the item, and no
+          ;; place it goes.
           (magit-section-toggle (drover-items--section 1))
-          (should (equal (seq-subseq (member " Goes" (drover-items-test-lines)) 0 2)
-                         '(" Goes" " another session: Session s2")))
+          (should-not (member " Goes" (drover-items-test-lines)))
           (should (equal (seq-subseq (member " Link" (drover-items-test-lines)) 3 5)
-                         '(" Session" " · idle · Session s2"))))
+                         '(" Session" " · idle, took it · Session s2"))))
         ;; Its glyph follows the session's status.
         (setq drover-test-sessions
               (list s1 (drover-test-session "s2" :status 'working :engine 'handfake :engine-id "conv-2")))
