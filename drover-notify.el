@@ -61,12 +61,12 @@
 (declare-function opencode-notify-os-native "opencode-notify" (notification))
 
 (defcustom drover-notify-function #'drover-notify-native
-  "Function showing a notification of a session needing you.
+  "Function showing a notification of a session needing you, or of a budget.
 It is called with a plist:
 
- :key      the session's key, (BACKEND . ID)
+ :key      the session's key, (BACKEND . ID); nil for a budget
  :id       a string naming the session's notifications
- :session  the session's record
+ :session  the session's record; nil for a budget
  :status   its status: `waiting', `failed' or `done'
  :kind     for a session waiting, the kind of its oldest request,
            `permission' or `question'; else nil
@@ -77,10 +77,13 @@ It is called with a plist:
  :engine   the engine running it, a symbol, or nil
  :buffer   the buffer you answer it in, or nil
  :form     a form showing that session, printable, for a click to run
+ :budget   for a budget passing a threshold of its cap (see
+           `drover-budget-mode'), what `drover-budget-notification'
+           tells of it; absent for a session
 
 It returns a function of no argument removing the notification, which
-drover calls once the session no longer needs you; any other value when
-it cannot be removed."
+drover calls once the session no longer needs you, or once the budget
+passes no threshold; any other value when it cannot be removed."
   :type '(choice (function-item drover-notify-native) function)
   :group 'drover)
 
