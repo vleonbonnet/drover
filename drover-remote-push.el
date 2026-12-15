@@ -25,7 +25,12 @@
 ;; key, whenever that set changes: sessions coming to need the user, and
 ;; leaving it, seen or answered here, so that the phone's notifications
 ;; follow.  It holds what is new while the user types in this Emacs, and
-;; pushes nothing while the phone is in front, connected.
+;; pushes nothing while the phone is in front, connected.  The budgets
+;; this host owns go alike (see `drover-budget-mode'): one past a
+;; threshold of its period needs the user, under the key (drover-budget
+;; . NAME), and travels in the payload's `b', the sessions' count `n'
+;; leaving it out, so that the phone is told each threshold once, by the
+;; host that told the desktop.
 ;;
 ;; A body is `dp1.KID.' and the base64url of a nonce, the AES-256-GCM
 ;; ciphertext of the payload's JSON and its tag, the nonce the first four
@@ -45,6 +50,10 @@
 (require 'drover-remote)
 
 (declare-function auth-source-pass-get "auth-source-pass" (key entry))
+(declare-function drover-budget-push-keys "drover-budget" ())
+(declare-function drover-budget-push-signature "drover-budget" (name))
+(declare-function drover-budget-push-entry "drover-budget" (name))
+(defvar drover-budget-changed-hook)
 
 (defcustom drover-remote-push-endpoints nil
   "The push servers this host posts to, URLs such as \"https://ntfy.example/\".
@@ -312,20 +321,46 @@ session of another host is its owner's to push."
 
 (defun drover-remote-push--follow (state keys)
   "Follow the sessions KEYS in STATE's set of those needing the user, t for all.
-Return non-nil when the set changed."
+A key (drover-budget . NAME) is a budget this host owns, which needs
+the user while it passed a threshold in its period (see
+`drover-budget-push-signature').  Return non-nil when the set changed."
   (let ((needs (or (drover-remote-push--state-needs state)
                    (setf (drover-remote-push--state-needs state) (make-hash-table :test #'equal))))
         (changed nil))
     (when (eq keys t)
       (setq keys (delete-dups (append (hash-table-keys needs)
-                                      (mapcar #'drover-session-key (drover-index-sessions))))))
+                                      (mapcar #'drover-session-key (drover-index-sessions))
+                                      (drover-remote-push--budget-keys)))))
     (dolist (key keys)
-      (let* ((record (drover-remote-push--needing key))
-             (signature (and record (drover-remote-push--signature record))))
+      (let ((signature (if (drover-remote-push--budget-key-p key)
+                           (and (featurep 'drover-budget) (drover-budget-push-signature (cdr key)))
+                         (when-let* ((record (drover-remote-push--needing key)))
+                           (drover-remote-push--signature record)))))
         (unless (equal signature (gethash key needs))
           (setq changed t)
           (if signature (puthash key signature needs) (remhash key needs)))))
     changed))
+
+(defun drover-remote-push--budget-key-p (key)
+  "Return non-nil when KEY names a budget this host owns, not a session."
+  (eq (car-safe key) 'drover-budget))
+
+(defun drover-remote-push--budget-keys ()
+  "Return the keys of the budgets this host owns, if any."
+  (and (featurep 'drover-budget) (drover-budget-push-keys)))
+
+(defun drover-remote-push-budgets-changed ()
+  "Follow the budgets this host owns, for the phones pushed to.
+For `drover-budget-changed-hook'."
+  (drover-with-reporting "remote push"
+    (when-let* ((state (drover-remote-push--current))
+                ((> (hash-table-count (drover-remote-push--state-regs state)) 0)))
+      (when (drover-remote-push--follow
+             state (delete-dups (append (seq-filter #'drover-remote-push--budget-key-p
+                                                    (hash-table-keys (or (drover-remote-push--state-needs state)
+                                                                         (make-hash-table))))
+                                        (drover-remote-push--budget-keys))))
+        (drover-remote-push--dirty state)))))
 
 (defun drover-remote-push--watched-changed-p (state)
   "Return non-nil when a session a phone of STATE watches changed status."
@@ -609,6 +644,11 @@ summaries, then entries, `m' then telling more were left out."
                             (hash-table-keys wanted)))
          (entries (and (not (eq detail 'counts))
                        (delq nil (mapcar (lambda (key) (drover-remote-push--entry-of state key detail)) keys))))
+         (budgets (and (featurep 'drover-budget)
+                       (seq-keep (lambda (key)
+                                   (and (drover-remote-push--budget-key-p key)
+                                        (drover-budget-push-entry (cdr key))))
+                                 keys)))
          (watches (delq nil (mapcar (lambda (key)
                                       (unless (gethash key wanted)
                                         (when-let* ((record (car (drover-remote--served key))))
@@ -621,8 +661,10 @@ summaries, then entries, `m' then telling more were left out."
          (more nil))
     (cl-flet ((make ()
                 (list :v 1 :h drover-host :s (drover-remote-push--reg-seq reg) :t (float-time) :r reason
-                      :n (hash-table-count wanted) :m (if more t :false)
-                      :e (vconcat entries) :w (vconcat watches))))
+                      :n (seq-count (lambda (key) (not (drover-remote-push--budget-key-p key)))
+                                    (hash-table-keys wanted))
+                      :m (if more t :false)
+                      :e (vconcat entries) :w (vconcat watches) :b (vconcat budgets))))
       ;; Within the body's bound: the encoded payload grows by a third.
       (let ((budget (- (floor (* 3 (- drover-remote-push-limit 64)) 4) 32)))
         (when (> (length (encode-coding-string (json-serialize (make)) 'utf-8)) budget)
@@ -1028,6 +1070,7 @@ does, rather than of sessions not reported yet."
       (when restart
         (drover-remote-push--dirty state)))
     (add-hook 'drover-changed-hook #'drover-remote-push-changed)
+    (add-hook 'drover-budget-changed-hook #'drover-remote-push-budgets-changed)
     state))
 
 (defun drover-remote-push-stop ()
@@ -1037,6 +1080,7 @@ does, rather than of sessions not reported yet."
       (dolist (timer (list (drover-remote-push--state-timer state) (drover-remote-push--state-idle state)))
         (when timer (cancel-timer timer)))))
   (remove-hook 'drover-changed-hook #'drover-remote-push-changed)
+  (remove-hook 'drover-budget-changed-hook #'drover-remote-push-budgets-changed)
   (setq drover-remote-push--state nil))
 
 ;;;###autoload

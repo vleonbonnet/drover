@@ -172,6 +172,23 @@
 (defvar drover-remote-agent--push-status 200
   "The HTTP status the stand-in push server answers.")
 
+(defvar drover-remote-agent--budget nil
+  "What the source of the agent's budget answers, once told to own one.")
+
+(defvar drover-remote-agent--budget-reset (+ (float-time) 86400)
+  "When the period of the agent's budget ends, a day after it started.")
+
+(defvar drover-remote-agent--budget-told nil
+  "What the agent told of its budget, newest first: the notifications' bodies.")
+
+(defvar drover-budget-sources)
+(defvar drover-budget-interval)
+(defvar drover-budget-fetch-function)
+(defvar drover-budget-mode)
+(defvar drover-notify-function)
+(declare-function drover-budget-mode "drover-budget" (&optional arg))
+(declare-function drover-budget--read "drover-budget" ())
+
 (defvar drover-remote-agent--model-asked nil
   "What its cheap model's stand-in was asked, newest first: \"cheap-model\" sets it.")
 
@@ -1460,6 +1477,23 @@ of its own: a Slack permalink, or an email's mu4e link."
       ("fire-idle"
        (drover-remote-push-fire-idle)
        (funcall reply (list :ok t)))
+      ("budget"
+       ;; It owns the budget "gateway", its source answering SPEND of MAX,
+       ;; 5000 by default, read now: answered what it told of it.
+       (require 'drover-budget)
+       (setq drover-remote-agent--budget
+             (list :budget (list :spend (plist-get args :spend) :max (or (plist-get args :max) 5000)
+                                 :resetAt drover-remote-agent--budget-reset :readAt (float-time))))
+       (unless drover-budget-mode
+         (setopt drover-budget-sources '((:name "gateway" :label "Gateway" :url "http://127.0.0.1:1/status"))
+                 drover-budget-interval 3600
+                 drover-notify-function (lambda (notification)
+                                          (push (plist-get notification :body) drover-remote-agent--budget-told)
+                                          nil))
+         (setq drover-budget-fetch-function (lambda (_url callback) (funcall callback drover-remote-agent--budget)))
+         (drover-budget-mode 1))
+       (drover-budget--read)
+       (funcall reply (list :told (vconcat (reverse drover-remote-agent--budget-told)))))
       ("host-names"
        (funcall reply (list :names (vconcat (drover-remote--host-names)))))
       ("peer-link"

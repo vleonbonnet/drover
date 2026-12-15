@@ -117,6 +117,10 @@
 (declare-function drover-remote-drafts-answer "drover-remote-drafts" (state peer connection message reply))
 (declare-function drover-remote-drafts-on-message "drover-remote-drafts" (peer message))
 (declare-function drover-remote-drafts-follow "drover-remote-drafts" (peer))
+(declare-function drover-remote-budget-answer "drover-remote-budget" (connection message reply))
+(declare-function drover-remote-budget-on-message "drover-remote-budget" (peer message))
+(declare-function drover-remote-budget-follow "drover-remote-budget" (peer))
+(defvar drover-budget-mode)
 (declare-function drover-remote-handoff-expand "drover-remote-handoff" (text))
 (declare-function drover-remote-schedule-answer "drover-remote-schedule"
                   (state peer connection key message reply))
@@ -369,7 +373,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
     "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
-    "draft-files" "send-user" "draft-to")
+    "draft-files" "send-user" "draft-to" "budgets")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -550,7 +554,10 @@ draft it sends from here, or has a peer send, carries its files' bytes
 it approves the drafts its first line names, and the answer tells, by
 session, those it approved and those it named saying more (:data, of
 :approved and :nearly); \"draft-to\": it changes where a draft goes
-for the peer's user (`drafts-act' `edit-to').  Told with them,
+for the peer's user (`drafts-act' `edit-to'); \"budgets\": it tells the
+spend caps it owns, read from its sources, and the thresholds it told
+the user of, followed as they change (request and message `budgets',
+see drover-remote-budget.el).  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -1960,7 +1967,11 @@ lost with it."
       (require 'drover-remote-items)
       (drover-remote-items-follow peer)
       (require 'drover-remote-drafts)
-      (drover-remote-drafts-follow peer))
+      (drover-remote-drafts-follow peer)
+      ;; Its budgets, while this host shows budgets.
+      (when (bound-and-true-p drover-budget-mode)
+        (require 'drover-remote-budget)
+        (drover-remote-budget-follow peer)))
     ;; Its queue, while this host's scheduling has a use for it.
     (when (and (featurep 'drover-schedule)
                (not (eq (drover-remote--peer-granted peer) 'none)))
@@ -7540,6 +7551,9 @@ here once listed, or told once started when the wait was stopped."
    ((equal type "drafts")
     (when (featurep 'drover-remote-drafts)
       (drover-remote-drafts-on-message peer message)))
+   ((equal type "budgets")
+    (when (featurep 'drover-remote-budget)
+      (drover-remote-budget-on-message peer message)))
    ((equal type "fg")
     (when (featurep 'drover-remote-push)
       (drover-remote-push-foreground peer (eq (plist-get message :on) t))))
@@ -7657,6 +7671,9 @@ message `chg'."
         ((or "drafts" "drafts-act" "draft-deliver")
          (require 'drover-remote-drafts)
          (drover-remote-drafts-answer state peer connection message reply))
+        ("budgets"
+         (require 'drover-remote-budget)
+         (drover-remote-budget-answer connection message reply))
         ("cv" (drover-remote--on-cv connection key message reply))
         ("cvs" (drover-remote--on-cvs peer connection key message reply))
         ("dirs" (drover-remote--on-dirs peer message reply))

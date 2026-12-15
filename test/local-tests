@@ -253,6 +253,7 @@ drover-automations-test-watch
 drover-budget-test-curl
 drover-budget-test-last-numbers-kept
 drover-budget-test-parse
+drover-budget-test-peer-shown-not-told
 drover-budget-test-thresholds-once-per-period
 drover-bulk-test-confirmation-bounded
 drover-bulk-test-failures-reported-once
