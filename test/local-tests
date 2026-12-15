@@ -250,6 +250,10 @@ drover-automations-test-read-abandoned
 drover-automations-test-refused
 drover-automations-test-trigger-text
 drover-automations-test-watch
+drover-budget-test-curl
+drover-budget-test-last-numbers-kept
+drover-budget-test-parse
+drover-budget-test-thresholds-once-per-period
 drover-bulk-test-confirmation-bounded
 drover-bulk-test-failures-reported-once
 drover-bulk-test-idempotent
