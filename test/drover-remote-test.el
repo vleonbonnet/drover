@@ -39,6 +39,16 @@
 (require 'drover-transcript-fixtures)
 (require 'spyglass nil t)
 
+(defvar drover-budget-sources)
+(defvar drover-budget--budgets)
+(defvar drover-budget--peers)
+(defvar drover-budget--unheard)
+(defvar drover-budget--loaded)
+(defvar drover-budget--timer)
+(defvar drover-budget-fetch-function)
+(defvar drover-notify-function)
+(declare-function drover-budget-mode "drover-budget" (&optional arg))
+
 (defun drover-remote-test--available-p ()
   "Return non-nil when spyglass, with its channels and `spyglass-reconnect', is loaded."
   (and (featurep 'spyglass-channel) (fboundp 'spyglass-reconnect)))
@@ -100,7 +110,9 @@ It holds its host's name (`host'), its directory, DROVER_AGENT_DIR
   (mapcan (lambda (library) (list "-L" (file-name-directory (locate-library library))))
           '("drover-core" "drover-remote-agent" "opencode-look" "spyglass"
             ;; What reviews load: magit-section and what it needs.
-            "magit-section" "compat" "cond-let" "llama")))
+            "magit-section" "compat" "cond-let" "llama"
+            ;; What budgets show in.
+            "global-status")))
 
 (defun drover-remote-test--launch (dir host peers)
   "Start an agent as HOST in DIR, knowing PEERS; return its process once it listens.
@@ -816,6 +828,74 @@ restart of the host's remote layer, its counters rising."
              (seqs (mapcar (lambda (push) (plist-get (drover-remote-test--opened push key) :s)) pushes)))
         (should (equal seqs (sort (copy-sequence seqs) #'<)))
         (should (= (length (seq-uniq seqs)) (length seqs)))))))
+
+(ert-deftest drover-remote-test-budgets ()
+  "A peer's budget shows here as its owner tells it, and only its owner tells the user.
+The agent owns a budget: it tells its desktop once as the budget passes
+each threshold, and its phone in the push's `b'.  This host follows
+the budget, its numbers and the thresholds told, and tells nothing."
+  (drover-remote-test-with nil
+    (require 'drover-budget)
+    (require 'drover-remote-push)
+    (skip-unless (drover-remote-push-available-p))
+    (let* ((told nil)
+           (drover-budget-sources nil)
+           (drover-budget--budgets (make-hash-table :test #'equal))
+           (drover-budget--peers (make-hash-table :test #'equal))
+           (drover-budget--unheard (make-hash-table :test #'equal))
+           (drover-budget--loaded t)
+           (drover-budget-fetch-function (lambda (_url callback) (funcall callback "no source here")))
+           (drover-notify-function (lambda (notification) (push notification told) nil))
+           (registration (with-environment-variables (("DROVER_AGENT_VIEWERS" "viewer")
+                                                      ("DROVER_AGENT_PUSH" "record"))
+                           (drover-remote-test-start-agent dir)))
+           (key (apply #'unibyte-string (number-sequence 1 32))))
+      (unwind-protect
+          (progn
+            (drover-budget-mode 1)
+            (cancel-timer drover-budget--timer)
+            (drover-remote-test-connect registration)
+            (should (member "budgets" (drover-remote--peer-caps (drover-remote--peer "agent"))))
+            (pcase-let ((`(,reply ,error)
+                         (drover-remote--wait (drover-remote--peer "agent")
+                                              (list :op "push" :set (list :url "https://ntfy.example/upTopic?up=1"
+                                                                          :key (base64url-encode-string key t)
+                                                                          :kid "kid1" :detail "full"))
+                                              10)))
+              (should-not error)
+              (should (eq (plist-get reply :ok) t)))
+            ;; 82%: the agent tells it once; this host shows it.
+            (let ((there (append (plist-get (drover-remote-test-command "budget" :spend 4100) :told) nil)))
+              (should (length= there 1))
+              (should (string-prefix-p "82% of the cap: $4,100.00 of $5,000" (car there))))
+            (drover-remote-test-wait (lambda () (gethash "agent" drover-budget--peers)))
+            (pcase-let ((`(,source . ,entry) (car (gethash "agent" drover-budget--peers))))
+              (should (equal (plist-get source :host) "agent"))
+              (should (equal (plist-get source :label) "Gateway"))
+              (should (= (plist-get entry :spend) 4100))
+              (should (equal (plist-get entry :told) '(80))))
+            (should (equal (plist-get (global-status-entry 'drover-budget) :value) "$4,100/$5,000"))
+            (should (eq (plist-get (global-status-entry 'drover-budget) :state) 'waiting))
+            ;; Its phone is pushed the budget, apart from the sessions.
+            (let ((push (drover-remote-test--opened (car (last (drover-remote-test--pushes 1))) key)))
+              (should (equal (plist-get push :r) "need"))
+              (should (= (plist-get push :n) 0))
+              (should (equal (mapcar (lambda (b) (list (plist-get b :n) (plist-get b :th) (plist-get b :sp)))
+                                     (plist-get push :b))
+                             '(("gateway" 80 4100)))))
+            ;; Read again the same: told nothing more, there or here.
+            (should (length= (plist-get (drover-remote-test-command "budget" :spend 4100) :told) 1))
+            ;; Over the cap: told once more there, followed here.
+            (should (length= (plist-get (drover-remote-test-command "budget" :spend 5002) :told) 2))
+            (drover-remote-test-wait
+             (lambda () (equal (plist-get (cdar (gethash "agent" drover-budget--peers)) :told) '(80 95 100))))
+            (should (string-prefix-p "over until " (plist-get (global-status-entry 'drover-budget) :value)))
+            (should (eq (plist-get (global-status-entry 'drover-budget) :state) 'alert))
+            (let ((push (drover-remote-test--opened (car (last (drover-remote-test--pushes 2))) key)))
+              (should (equal (mapcar (lambda (b) (plist-get b :th)) (plist-get push :b)) '(100))))
+            ;; This host told nothing of the agent's budget.
+            (should-not told))
+        (drover-budget-mode -1)))))
 
 (ert-deftest drover-remote-test-options-args ()
   "Options an action carries are checked and bounded, hostile ones refused."

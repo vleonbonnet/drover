@@ -46,6 +46,8 @@
   (declare (indent 0) (debug t))
   `(drover-test-with-state
      (let ((drover-budget--budgets (make-hash-table :test #'equal))
+           (drover-budget--peers (make-hash-table :test #'equal))
+           (drover-budget--unheard (make-hash-table :test #'equal))
            (drover-budget--loaded nil)
            (drover-budget--timer nil)
            (drover-budget-sources (list drover-budget-test-source))
@@ -151,6 +153,36 @@ MAX defaults to 5000, RESET to a day from now, READ to now."
       (drover-budget-test-read 5000 5000 (- (float-time) 1) (- (float-time) 60))
       (should-not (drover-budget-test-shown))
       (should (equal drover-budget-test--removed '("drover:budget:gateway"))))))
+
+(ert-deftest drover-budget-test-peer-shown-not-told ()
+  "A peer's budget shows with its host, never told here: its owner alone tells it."
+  (drover-budget-test-with
+    (let ((reset (+ (float-time) 86400))
+          (drover-host-labels '(("reaver" . "Reaver"))))
+      (drover-budget-peer-told "reaver" (list (cons (list :name "gateway" :label "Gateway" :host "reaver")
+                                                    (list :spend 4800 :max 5000 :reset reset :read (float-time)
+                                                          :told '(80 95) :period reset))))
+      (should (equal (plist-get (drover-budget-test-shown) :value) "$4,800/$5,000"))
+      (should (eq (plist-get (drover-budget-test-shown) :state) 'alert))
+      (should (string-search "Gateway · Reaver: $4,800.00 of $5,000.00, 96%" (plist-get (drover-budget-test-shown) :help)))
+      (should-not drover-budget-test--told)
+      ;; Its host not heard from: said so, the numbers kept.
+      (drover-budget-peer-heard "reaver" (- (float-time) 600))
+      (should (string-search "Reaver not connected, last heard from 10 min ago"
+                             (plist-get (drover-budget-test-shown) :help)))
+      ;; This host's own budget past a threshold is told; the peer's never.
+      (drover-budget-test-read 4100 5000 reset)
+      (should (length= drover-budget-test--told 1))
+      (should (equal (plist-get (drover-budget-test-shown) :value) "$4,800/$5,000"))
+      ;; What peers and phones are told: this host's own budgets alone.
+      (should (equal (mapcar (lambda (budget) (list (plist-get budget :n) (plist-get budget :sp) (plist-get budget :th)))
+                             (append (drover-budget-wire) nil))
+                     '(("gateway" 4100 [80]))))
+      (should (equal (drover-budget-push-keys) '((drover-budget . "gateway"))))
+      (should (string-prefix-p "budget 80 " (drover-budget-push-signature "gateway")))
+      (should (equal (plist-get (drover-budget-push-entry "gateway") :th) 80))
+      (drover-budget-peer-told "reaver" nil)
+      (should (equal (plist-get (drover-budget-test-shown) :value) "$4,100/$5,000")))))
 
 (ert-deftest drover-budget-test-parse ()
   "A source's answer is taken as a JSON object, and its numbers are checked."

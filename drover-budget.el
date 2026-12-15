@@ -35,6 +35,13 @@
 ;; `drover-state-directory': a source that cannot be read leaves the
 ;; last numbers shown, with when they were read, and a restart tells
 ;; nothing again.  Numbers of a period that ended show no more.
+;;
+;; The host whose `drover-budget-sources' names a budget owns it: it
+;; alone tells you, on its desktop and through the phones it pushes to
+;; (see drover-remote-push.el).  Its peers show its budgets as it tells
+;; them (see drover-remote-budget.el), as last told while it is not
+;; connected, and tell nothing, so that each threshold is told once
+;; whatever the hosts.  Name a budget's source on one host only.
 
 ;;; Code:
 
@@ -46,6 +53,8 @@
 (require 'drover-command)
 (require 'drover-notify)
 
+(declare-function drover-remote-budget-follow-all "drover-remote-budget" ())
+(defvar drover-remote-mode)
 (defcustom drover-budget-sources nil
   "The spend caps drover shows and warns of, each a plist.
 
@@ -116,6 +125,21 @@ or nil; :remove the function removing its notification, or nil.")
 
 (defvar drover-budget--loaded nil
   "Non-nil once `drover-budget--budgets' holds the budgets of the file.")
+
+(defvar drover-budget--peers (make-hash-table :test #'equal)
+  "The budgets each peer owns, as it told them last, by the peer's name.
+A list of (SOURCE . ENTRY): SOURCE a plist of :name, :label and :host,
+ENTRY a plist of :spend, :max, :reset, :read, :told, :period and
+:failure, times on this host's clock (see drover-remote-budget.el).")
+
+(defvar drover-budget--unheard (make-hash-table :test #'equal)
+  "When each peer not connected now was last heard from, by its name.")
+
+(defvar drover-budget-changed-hook nil
+  "Hook run once the budgets this host owns changed.
+Their numbers read, the thresholds told or why a source was not read:
+what peers following them and phones are told (see
+`drover-budget-wire' and `drover-budget-push-keys').")
 
 (defvar drover-budget--timer nil
   "Timer reading the sources, while `drover-budget-mode' is on.")
@@ -250,11 +274,16 @@ Such as \"$4,012/$5,000\", or over the cap \"over until 31 Dec\"."
         (t (drover-budget--dollars (plist-get entry :spend)))))
 
 (defun drover-budget--lines (source entry)
-  "Return the lines telling ENTRY, the budget of SOURCE, for a tooltip."
+  "Return the lines telling ENTRY, the budget of SOURCE, for a tooltip.
+A peer's budget names the peer, and when it was last heard from while
+it is not connected."
   (let ((reset (plist-get entry :reset))
-        (percent (drover-budget--percent entry)))
+        (percent (drover-budget--percent entry))
+        (host (plist-get source :host)))
     (delq nil
-          (list (concat (plist-get source :label) ": "
+          (list (concat (plist-get source :label)
+                        (and host (concat " · " (drover-host-label host)))
+                        ": "
                         (drover-budget--dollars (plist-get entry :spend) t)
                         (if (plist-get entry :max)
                             (format " of %s, %d%%" (drover-budget--dollars (plist-get entry :max) t)
@@ -265,9 +294,14 @@ Such as \"$4,012/$5,000\", or over the cap \"over until 31 Dec\"."
                       ((drover-budget--over-p entry) "Over the cap, with no reset date")
                       (reset (concat "Resets " (drover-budget--time reset))))
                 (concat "Read " (drover-budget--time (plist-get entry :read)) ", "
-                        (drover-budget--ago (plist-get entry :read)))
+                        (drover-budget--ago (plist-get entry :read))
+                        (and host (concat " by " (drover-host-label host))))
                 (when-let* ((failure (plist-get entry :failure)))
-                  (concat "Not read now: " failure))))))
+                  (concat "Not read now: " failure))
+                (when-let* ((host)
+                            (heard (gethash host drover-budget--unheard)))
+                  (format "%s not connected, last heard from %s" (drover-host-label host)
+                          (drover-budget--ago heard)))))))
 
 ;;;; The global status
 
@@ -279,13 +313,18 @@ ICON defaults to `drover-budget-icon'."
 
 (defun drover-budget--shown ()
   "Return the budgets to show, as (SOURCE . ENTRY), the most pressing first.
-Those of the sources of `drover-budget-sources' whose numbers are of
-the running period."
+Those of the sources of `drover-budget-sources' and those peers own,
+whose numbers are of the running period."
   (let ((shown (seq-keep (lambda (source)
                            (when-let* ((entry (drover-budget--entry (plist-get source :name)))
                                        ((drover-budget--current-p entry)))
                              (cons source entry)))
                          drover-budget-sources)))
+    (maphash (lambda (_host budgets)
+               (dolist (budget budgets)
+                 (when (drover-budget--current-p (cdr budget))
+                   (push budget shown))))
+             drover-budget--peers)
     (sort shown (lambda (a b) (> (or (drover-budget--percent (cdr a)) -1)
                                  (or (drover-budget--percent (cdr b)) -1))))))
 
@@ -376,6 +415,87 @@ once no threshold is passed.  Return non-nil when what was told changed."
         (drover-budget--put name (plist-put (plist-put entry :told crossed) :period period)))
       t)))
 
+;;;; Other hosts and phones
+
+(defun drover-budget--owned ()
+  "Return this host's budgets read, as (SOURCE . ENTRY), as the sources order them."
+  (drover-budget--load)
+  (seq-keep (lambda (source)
+              (when-let* ((name (plist-get source :name))
+                          ((stringp name))
+                          (entry (drover-budget--entry name))
+                          ((plist-get entry :read)))
+                (cons source entry)))
+            drover-budget-sources))
+
+(defun drover-budget-wire ()
+  "Return the budgets this host owns as they travel to its peers, a vector.
+Each an object: `n' its name, `l' its label, `sp' the spend, `mx' the
+cap, `rs' when the period ends, `rd' when the numbers were read, `th'
+the thresholds told in the period ending at `pe', `f' why its source
+was not read the last time; false for what is not known."
+  (vconcat
+   (mapcar (pcase-lambda (`(,source . ,entry))
+             (list :n (plist-get source :name)
+                   :l (or (drover-bound-line (plist-get source :label) 120) "")
+                   :sp (plist-get entry :spend)
+                   :mx (or (plist-get entry :max) :false)
+                   :rs (or (plist-get entry :reset) :false)
+                   :rd (plist-get entry :read)
+                   :th (vconcat (plist-get entry :told))
+                   :pe (or (plist-get entry :period) :false)
+                   :f (or (drover-bound-line (plist-get entry :failure) 200) :false)))
+           (drover-budget--owned))))
+
+(defun drover-budget-push-keys ()
+  "Return the keys under which phones are told of this host's budgets.
+Each (drover-budget . NAME), for the budgets this host owns."
+  (mapcar (lambda (budget) (cons 'drover-budget (plist-get (car budget) :name)))
+          (drover-budget--owned)))
+
+(defun drover-budget-push-signature (name)
+  "Return what a phone is told of the budget NAME passing a threshold, or nil.
+The highest threshold told in the running period and that period, a
+short string; nil while it passed none, so that its notification goes."
+  (when-let* ((entry (drover-budget--entry name))
+              ((drover-budget--current-p entry))
+              (told (plist-get entry :told))
+              ((equal (plist-get entry :period) (plist-get entry :reset))))
+    (format "budget %s %s" (car (last told)) (plist-get entry :period))))
+
+(defun drover-budget-push-entry (name)
+  "Return the budget NAME as a push tells it, an object, or nil.
+`n', `l', `sp', `mx', `rs' and `rd' as `drover-budget-wire' has them,
+and `th' the highest threshold told."
+  (when-let* ((source (seq-find (lambda (source) (equal (plist-get source :name) name))
+                                drover-budget-sources))
+              (entry (drover-budget--entry name))
+              (told (plist-get entry :told)))
+    (list :n name
+          :l (or (drover-bound-line (plist-get source :label) 120) "")
+          :sp (plist-get entry :spend)
+          :mx (or (plist-get entry :max) :false)
+          :rs (or (plist-get entry :reset) :false)
+          :rd (plist-get entry :read)
+          :th (car (last told)))))
+
+(defun drover-budget-peer-told (host budgets)
+  "Keep BUDGETS, those the peer HOST owns as it told them now, and show them.
+BUDGETS is a list of (SOURCE . ENTRY), as `drover-budget--peers' holds
+them.  A peer's budget is shown, never told: its owner tells it."
+  (if budgets
+      (puthash host budgets drover-budget--peers)
+    (remhash host drover-budget--peers))
+  (drover-budget--update))
+
+(defun drover-budget-peer-heard (host heard)
+  "Note when the peer HOST was last heard from, HEARD, nil while it is connected."
+  (if heard
+      (puthash host heard drover-budget--unheard)
+    (remhash host drover-budget--unheard))
+  (when (gethash host drover-budget--peers)
+    (drover-budget--update)))
+
 ;;;; Reading
 
 (defun drover-budget--parse (output)
@@ -405,12 +525,15 @@ See `drover-budget-fetch-function'."
 (defun drover-budget--take (source answer)
   "Take ANSWER, what the source SOURCE answered or why it did not.
 Numbers newer than those known replace them; a source that answered no
-numbers, or did not answer, leaves the last ones read."
+numbers, or did not answer, leaves the last ones read.  What changed is
+told through `drover-budget-changed-hook'."
   (let* ((name (plist-get source :name))
          (entry (drover-budget--entry name))
          (numbers (and (plistp answer) (drover-budget--decode (plist-get answer :budget))))
-         (changed nil))
-    (drover-budget--put name (plist-put entry :failure (and (stringp answer) answer)))
+         (failure (and (stringp answer) answer))
+         (changed (not (equal failure (plist-get entry :failure))))
+         (saved nil))
+    (drover-budget--put name (plist-put entry :failure failure))
     (when (and numbers (>= (plist-get numbers :read) (or (plist-get entry :read) 0))
                (not (equal numbers (cl-loop for key in '(:spend :max :reset :read)
                                             append (list key (plist-get entry key))))))
@@ -418,9 +541,13 @@ numbers, or did not answer, leaves the last ones read."
         (cl-loop for (key value) on numbers by #'cddr
                  do (setq entry (plist-put entry key value)))
         (drover-budget--put name entry))
-      (setq changed t))
-    (when (or (drover-budget--consider source) changed)
+      (setq saved t))
+    (when (drover-budget--consider source)
+      (setq saved t))
+    (when saved
       (drover-budget--save))
+    (when (or saved changed)
+      (drover-run-hook-reporting 'drover-budget-changed-hook))
     (drover-budget--update)))
 
 (defun drover-budget--read ()
@@ -466,10 +593,12 @@ global status shows the new numbers once read."
   "Show the spend caps of providers in the global status, and warn before them.
 The entry `drover-budget' of the global status (see
 `global-status-mode') shows `drover-budget-icon' and the most pressing
-budget of `drover-budget-sources': the spend and the cap, or while over
-the cap, until when; its tooltip tells each, with when it was read.
-As a budget passes a threshold of `drover-budget-thresholds' for the
-first time in its period, `drover-notify-function' tells you."
+budget of `drover-budget-sources' and of the peers (see
+`drover-remote-mode'): the spend and the cap, or while over the cap,
+until when; its tooltip tells each, with when it was read.  As a budget
+of this host passes a threshold of `drover-budget-thresholds' for the
+first time in its period, `drover-notify-function' tells you; a peer's
+budget is its owner's to tell."
   :global t
   :group 'drover
   (when drover-budget--timer
@@ -480,7 +609,10 @@ first time in its period, `drover-notify-function' tells you."
     (drover-budget--load)
     (drover-budget--define)
     (drover-budget--update)
-    (setq drover-budget--timer (run-at-time 0 drover-budget-interval #'drover-budget--tick))))
+    (setq drover-budget--timer (run-at-time 0 drover-budget-interval #'drover-budget--tick))
+    (when (bound-and-true-p drover-remote-mode)
+      (require 'drover-remote-budget)
+      (drover-remote-budget-follow-all))))
 
 (defun drover-budget-unload-function ()
   "Disable `drover-budget-mode' before unloading."
