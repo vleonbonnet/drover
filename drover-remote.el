@@ -373,7 +373,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
     "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
-    "draft-files" "send-user" "draft-to" "budgets")
+    "draft-files" "send-user" "draft-to" "budgets" "model-ids")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -557,7 +557,11 @@ session, those it approved and those it named saying more (:data, of
 for the peer's user (`drafts-act' `edit-to'); \"budgets\": it tells the
 spend caps it owns, read from its sources, and the thresholds it told
 the user of, followed as they change (request and message `budgets',
-see drover-remote-budget.el).  Told with them,
+see drover-remote-budget.el); \"model-ids\": each model it tells
+\(requests `catalogs' and `opts') carries the identity it shares with
+the same model of other providers (:lid) and the provider serving it
+\(:sp), for a peer to choose a model, then its provider, as the prompt
+does (see `drover-remote--wire-model').  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -6484,11 +6488,18 @@ harness it may not have set up."
               (add backend engine (drover-remote--target-label backend engine) nil))))))
     (nreverse targets)))
 
-(defun drover-remote--wire-model (model)
-  "Return MODEL, a `drover-model', as it travels to a peer."
+(defun drover-remote--wire-model (engine model)
+  "Return MODEL, a `drover-model' of ENGINE, as it travels to a peer.
+With the identity it shares with the same model of other providers
+\(:lid, see `drover-selection-id') and the provider serving it (:sp,
+see `drover-selection-provider'), for a peer to offer a model once and
+its providers apart, as the prompt does, without this host's aliases
+nor its engines' names of providers."
   (list :p (or (drover-remote--plain (drover-model-provider-id model)) :false)
         :pn (or (drover-remote--plain (drover-model-provider-name model)) :false)
         :id (or (drover-remote--plain (drover-model-id model)) "")
+        :lid (or (drover-remote--plain (drover-selection-id model)) :false)
+        :sp (or (drover-remote--plain (drover-selection-provider engine model)) :false)
         :n (or (drover-remote--plain (drover-model-name model)) :false)
         :v (vconcat (mapcar (lambda (variant)
                               (vector (symbol-name (car variant))
@@ -6508,7 +6519,7 @@ Return MODEL as it travels."
   (when (> (hash-table-count drover-remote--told-models) (* 8 drover-remote-catalog-models))
     (clrhash drover-remote--told-models))
   (puthash (cons engine (drover-model-key model)) model drover-remote--told-models)
-  (drover-remote--wire-model model))
+  (drover-remote--wire-model engine model))
 
 (defun drover-remote--engine-catalog (engine directory answer)
   "Return what this host tells of ENGINE's new sessions in DIRECTORY.
