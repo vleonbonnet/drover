@@ -5743,6 +5743,39 @@ holding the heading later, those after."
                               (cadr (should-error (drover-remote-start "agent" target slow "Lost" nil #'ignore)
                                                   :type 'user-error)))))))
 
+(ert-deftest drover-remote-test-models-tell-identity ()
+  "Models travel with the identity the same model shares across providers, and the provider serving each.
+A peer without this host's aliases nor its engines' names of providers
+offers each model once, then its providers apart, as the prompt does."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake :providers '(("vendor" . "Vendor")) :default-provider "house")
+    (let* ((drover-remote--told-models (make-hash-table :test #'equal))
+           (drover-selection-model-aliases '((("gateway" . "opus-latest") . "claude-opus-5-5")))
+           (tell (lambda (id &rest properties)
+                   (drover-remote--tell-model 'fake (apply #'drover-test-model id properties))))
+           (copilot (funcall tell "claude-opus-5.5" :provider-id "copilot" :provider-name "Copilot"))
+           (gateway (funcall tell "opus-latest" :provider-id "gateway"))
+           (native (funcall tell "claude-opus-5-5" :provider-name "Vendor"))
+           (bare (funcall tell "claude-opus-5-5"))
+           (own (funcall tell "house-1" :provider-id "acme")))
+      ;; One model whatever its providers call it: decimal, hyphenated or aliased here.
+      (dolist (told (list copilot gateway native bare))
+        (should (equal (plist-get told :lid) "claude-opus-5-5")))
+      ;; A model of no known vendor stays its provider's.
+      (should (equal (plist-get own :lid) "acme/house-1"))
+      ;; Served by its provider; one known by name alone, by its engine's identifier of that name, else its default.
+      (should (equal (mapcar (lambda (told) (plist-get told :sp)) (list copilot gateway native bare own))
+                     '("copilot" "gateway" "vendor" "house" "acme")))
+      ;; Its native names travel as before, and the owner finds it again by them.
+      (should (equal (plist-get gateway :id) "opus-latest"))
+      (should (equal (plist-get native :p) :false))
+      (should (gethash '(fake "gateway" . "opus-latest") drover-remote--told-models))
+      ;; Through JSON, as a phone reads it.
+      (let ((read (json-parse-string (json-serialize copilot :false-object :false) :object-type 'plist)))
+        (should (equal (plist-get read :lid) "claude-opus-5-5"))
+        (should (equal (plist-get read :sp) "copilot")))
+      (should (member "model-ids" drover-remote-capabilities)))))
+
 (ert-deftest drover-remote-test-new-hostile-catalog ()
   "What a host tells of the sessions it starts is checked and bounded here: hostile values dropped or cut."
   (let* ((long (make-string 500000 ?x))
