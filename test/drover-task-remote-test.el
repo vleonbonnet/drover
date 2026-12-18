@@ -523,6 +523,7 @@ peers, (PEER . OP) each, newest first."
              (drover-remote-writes--sending nil)
              (drover-remote-writes--retries nil)
              (org-id-locations (make-hash-table :test #'equal))
+             (org-id-files nil)
              (org-id-locations-file (expand-file-name "id-locations" dir))
              (org-agenda-files nil)
              (asked nil))

@@ -101,7 +101,8 @@ the test's own, not the user's: its home and current directory are root."
           (drover-task-repositories `(("test/repo" :checkout ,checkout)))
           (drover-task--noted (make-hash-table :test #'equal))
           (drover-task--infos (make-hash-table :test #'equal))
-          (org-id-locations (make-hash-table :test #'equal)))
+          (org-id-locations (make-hash-table :test #'equal))
+          (org-id-files nil))
      (unwind-protect
          (progn
            (drover-task-test-git root "init" "-q" "--bare" "-b" "main" origin)
@@ -476,6 +477,7 @@ The ID locations are the test's, empty; the file is deleted after."
   `(let* ((directory (file-name-as-directory (make-temp-file "drover-task-org" t)))
           (file (expand-file-name "work.org" directory))
           (org-id-locations (make-hash-table :test #'equal))
+          (org-id-files nil)
           (org-id-track-globally t)
           (org-id-locations-file (expand-file-name "id-locations" directory))
           (org-agenda-files nil)
@@ -542,6 +544,7 @@ Said once.
   (let* ((directory (file-name-as-directory (make-temp-file "drover-task-org" t)))
          (file (expand-file-name "other.org" directory))
          (org-id-locations (make-hash-table :test #'equal))
+         (org-id-files nil)
          (org-agenda-files (list file)))
     (unwind-protect
         (progn
