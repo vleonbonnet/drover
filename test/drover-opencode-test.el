@@ -4577,6 +4577,51 @@ TOOL is create or update, of drover's drafts."
               (should-not (string-search "shot.png (2 B)" (buffer-string)))
               (should (string-search "report_v1.txt (4 B)" (buffer-string))))))))))
 
+(ert-deftest drover-opencode-test-drafts-status-keys ()
+  "The keys a draft's status line names show unquoted, in the face of keys in help, wherever point is."
+  (skip-unless (fboundp 'opencode-editable))
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let* ((drover-drafts--table nil)
+             (drover-drafts-changed-hook (list #'drover-opencode--drafts-changed))
+             (drover-opencode--drafts-buffers nil)
+             (opencode-editable-commit-delay 3600)
+             (here (drover-opencode-test-session "ses_1"))
+             (file (expand-file-name "report.txt" drover-state-directory))
+             (inhibit-message t))
+        (with-temp-file file (insert "1234"))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            (let ((key (drover-drafts--key here)))
+              (drover-drafts-create here 'slack '(:channel "C1") "Words"
+                                    (drover-drafts-check-files 'slack (list file)))
+              (drover-opencode-test-drafts-program "call_1" '(create (kind . "slack") (text . "Words")
+                                                                     (channel . "C1")))
+              (cl-flet ((check (status keys)
+                          ;; Drawn with point off the draft, where its keys do not act.
+                          (goto-char (point-min))
+                          (should-not (drover-opencode--draft-at (point)))
+                          (drover-opencode--drafts-redraw)
+                          (font-lock-ensure)
+                          (goto-char (point-min))
+                          (search-forward status)
+                          (let ((start (line-beginning-position))
+                                (end (line-end-position)))
+                            ;; No quote left of Markdown's backticks, which Emacs's quoting turned curly.
+                            (should-not (string-match-p "[`‘’]" (buffer-substring-no-properties start end)))
+                            (dolist (binding keys)
+                              (goto-char start)
+                              (should (search-forward (concat binding " ") end t))
+                              ;; As a buffer in Font Lock mode shows it: a face Markdown gave, else the key's own.
+                              (should (cl-loop for at from (match-beginning 0) below (1- (match-end 0))
+                                               always (memq 'help-key-binding
+                                                            (ensure-list (or (get-text-property at 'face)
+                                                                             (get-text-property at 'font-lock-face))))))))))
+                (check "Waiting for you." '("C-c C-c" "C-c C-a" "C-c '" "C-c C-t" "C-c C-d" "C-c C-k"))
+                (drover-drafts-approve key 1 t 'prompt)
+                (check "Approved by your prompt" '("C-c C-c" "C-c C-a"))))))))))
+
 (defun drover-opencode-test-count-drafts ()
   "Return how many drafts the current buffer shows to edit."
   (length (seq-filter (lambda (overlay) (overlay-get overlay 'opencode-editable))

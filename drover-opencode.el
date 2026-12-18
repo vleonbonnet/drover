@@ -3613,6 +3613,12 @@ of a draft in a session's buffer shows the draft, for the user to edit
 (defvar drover-opencode--drafts-buffers nil
   "The buffers whose calls showing drafts are to be drawn again.")
 
+(defvar drover-opencode--naming-draft-keys nil
+  "Non-nil while text names the keys acting on a draft.
+`substitute-command-keys' names a key only where it acts, and a key of
+`drover-opencode-drafts-mode-map' acts on a draft alone: its filter,
+`drover-opencode--draft-key', then answers as on a draft.")
+
 (defun drover-opencode--draft-input-text (input)
   "Return the text INPUT, a call's, gives a draft, or nil."
   (let ((text (alist-get 'text input)))
@@ -3667,20 +3673,27 @@ buffer."
                 (list key child))
          number)))
 
+(defun drover-opencode--draft-keys (string)
+  "Return STRING with the keys acting on a draft it names, wherever point is.
+As `substitute-command-keys' in `drover-opencode-drafts-mode-map', each
+key in the face of keys in help, as Markdown leaves it."
+  (let ((drover-opencode--naming-draft-keys t))
+    (substitute-command-keys (concat "\\<drover-opencode-drafts-mode-map>" string))))
+
 (defun drover-opencode--draft-status-line (draft)
   "Return the line of DRAFT telling where it stands and the keys acting on it."
-  (let ((hint (substitute-command-keys
-               (concat "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends · `\\[drover-drafts-approve-toggle]` approves for the agent to send · `\\[drover-drafts-edit]` edits apart · `\\[drover-drafts-edit-recipients]` changes where it goes · "
-                       (if (plist-get draft :files) "`\\[drover-drafts-remove-file-at-point]` removes a file · " "")
-                       "`\\[drover-drafts-discard-at-point]` discards"))))
+  (let ((hint (drover-opencode--draft-keys
+               (concat "\\[drover-drafts-send-now] sends · \\[drover-drafts-approve-toggle] approves for the agent to send · \\[drover-drafts-edit] edits apart · \\[drover-drafts-edit-recipients] changes where it goes · "
+                       (if (plist-get draft :files) "\\[drover-drafts-remove-file-at-point] removes a file · " "")
+                       "\\[drover-drafts-discard-at-point] discards"))))
     (pcase (plist-get draft :status)
       ('draft (concat "_Waiting for you._ " hint))
       ('approved (concat (if (eq (plist-get draft :approval) 'prompt)
                              "_Approved by your prompt_"
                            "_Approved_")
                          ": the agent sends it as it stands.  "
-                         (substitute-command-keys
-                          "\\<drover-opencode-drafts-mode-map>`\\[drover-drafts-send-now]` sends now · `\\[drover-drafts-approve-toggle]` withdraws the approval")))
+                         (drover-opencode--draft-keys
+                          "\\[drover-drafts-send-now] sends now · \\[drover-drafts-approve-toggle] withdraws the approval")))
       ('sending "_Being sent…_")
       ('sent (concat "_Sent:_ " (or (plist-get (plist-get draft :outcome) :link)
                                     (plist-get (plist-get draft :outcome) :label) "")))
@@ -3751,8 +3764,9 @@ The value of `drover-drafts-at-point-function' in a session's buffer."
 
 (defun drover-opencode--draft-key (command)
   "Return COMMAND on a draft a call shows, else nil.
-The filter of the keys of `drover-opencode-drafts-mode-map'."
-  (and (drover-opencode--draft-at (point)) command))
+The filter of the keys of `drover-opencode-drafts-mode-map'; COMMAND
+too while text names those keys (`drover-opencode--naming-draft-keys')."
+  (and (or drover-opencode--naming-draft-keys (drover-opencode--draft-at (point))) command))
 
 (defvar-keymap drover-opencode-drafts-mode-map
   :doc "Keys of the drafts the calls of a session's buffer show.
