@@ -1620,6 +1620,30 @@ What drover writes is what ejira leaves alone: properties beginning with =DROVER
 
 The repository of a heading is a name, =DROVER_REPO=, inherited, the same on every host, never a path (secateur's =todo.org= is tracked in a shared repository); =drover-task-repositories= maps it to each host's checkout and its settings: where worktrees go (secateur's are siblings, =../secateur-TOPIC=, as its AGENTS.md has it), the branch prefix, how work finishes, the setup, the checks, the teardown.  Without it, the repository of the Org file; without one, a folder the heading links; else the user is asked, and offered to save =DROVER_REPO=.  Paths compare canonically (=drover-task-canonical=): =~/Documents= and =~/local= are one directory on the user's Mac, through aliases, and Git on Windows spells =c:/Users= =/c/Users=.
 
+** Walking the file system once
+
+Many of the user's Org files are on a network share reached over a VPN, about 170 ms a round trip.  On 2026-12-18 Emacs froze for minutes in the timer reading pending headings: each ID not found in its own file had every visited Org buffer asked whether its file is in a linked worktree, and each answer walked up its directories with =locate-dominating-file=, about 7 calls to the file system per buffer.  With 108 Org buffers, one call of =drover-task-org--visited= took 31.7 s.  The 30 ms budget of =drover-task--read-pending= is checked only between IDs, so it could not bound that.
+
+So drover walks each directory once.  =drover-task-git-linked-p= remembers, for each directory it walked, the directory holding its =.git= and whether that =.git= is a file, and a walk stops at the first directory already known.  Each walk stops at the home directory or a root, as =locate-dominating-file= does, without =abbreviate-file-name=, which asks the file system too.  No timeout forgets an answer, since it would bring the round trips back.  Answers are forgotten when they may change:
+
+- When a Git command of drover that makes or removes a =.git= ends (=worktree add=, =move= and =remove=, =submodule=, =clone=, =init=), for the directories under its directory and its arguments (=drover-task-git--forget-places=).
+- When a file is visited (=find-file-hook=), for the directories above it.  The next question walks them again, and an answer that changed has the directories under the old and the new =.git= forgotten too (=drover-task-git-recheck=).  A worktree made by hand where drover walked before is told then.
+- When more than 4096 directories are known, for all of them.
+
+A run of =drover-task--read-pending=, or of the items kept fresh, finds the visited Org buffers once for all its IDs (=drover-task-org-with-visited=).  The buffer of the file =org-id-locations= names is found by its name (=get-file-buffer=), which asks the file system nothing; =find-buffer-visiting= resolved the file's true name, a few round trips per ID.  The paths ripgrep searches are not checked one by one: ripgrep skips the missing ones, and searches the Org files directly in a directory of =org-agenda-files= itself (=--max-depth 1=), rather than Emacs listing each directory.  Before, the list also left out the files the ID locations name, as it called =org-id-files=, a variable, as a function.
+
+While the share stalls, a call on one of its files may signal =file-error= at once.  The heading being read then stays pending, not taken for missing, and is read again 10 s later (=drover-task-file-retry=).  The items kept fresh read it at their next look.  A walk remembers nothing until it ends, so a signal leaves no answer half found.
+
+Measured on 2026-12-18 over 84 Org buffers in 12 directories, a file name handler counting each call to the file system under them:
+
+| What runs                                           | Calls before | Calls after |
+|-----------------------------------------------------+--------------+-------------|
+| 10 lookups of an ID no buffer holds                 |         5880 |          38 |
+| 10 runs of =drover-task--read-pending=, 10 IDs each |        58800 |           0 |
+| 10 calls of =drover-task-org-files=, 96 entries     |         7800 |           0 |
+
+The 38 calls are one =.git= looked for in each of the 38 directories, once.
+
 ** The heading point refers to
 
 The task keys (=N=, =n=, =F=, =I=, =&= and =G=) act on the heading point refers to (=drover-task-org-at-point=): in the agenda, the entry of the line, from its =org-hd-marker=, whatever links the line shows; elsewhere, the heading a link at point names, by ID or by a search of a file's headings (=*Title=, =#custom-id=), in any buffer, a session's included; else, in an Org buffer, the heading point is on or under.  A link wins over the heading point is under and over the session of a session's buffer, since it is the more specific of the two: the agents' replies list tasks as =id:= links, and the user acts on one from there.  Telling what point refers to visits no file and searches no buffer, as the menu tells it when it opens, its scope's =:task=, to grey out the keys and name the task in the Task group's title; the heading of a link is found as the command runs (=drover-task-org-heading-marker=), a search only then visiting its file.  Outside Org, a link is found as =org-open-at-point-global= finds one, within two lines of point, a terminal wrapping long links; the menu never loads Org to find one.  Drover's prompt refers to no task: its links name the tasks prompts are about, and the task keys act on its session there.  =I= on a link in a session's buffer links that session at once, as both ends are at hand.

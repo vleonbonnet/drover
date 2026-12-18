@@ -767,6 +767,197 @@ Said once.
         (should-not (drover-task-org-marker "a")))
       (when-let* ((buffer (find-buffer-visiting copy))) (kill-buffer buffer)))))
 
+;;;; Linked worktrees, walked once
+
+(defvar drover-task-test--operations nil
+  "The file operations `drover-task-test--count' saw, newest first, with their files.")
+
+(defconst drover-task-test--name-operations
+  '(expand-file-name file-name-directory file-name-nondirectory file-name-as-directory
+    directory-file-name file-name-sans-versions substitute-in-file-name
+    unhandled-file-name-directory abbreviate-file-name file-remote-p file-local-name
+    get-file-buffer file-name-case-insensitive-p)
+  "File operations computing on names alone, which `drover-task-test--count' leaves out.")
+
+(defun drover-task-test--count (operation &rest arguments)
+  "Note OPERATION on ARGUMENTS, as a file name handler, and carry it out."
+  (unless (memq operation drover-task-test--name-operations)
+    (push (cons operation (car arguments)) drover-task-test--operations))
+  (let ((inhibit-file-name-handlers (cons 'drover-task-test--count
+                                          (and (eq inhibit-file-name-operation operation)
+                                               inhibit-file-name-handlers)))
+        (inhibit-file-name-operation operation))
+    (apply operation arguments)))
+
+(defmacro drover-task-test-fresh-places (&rest body)
+  "Run BODY with what was found of directories its own, empty first."
+  (declare (indent 0) (debug t))
+  `(let ((drover-task-git--places (make-hash-table :test #'equal))
+         (drover-task-git--rechecked (make-hash-table :test #'equal)))
+     ,@body))
+
+(defmacro drover-task-test-counting (root &rest body)
+  "Run BODY noting in `drover-task-test--operations' each file operation under ROOT.
+What was found of directories is the test's own, empty first."
+  (declare (indent 1) (debug t))
+  `(let ((file-name-handler-alist (cons (cons (concat "\\`" (regexp-quote ,root)) #'drover-task-test--count)
+                                        file-name-handler-alist))
+         (drover-task-test--operations nil))
+     (drover-task-test-fresh-places
+       ,@body)))
+
+(defmacro drover-task-test-with-tree (&rest body)
+  "Run BODY with `root', a temporary directory, deleted after with the buffers visiting it."
+  (declare (indent 0) (debug t))
+  `(let ((root (file-name-as-directory (file-truename (make-temp-file "drover-task-tree" t))))
+         (org-id-locations (make-hash-table :test #'equal))
+         (org-id-files nil)
+         (org-agenda-files nil))
+     (unwind-protect
+         (progn ,@body)
+       (dolist (buffer (buffer-list))
+         (when (and (buffer-file-name buffer) (string-prefix-p root (buffer-file-name buffer)))
+           (with-current-buffer buffer (set-buffer-modified-p nil))
+           (kill-buffer buffer)))
+       (drover-test-wait-commands 10)
+       (delete-directory root t))))
+
+(defun drover-task-test-visit (file &optional content)
+  "Write CONTENT, or a heading, to FILE and visit it in Org mode; return its buffer."
+  (drover-test-write file (or content "* TODO A\n"))
+  (with-current-buffer (find-file-noselect file)
+    (org-mode)
+    (current-buffer)))
+
+(ert-deftest drover-task-test-linked-walked-once ()
+  "Looking for headings in many Org buffers walks each directory once, however often."
+  (drover-task-test-with-tree
+    (dotimes (i 12)
+      (drover-task-test-visit (expand-file-name (format "area%d/notes/f%d.org" (% i 3) i) root)))
+    (drover-task-test-counting root
+      (dotimes (_ 5)
+        (should-not (drover-task-org-marker "absent" t)))
+      ;; root, then area0..2 and their notes/: a .git looked for once in each.
+      (should (equal (sort (mapcar #'cdr drover-task-test--operations) #'string<)
+                     (sort (mapcar (lambda (directory) (expand-file-name ".git" (expand-file-name directory root)))
+                                   '("." "area0" "area1" "area2" "area0/notes" "area1/notes" "area2/notes"))
+                           #'string<)))
+      (should (seq-every-p (lambda (operation) (eq (car operation) 'file-exists-p)) drover-task-test--operations))
+      (setq drover-task-test--operations nil)
+      (dotimes (_ 5)
+        (should-not (drover-task-org-refused-p (expand-file-name "area1/notes/f1.org" root))))
+      (should-not drover-task-test--operations)
+      (let ((asked 0))
+        (setq drover-task--pending (list "absent-1" "absent-2" "absent-3"))
+        (cl-letf* ((refused (symbol-function 'drover-task-org-refused-p))
+                   ((symbol-function 'drover-task-org-refused-p)
+                    (lambda (file) (when (string-prefix-p root file) (cl-incf asked)) (funcall refused file)))
+                   ((symbol-function 'drover-task--search) #'ignore)
+                   ;; Time stands still: all three are read, however slow the machine.
+                   (now (float-time))
+                   ((symbol-function 'float-time) (lambda (&optional _) now))
+                   (drover-task--infos (make-hash-table :test #'equal)))
+          (drover-task--read-pending))
+        (when (timerp drover-task--timer)
+          (cancel-timer drover-task--timer)
+          (setq drover-task--timer nil))
+        (should-not drover-task--pending)
+        ;; The buffers are found once for the three IDs, not once each.
+        (should (= asked 12))))))
+
+(ert-deftest drover-task-test-linked-forgotten-as-git-changes ()
+  "A worktree drover adds or removes at a place walked before is told at once."
+  (drover-task-test-with-repo
+    (drover-task-test-commit checkout "todo.org" "* TODO A\n" "Tasks")
+    (let* ((place (expand-file-name "worktrees/wt/" root))
+           (copy (expand-file-name "todo.org" place)))
+      (drover-task-test-fresh-places
+        (drover-test-write copy "* TODO A\n")
+        (should-not (drover-task-org-refused-p copy))
+        (delete-directory place t)
+        (should (plist-get (drover-task-test-call #'drover-task-git checkout
+                                                  (list "worktree" "add" "-b" "wt" (directory-file-name place)))
+                           :ok))
+        (should (drover-task-org-refused-p copy))
+        (should (plist-get (drover-task-test-call #'drover-task-git checkout
+                                                  (list "worktree" "remove" (directory-file-name place)))
+                           :ok))
+        (drover-test-write copy "* TODO A\n")
+        (should-not (drover-task-org-refused-p copy))))))
+
+(ert-deftest drover-task-test-linked-rechecked-on-visit ()
+  "A .git made or removed by hand is told once a file under it is visited.
+Until then the answer is remembered; then the directories under it are
+walked again too, visited or not."
+  (drover-task-test-with-tree
+    (let ((top (expand-file-name "top/a.org" root))
+          (deep (expand-file-name "top/sub/b.org" root))
+          (git (expand-file-name "top/.git" root)))
+      (drover-test-write top "* TODO A\n")
+      (drover-test-write deep "* TODO B\n")
+      (drover-task-test-fresh-places
+        (should-not (drover-task-org-refused-p top))
+        (should-not (drover-task-org-refused-p deep))
+        (drover-test-write git "gitdir: /elsewhere/.git/worktrees/top\n")
+        (should-not (drover-task-org-refused-p top))
+        (find-file-noselect top)
+        (should (drover-task-org-refused-p top))
+        (should (drover-task-org-refused-p deep))
+        (kill-buffer (get-file-buffer top))
+        (delete-file git)
+        (find-file-noselect top)
+        (should-not (drover-task-org-refused-p top))
+        (should-not (drover-task-org-refused-p deep))))))
+
+(ert-deftest drover-task-test-linked-bounded ()
+  "What was found of directories is forgotten past its limit, and found again."
+  (drover-task-test-with-tree
+    (let ((drover-task-git-places-limit 30))
+      (drover-task-test-fresh-places
+        (dotimes (i 40)
+          (let ((file (expand-file-name (format "d%d/f.org" i) root)))
+            (drover-test-write file "* A\n")
+            (should-not (drover-task-org-refused-p file))
+            (should (<= (hash-table-count drover-task-git--places) 30))))))))
+
+(defun drover-task-test--stalled (operation &rest arguments)
+  "Signal `file-error' for OPERATION on ARGUMENTS, but those on names alone.
+As a network share that stalls answers, at once."
+  (if (memq operation drover-task-test--name-operations)
+      (let ((inhibit-file-name-handlers (cons 'drover-task-test--stalled inhibit-file-name-handlers))
+            (inhibit-file-name-operation operation))
+        (apply operation arguments))
+    (signal 'file-error (list "Share stalled" (car arguments)))))
+
+(ert-deftest drover-task-test-stalled-share ()
+  "A share that stalls leaves headings pending, read once it answers, and nothing half found."
+  (drover-task-test-with-tree
+    (let ((local (expand-file-name "local/a.org" root))
+          (share (file-name-as-directory (expand-file-name "share" root))))
+      (drover-task-test-visit local "* TODO A\n:PROPERTIES:\n:ID: here\n:END:\n")
+      (drover-task-test-visit (expand-file-name "b.org" share))
+      (drover-task-test-fresh-places
+        (let ((drover-task--pending (list "here"))
+              (drover-task--infos (make-hash-table :test #'equal))
+              (drover-task--timer nil))
+          (cl-letf (((symbol-function 'drover-task--search) #'ignore))
+            (let ((file-name-handler-alist (cons (cons (concat "\\`" (regexp-quote share)) #'drover-task-test--stalled)
+                                                 file-name-handler-alist)))
+              (drover-task--read-pending)
+              ;; Pending still, not taken for missing; read again later.
+              (should (equal drover-task--pending '("here")))
+              (should-not (gethash "here" drover-task--infos))
+              (should (timerp drover-task--timer))
+              (should-not (gethash share drover-task-git--places)))
+            (cancel-timer drover-task--timer)
+            (setq drover-task--timer nil)
+            ;; The share answers again.
+            (drover-task--read-pending)
+            (should-not drover-task--pending)
+            (should (equal (plist-get (gethash "here" drover-task--infos) :title) "A"))
+            (when (timerp drover-task--timer)
+              (cancel-timer drover-task--timer))))))))
+
 (ert-deftest drover-task-test-repository-resolution ()
   "DROVER_REPO, inherited, first; then the repository of the Org file; then a folder linked."
   (drover-task-test-with-repo
