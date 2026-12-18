@@ -122,6 +122,142 @@ which `drover-task-same-file-p' tells apart through a link."
            (equal (directory-file-name (drover-task-real-name a))
                   (directory-file-name (drover-task-real-name b))))))
 
+;;;; Linked worktrees
+
+;; Tasks refuse the files of linked worktrees, asking it of every Org
+;; buffer as they look for a heading, from timers.  Each answer walks
+;; up the directories looking for .git, a call to the file system each:
+;; seconds for the user's Org files on a network share, minutes once it
+;; stalls.  So the answer of each directory is remembered, and forgotten
+;; only as it may change: as drover's Git makes or removes a .git, and
+;; as a file is visited, whose directories are walked again then.
+
+(defconst drover-task-git-places-limit 4096
+  "Directories whose Git worktree `drover-task-git-linked-p' remembers at most.")
+
+(defvar drover-task-git--places (make-hash-table :test #'equal)
+  "Where the .git of each directory walked is, by directory.
+A directory is canonical, with its slash.  Each value is (ROOT .
+LINKED), ROOT the directory holding the .git, LINKED non-nil when that
+.git is a file, as a linked worktree's is; or `none' for a directory in
+no repository.")
+
+(defvar drover-task-git--rechecked (make-hash-table :test #'equal)
+  "Directories to walk again, by directory, each with what it was found before.
+A walk finding something else forgets the directories it changes for.")
+
+(defun drover-task-git--last-p (directory)
+  "Return non-nil when no .git is looked for above DIRECTORY.
+As `locate-dominating-file' walks: none above the home directory, nor
+above a root."
+  (or (null (file-name-parent-directory directory))
+      (let ((home (file-name-as-directory (drover-task-canonical "~"))))
+        (if (memq system-type '(windows-nt cygwin darwin))
+            (string-equal-ignore-case directory home)
+          (equal directory home)))))
+
+(defun drover-task-git--directory-of (file)
+  "Return the canonical directory FILE is in, with a slash.
+FILE names a file, or a directory with its slash, which is its own."
+  (file-name-directory (drover-task-canonical file)))
+
+(defun drover-task-git--forget-under (directories)
+  "Forget what was found of DIRECTORIES and of every directory under them."
+  (let ((prefixes (mapcar #'file-name-as-directory (delq nil directories))))
+    (when prefixes
+      (dolist (table (list drover-task-git--places drover-task-git--rechecked))
+        (let ((gone nil))
+          (maphash (lambda (directory _)
+                     (when (seq-some (lambda (prefix) (string-prefix-p prefix directory)) prefixes)
+                       (push directory gone)))
+                   table)
+          (dolist (directory gone)
+            (remhash directory table)))))))
+
+(defun drover-task-git--place (directory)
+  "Return where the .git of DIRECTORY is, as `drover-task-git--places' tells.
+What was found of DIRECTORY or of a directory above it is used; the
+directories walked through to find it are remembered.  A directory
+found otherwise than before it was to be walked again has the
+directories under the old and the new .git forgotten, whose answers
+changed as its did."
+  (let ((walked nil)
+        (place nil))
+    (while (not place)
+      (setq place
+            (or (gethash directory drover-task-git--places)
+                (let ((git (expand-file-name ".git" directory)))
+                  (push directory walked)
+                  (cond ((string-match-p locate-dominating-stop-dir-regexp directory) 'none)
+                        ((file-exists-p git) (cons directory (and (file-regular-p git) t)))
+                        ((drover-task-git--last-p directory) 'none)
+                        (t (setq directory (file-name-parent-directory directory)) nil))))))
+    (when (> (+ (hash-table-count drover-task-git--places) (length walked)) drover-task-git-places-limit)
+      (clrhash drover-task-git--places))
+    (let ((changed nil))
+      (dolist (directory walked)
+        (puthash directory place drover-task-git--places)
+        (let ((before (gethash directory drover-task-git--rechecked 'unknown)))
+          (unless (eq before 'unknown)
+            (remhash directory drover-task-git--rechecked)
+            (unless (equal before place)
+              (setq changed (append (list (car-safe before) (car-safe place)) changed))))))
+      (drover-task-git--forget-under changed))
+    place))
+
+(defun drover-task-git-linked-p (file)
+  "Return non-nil when FILE is in a linked Git worktree, whose .git is a file.
+FILE names a file, or a directory with its slash.  The directories
+above FILE are walked up to the first holding a .git, as
+`locate-dominating-file' walks them, once: what each was found is
+remembered (see `drover-task-git-recheck')."
+  (eq (cdr-safe (drover-task-git--place (drover-task-git--directory-of file))) t))
+
+(defun drover-task-git-recheck (file)
+  "Have the directories above FILE walked again as they are next asked of.
+What was found of each is kept until then, so that what changed is
+forgotten of the directories under it too (see `drover-task-git--place')."
+  (let ((directory (drover-task-git--directory-of file)))
+    (when (> (hash-table-count drover-task-git--rechecked) drover-task-git-places-limit)
+      (clrhash drover-task-git--places)
+      (clrhash drover-task-git--rechecked))
+    (while directory
+      (let ((place (gethash directory drover-task-git--places)))
+        (when place
+          (remhash directory drover-task-git--places)
+          (unless (gethash directory drover-task-git--rechecked)
+            (puthash directory place drover-task-git--rechecked))))
+      (setq directory (unless (drover-task-git--last-p directory)
+                        (file-name-parent-directory directory))))))
+
+(defun drover-task-git--visited ()
+  "Have the directories of the file the current buffer visits walked again.
+From `find-file-hook': a linked worktree made or removed by hand, at a
+place walked before, is told once a file of it is visited."
+  (drover-with-reporting "linked worktrees"
+    (when buffer-file-name
+      (drover-task-git-recheck buffer-file-name))))
+
+(add-hook 'find-file-hook #'drover-task-git--visited)
+
+(defconst drover-task-git-places-commands
+  '(("worktree" "add" "move" "remove") ("submodule") ("clone") ("init"))
+  "Git commands making or removing a .git, with the subcommands that do.
+A command with no subcommand listed does, whatever its subcommand.")
+
+(defun drover-task-git--forget-places (directory arguments)
+  "Forget what was found under the places of the Git ARGUMENTS run in DIRECTORY.
+When the command makes or removes a .git (see
+`drover-task-git-places-commands'): DIRECTORY and each argument not an
+option, as a file name in DIRECTORY, such as a worktree added."
+  (when-let* ((command (assoc (car arguments) drover-task-git-places-commands))
+              ((or (null (cdr command)) (member (cadr arguments) (cdr command)))))
+    (let ((directory (file-name-as-directory (expand-file-name (or directory default-directory)))))
+      (drover-task-git--forget-under
+       (mapcar (lambda (place) (file-name-as-directory (drover-task-canonical (expand-file-name place directory))))
+               (cons directory (seq-remove (lambda (argument) (string-prefix-p "-" argument))
+                                           (nthcdr (if (cdr command) 2 1) arguments))))))))
+
 ;;;; Running commands
 
 (cl-defun drover-task-run (directory program arguments callback &key (timeout 120) name)
@@ -145,9 +281,14 @@ NAME names it in reports."
 
 (cl-defun drover-task-git (directory arguments callback &key (timeout 120))
   "Run Git with ARGUMENTS in DIRECTORY, then call CALLBACK with its result.
-See `drover-task-run'."
-  (drover-task-run directory drover-task-git-program arguments callback :timeout timeout
-                   :name (concat "git " (car arguments))))
+See `drover-task-run'.  A command making or removing a .git has what
+was found of the directories it changes forgotten as it ends (see
+`drover-task-git--forget-places')."
+  (drover-task-run directory drover-task-git-program arguments
+                   (lambda (result)
+                     (drover-task-git--forget-places directory arguments)
+                     (funcall callback result))
+                   :timeout timeout :name (concat "git " (car arguments))))
 
 (defun drover-task-git-why (result)
   "Return why RESULT, of `drover-task-run', failed, a line."

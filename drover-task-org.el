@@ -46,9 +46,9 @@
   (load "drover-core" nil t))
 
 (declare-function org-id-locations-load "org-id" ())
-(declare-function org-id-files "org-id" ())
 (declare-function org-id-get-create "org-id" (&optional force))
 (defvar org-id-locations)
+(defvar org-id-files)
 (defvar ejira-push-on-save)
 
 (defcustom drover-task-refused-files nil
@@ -88,9 +88,10 @@ and not scheduled, is `blocked' (see `drover-task-org-status')."
 ;;;; Files
 
 (defun drover-task-org-linked-worktree-p (file)
-  "Return non-nil when FILE is in a linked Git worktree, whose .git is a file."
-  (when-let* ((root (locate-dominating-file file ".git")))
-    (file-regular-p (expand-file-name ".git" root))))
+  "Return non-nil when FILE is in a linked Git worktree, whose .git is a file.
+Its directories are walked once, what was found remembered (see
+`drover-task-git-linked-p')."
+  (drover-task-git-linked-p file))
 
 (defun drover-task-org-refused-p (file)
   "Return non-nil when tasks are never read from FILE nor written to it.
@@ -120,15 +121,36 @@ Its ID, else its ORIG_ID, the ID ejira replaced."
                 (position (drover-task-org--position id)))
       (copy-marker position))))
 
+(defvar drover-task-org--visited-memo nil
+  "What `drover-task-org--visited' found, in a cons, as a memo; nil for none.
+Bound by `drover-task-org-with-visited', its car `unknown' until
+found.")
+
+(defmacro drover-task-org-with-visited (&rest body)
+  "Run BODY finding the Org buffers visiting files at most once.
+However many headings BODY looks for in them (see
+`drover-task-org-marker'): a buffer killed meanwhile is left out, one
+visited meanwhile not looked in."
+  (declare (indent 0) (debug t))
+  `(let ((drover-task-org--visited-memo (list 'unknown)))
+     ,@body))
+
 (defun drover-task-org--visited ()
-  "Return the Org buffers visiting files tasks may be in."
-  (seq-filter (lambda (buffer)
-                (let ((file (buffer-file-name buffer)))
-                  (and file
-                       (null (buffer-base-buffer buffer))
-                       (eq (buffer-local-value 'major-mode buffer) 'org-mode)
-                       (not (drover-task-org-refused-p file)))))
-              (buffer-list)))
+  "Return the Org buffers visiting files tasks may be in.
+Found once in `drover-task-org-with-visited'."
+  (let ((memo drover-task-org--visited-memo))
+    (if (and memo (not (eq (car memo) 'unknown)))
+        (seq-filter #'buffer-live-p (car memo))
+      (let ((buffers (seq-filter (lambda (buffer)
+                                   (let ((file (buffer-file-name buffer)))
+                                     (and file
+                                          (null (buffer-base-buffer buffer))
+                                          (eq (buffer-local-value 'major-mode buffer) 'org-mode)
+                                          (not (drover-task-org-refused-p file)))))
+                                 (buffer-list))))
+        (when memo
+          (setcar memo buffers))
+        buffers))))
 
 (defun drover-task-org--known-file (id)
   "Return the file `org-id-locations' records for ID, or nil.
@@ -144,28 +166,50 @@ It is never looked for anywhere else, nor in the current buffer."
 It is looked for in the file `org-id-locations' records, visited if
 need be unless VISITED-ONLY, then in the Org buffers visiting files:
 never in refused files (see `drover-task-org-refused-p'), nor by
-updating the ID locations, which reads every file."
+updating the ID locations, which reads every file.  The buffer of the
+file recorded is found by its name, with no call to the file system,
+which a file on a network share makes slow: one visiting it by
+another name is among the Org buffers looked in after."
   (when (and (stringp id) (not (string-empty-p id)))
     (let ((file (drover-task-org--known-file id)))
       (or (and file
                (not (drover-task-org-refused-p file))
-               (when-let* ((buffer (or (find-buffer-visiting file)
+               (when-let* ((buffer (or (get-file-buffer file)
                                        (and (not visited-only) (file-readable-p file)
                                             (find-file-noselect file t)))))
                  (drover-task-org--marker-in buffer id)))
           (seq-some (lambda (buffer) (drover-task-org--marker-in buffer id))
                     (drover-task-org--visited))))))
 
+(defun drover-task-org--agenda-entries ()
+  "Return the files and directories `org-agenda-files' names, expanded.
+As the function `org-agenda-files' reads them, but without telling a
+directory from a file, which takes a call to the file system each."
+  (mapcar (lambda (entry) (expand-file-name entry org-directory))
+          (if (stringp org-agenda-files)
+              (ignore-errors (org-read-agenda-file-list))
+            org-agenda-files)))
+
 (defun drover-task-org-files ()
-  "Return the Org files a heading may be searched for in, not refused.
-Those `org-id-locations' and `org-agenda-files' name."
+  "Return the Org files and directories headings are searched for in.
+The files `org-id-locations' names, and the files and directories
+`org-agenda-files' names, but those refused (see
+`drover-task-org-refused-p').  No file is looked at: ripgrep searches
+the files of a directory, and leaves out those missing."
   (require 'org-id)
   (seq-uniq
-   (seq-filter (lambda (file) (and (stringp file) (not (drover-task-org-refused-p file))
-                                   (file-readable-p file)))
-               (mapcar #'expand-file-name
-                       (append (ignore-errors (org-id-files))
-                               (ignore-errors (org-agenda-files t)))))))
+   (seq-filter (lambda (file) (not (drover-task-org-refused-p file)))
+               (append (mapcar #'expand-file-name (seq-filter #'stringp org-id-files))
+                       (drover-task-org--agenda-entries)))))
+
+(defun drover-task-org--searched-p (file paths)
+  "Return non-nil when FILE, which ripgrep found, is one PATHS has searched.
+A file of PATHS, or one in a directory of PATHS that `org-agenda-files'
+takes, its name matching `org-agenda-file-regexp', and not refused."
+  (and (or (member file paths)
+           (and (member (file-name-directory file) (mapcar #'file-name-as-directory paths))
+                (string-match-p org-agenda-file-regexp (file-name-nondirectory file))))
+       (not (drover-task-org-refused-p file))))
 
 (defun drover-task-org-search-regexp (id)
   "Return the regexp, of ripgrep's syntax, of the property lines naming ID."
@@ -177,21 +221,24 @@ Those `org-id-locations' and `org-agenda-files' name."
   "Find the heading of ID and call CALLBACK with a marker at it, or nil.
 At once when `drover-task-org-marker' finds it, else once ripgrep looked
 for its ID or ORIG_ID in `drover-task-org-files', from a process: the
-first file holding it is visited, and searched."
+first file holding it is visited, and searched.  Of a directory, the
+Org files directly in it are searched, as `org-agenda-files' takes
+them."
   (if-let* ((marker (drover-task-org-marker id)))
       (funcall callback marker)
-    (let ((files (drover-task-org-files)))
-      (if (or (null files) (not (executable-find "rg")))
+    (let ((paths (drover-task-org-files)))
+      (if (or (null paths) (not (executable-find "rg")))
           (funcall callback nil)
         (drover-command-run
-         "rg task" (append (list "rg" "--files-with-matches" "--no-messages" "-e"
-                                 (drover-task-org-search-regexp id) "--")
-                           files)
+         "rg task" (append (list "rg" "--files-with-matches" "--no-messages" "--no-ignore"
+                                 "--max-depth" "1" "--glob" "*.org" "--path-separator" "/"
+                                 "-e" (drover-task-org-search-regexp id) "--")
+                           paths)
          (lambda (result)
            (drover-with-reporting "task heading"
              (funcall callback
                       (seq-some (lambda (file)
-                                  (and (member file files)
+                                  (and (drover-task-org--searched-p file paths)
                                        (when-let* ((buffer (or (find-buffer-visiting file)
                                                                (find-file-noselect file t))))
                                          (drover-task-org--marker-in buffer id))))

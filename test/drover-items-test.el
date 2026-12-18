@@ -94,6 +94,7 @@ fixture: TODO, STARTED and WAITING, then DONE and CANCELED."
   `(let* ((directory (file-name-as-directory (make-temp-file "drover-items-org" t)))
           (file (expand-file-name "work.org" directory))
           (org-id-locations (make-hash-table :test #'equal))
+          (org-id-files nil)
           (org-id-track-globally t)
           (org-id-locations-file (expand-file-name "id-locations" directory))
           (org-agenda-files nil)

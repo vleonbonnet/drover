@@ -179,6 +179,7 @@ identifiers; fan-outs, goals and the state are fresh, no mode on."
               (drover-schedule-changed-hook nil)
               (drover-fanout-test-engine-ids 0)
               (org-id-locations (make-hash-table :test #'equal))
+              (org-id-files nil)
               (org-id-track-globally t)
               (org-id-locations-file (expand-file-name "id-locations" root))
               (org-agenda-files nil)
@@ -264,6 +265,7 @@ CHOICES are offered as those chosen last, and started as they are."
   (let* ((directory (file-name-as-directory (make-temp-file "drover-fanout-link" t)))
          (file (expand-file-name "work.org" directory))
          (org-id-locations (make-hash-table :test #'equal))
+         (org-id-files nil)
          (org-agenda-files nil))
     (unwind-protect
         (progn

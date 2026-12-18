@@ -619,29 +619,53 @@ A lookup: nothing is read (see `drover-task-info')."
          (drover-task-org-fresh-p info)
          info)))
 
+(defconst drover-task-file-retry 10
+  "Seconds before pending headings are read again once a file did not answer.")
+
+(defun drover-task--retry ()
+  "Read the pending headings soon, from the timer waiting for a file to answer."
+  (drover-with-reporting "task headings"
+    (setq drover-task--timer nil)
+    (drover-task--schedule)))
+
 (defun drover-task--read-pending ()
   "Read the pending headings, for 30 ms at most, then tell views what changed.
 From an idle timer: the headings of visited files and of files the ID
 locations name are read now, opening their files; another is looked
-for with ripgrep, one at a time."
+for with ripgrep, one at a time.  The Org buffers visiting files are
+found once for all (see `drover-task-org-with-visited').  A file
+signalling `file-error', as one of a network share that stalls does,
+keeps its heading pending, read again `drover-task-file-retry' seconds
+later, rather than taken for missing."
   (drover-with-reporting "task headings"
     (setq drover-task--timer nil)
     (let ((deadline (+ (float-time) 0.03))
-          (changed nil))
-      (while (and drover-task--pending (< (float-time) deadline))
-        (let* ((id (pop drover-task--pending))
-               (marker (drover-task-org-marker id)))
-          (if marker
-              (progn
-                (when (drover-task--take id (drover-task-org-read marker))
-                  (setq changed t))
-                (set-marker marker nil))
-            (puthash id (list :missing (float-time)) drover-task--infos)
-            (drover-task--search id))))
+          (changed nil)
+          (failed nil)
+          (broken nil))
+      (drover-task-org-with-visited
+        (while (and drover-task--pending (not failed) (< (float-time) deadline))
+          (let ((id (car drover-task--pending)))
+            (condition-case err
+                (let ((marker (drover-task-org-marker id)))
+                  (if marker
+                      (unwind-protect
+                          (when (drover-task--take id (drover-task-org-read marker))
+                            (setq changed t))
+                        (set-marker marker nil))
+                    (puthash id (list :missing (float-time)) drover-task--infos)
+                    (drover-task--search id))
+                  (setq drover-task--pending (delete id drover-task--pending)))
+              (file-error (setq failed t))
+              ;; Any other error is the heading's: it is left out, the others read.
+              (error (setq drover-task--pending (delete id drover-task--pending))
+                     (unless broken (setq broken err)))))))
       (when changed
         (drover-task--views-changed))
-      (when drover-task--pending
-        (drover-task--schedule)))))
+      (cond (failed (setq drover-task--timer (run-with-timer drover-task-file-retry nil #'drover-task--retry)))
+            (drover-task--pending (drover-task--schedule)))
+      (when broken
+        (signal (car broken) (cdr broken))))))
 
 (defvar drover-task--searching nil
   "The ID ripgrep looks for now, or nil.")

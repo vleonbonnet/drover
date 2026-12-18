@@ -1284,6 +1284,7 @@ The heading's file is saved with the ID the link needs."
            (file (expand-file-name "work.org" directory))
            (org-id-track-globally nil)
            (org-id-locations (make-hash-table :test #'equal))
+           (org-id-files nil)
            (org-agenda-files nil))
       (unwind-protect
           (progn

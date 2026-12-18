@@ -258,20 +258,21 @@ that could not be read has CALLBACK get why, a line, instead."
         (cl-flet ((one ()
                     (when (zerop (cl-decf left))
                       (funcall callback (or failure (nreverse infos))))))
-          (dolist (id ids)
-            (if-let* ((info (drover-task-info id)))
-                (progn (push info infos)
-                       (one))
-              (drover-task-org-find
-               id (lambda (marker)
-                    (drover-with-reporting "owners' headings"
-                      (when marker
-                        (condition-case err
-                            (push (drover-task-read marker id) infos)
-                          (error (setq failure (format "the heading of ID %s did not read: %s"
-                                                       id (drover-error-message err)))))
-                        (set-marker marker nil))
-                      (one)))))))))))
+          (drover-task-org-with-visited
+            (dolist (id ids)
+              (if-let* ((info (drover-task-info id)))
+                  (progn (push info infos)
+                         (one))
+                (drover-task-org-find
+                 id (lambda (marker)
+                      (drover-with-reporting "owners' headings"
+                        (when marker
+                          (condition-case err
+                              (push (drover-task-read marker id) infos)
+                            (error (setq failure (format "the heading of ID %s did not read: %s"
+                                                         id (drover-error-message err)))))
+                          (set-marker marker nil))
+                        (one))))))))))))
 
 (defun drover-owners--heading-ids (info)
   "Return the IDs naming the heading INFO tells of: its ID and ORIG_ID."

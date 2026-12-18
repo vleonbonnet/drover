@@ -476,6 +476,7 @@ the queue and the state are fresh, nothing shown, no mode turned on."
   (let* ((directory (file-name-as-directory (make-temp-file "drover-goal-link" t)))
          (file (expand-file-name "work.org" directory))
          (org-id-locations (make-hash-table :test #'equal))
+         (org-id-files nil)
          (org-agenda-files nil)
          (set nil))
     (unwind-protect
