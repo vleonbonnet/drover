@@ -12,14 +12,14 @@ A design, accepted, its first four milestones built (see [[*The first milestone,
 - A remote session can be cloned or forked here.
 - View settings (grouping, filter, collapsed groups, subagents) stay each machine's own.
 - Disconnects and reconnects cost no lag: asynchronous, a snapshot then numbered updates, resynchronized on reconnection; a first step toward controlling sessions from a phone.
-- SSH from Reaver is =myssh=, never =ssh=.
+- SSH from Reaver is =ssh=.
 
 * Hosts today
 
 | Host   | System                                                                                   | Emacs                                | Reaches the other                                                                                                                                                                                                                        | What runs there                                                                        |
 |--------+------------------------------------------------------------------------------------------+--------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------|
-| Reaver | macOS, this machine; sshd listens on port 22                                             | the user's                           | =myssh core= works: =Host core=, 192.168.4.22, key =~/.ssh/zeratul=                                                                                                                                                                      | drover, opencode.el, claude-code-ide, agent-shell, spyglass in development             |
-| Core   | Windows 11 (build 26200) with MSYS2; sshd's shell is MSYS bash, =HOME= is =C:/Users/val= | 31.1, UCRT64, =/ucrt64/bin/emacs=    | =ssh reaver= (=Host reaver=, =reaver.local=, key =~/.ssh/zeratul=) is refused from a non-interactive session, whose =SSH_AUTH_SOCK= is unset, but works with =-o IdentityAgent=~/.ssh/agent.sock=, the agent holding the key; no =myssh= | drover 3fda715, opencode.el, claude-code-ide, agent-shell, Ghostel, vterm; no spyglass |
+| Reaver | macOS, this machine; sshd listens on port 22                                             | the user's                           | =ssh core= works: =Host core=, 192.168.4.22, key =~/.ssh/zeratul=                                                                                                                                                                      | drover, opencode.el, claude-code-ide, agent-shell, spyglass in development             |
+| Core   | Windows 11 (build 26200) with MSYS2; sshd's shell is MSYS bash, =HOME= is =C:/Users/val= | 31.1, UCRT64, =/ucrt64/bin/emacs=    | =ssh reaver= (=Host reaver=, =reaver.local=, key =~/.ssh/zeratul=) is refused from a non-interactive session, whose =SSH_AUTH_SOCK= is unset, but works with =-o IdentityAgent=~/.ssh/agent.sock=, the agent holding the key; no =ssh= | drover 3fda715, opencode.el, claude-code-ide, agent-shell, Ghostel, vterm; no spyglass |
 | Aiur   | the homelab's Linux servers (=aiur.leon.click=); a headless Emacs daemon, planned        | the daemon's, with =drover-headless= | dials no host: Reaver and Core dial it by SSH, and the phone through the homelab's WireGuard (see [[*The homelab's host, as built][The homelab's host, as built]])                                                                                                          | drover, opencode.el, an OpenCode service, spyglass                                     |
 
 Core's OpenCode service registers in =~/.local/state/opencode/service.json=, as Reaver's does.  Neither direction is assumed to work: the first milestone checks each, from the Emacs that will dial, with =BatchMode=yes=, and tells what is missing (see [[*Setting up a direction][Setting up a direction]]).
@@ -40,12 +40,12 @@ A peer is a host this Emacs exchanges sessions with, configured once per machine
   (setq drover-host "reaver"
         drover-host-labels '(("reaver" . "Reaver") ("core" . "Core"))
         drover-remote-peers
-        '(("core" :dial t :ssh "core" :program "myssh"
+        '(("core" :dial t :ssh "core" :program "ssh"
            :access full :aliases ("core.local" "192.168.4.22")
            :directories (("C:/Users/val/" . "~/")))))
 #+end_src
 
-=:dial= has this Emacs connect to the peer through =:program= (=myssh= on Reaver; =:ssh= the host as the SSH configuration names it); without it, it waits for the peer to connect.  =:access= is what the peer may do with this host's sessions (see [[*Security][Security]]), =:directories= maps the peer's directories to this host's for clones.  A peer connecting in under a name not configured is refused unless =drover-remote-accept-unknown= says how (nil by default).
+=:dial= has this Emacs connect to the peer through =:program= (=ssh= on Reaver; =:ssh= the host as the SSH configuration names it); without it, it waits for the peer to connect.  =:access= is what the peer may do with this host's sessions (see [[*Security][Security]]), =:directories= maps the peer's directories to this host's for clones.  A peer connecting in under a name not configured is refused unless =drover-remote-accept-unknown= says how (nil by default).
 
 ** Sessions with a host
 
@@ -80,7 +80,7 @@ Drover speaks over spyglass's connections rather than beside them: a channel of 
 | What                                                                     | On spyglass (chosen)                               | A server of drover's own                |
 |--------------------------------------------------------------------------+----------------------------------------------------+-----------------------------------------|
 | Listener, token, registration file, handshake, frame limits              | reused                                             | written again                           |
-| Transport through =myssh -W=, reconnection, adoption of an orphan stream | reused                                             | written again                           |
+| Transport through =ssh -W=, reconnection, adoption of an orphan stream | reused                                             | written again                           |
 | Heartbeats, round trip, clock offset                                     | reused: drover corrects remote times by the offset | written again                           |
 | Mirrors of the same peer                                                 | the same connection, one SSH process               | a second connection                     |
 | Cost                                                                     | spyglass gains a public channel API                | duplicated, and drifting, protocol code |
@@ -181,9 +181,9 @@ The service is the authority over an OpenCode session, and the owner's drover re
 
 ** Reaching the service
 
-The host that dials a peer also runs its forwards, one SSH process per peer beside the stream (=-W= excludes other forwards): =myssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:LOCAL:127.0.0.1:PORT core=, PORT the peer's service as its =svc= message tells, LOCAL a free port of this host, bound to the loopback only.  When the other end dials, it forwards its own service to this host instead: =-R 127.0.0.1:0:127.0.0.1:PORT=, which has sshd pick the port and print it, sent in =svc=; so a single working direction of SSH serves both hosts' services, and the bytes go through sshd, not through either Emacs.  The forward starts as the first remote OpenCode buffer of that peer opens, follows the service's port when =svc= tells it changed (a service restarted), and stops ten minutes after its last buffer closed.
+The host that dials a peer also runs its forwards, one SSH process per peer beside the stream (=-W= excludes other forwards): =ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:LOCAL:127.0.0.1:PORT core=, PORT the peer's service as its =svc= message tells, LOCAL a free port of this host, bound to the loopback only.  When the other end dials, it forwards its own service to this host instead: =-R 127.0.0.1:0:127.0.0.1:PORT=, which has sshd pick the port and print it, sent in =svc=; so a single working direction of SSH serves both hosts' services, and the bytes go through sshd, not through either Emacs.  The forward starts as the first remote OpenCode buffer of that peer opens, follows the service's port when =svc= tells it changed (a service restarted), and stops ten minutes after its last buffer closed.
 
-The password comes in =svc=, to peers of full access only, over the authenticated, encrypted stream; it is held in memory, never written.  A peer this host can reach by SSH may also read the service's registration itself, =myssh core cat ~/.local/state/opencode/service.json=, as spyglass reads its own: buffers then open while the owner's Emacs is down, the service running.
+The password comes in =svc=, to peers of full access only, over the authenticated, encrypted stream; it is held in memory, never written.  A peer this host can reach by SSH may also read the service's registration itself, =ssh core cat ~/.local/state/opencode/service.json=, as spyglass reads its own: buffers then open while the owner's Emacs is down, the service running.
 
 ** opencode.el with several services
 
@@ -274,7 +274,7 @@ The access is the owner's, per peer, checked on every request it receives, whate
 
 ** Setting up a direction
 
-The first milestone checks each configured direction from the Emacs that dials, with =BatchMode=yes=, and tells what fails: SSH reaching the host, the registration file read, the stream opened.  For Reaver to Core, =myssh core= works today.  For Core to Reaver, Emacs on Core needs a key Reaver accepts, reachable without a prompt: =SSH_AUTH_SOCK= in Emacs's environment pointing to an agent holding it (Core has =~/.ssh/agent.sock=), or a key of its own; the program is MSYS's =/usr/bin/ssh= unless =myssh= exists there.  The key recommended is one for drover alone, restricted in Reaver's =authorized_keys=: =restrict,port-forwarding,permitopen="127.0.0.1:*",permitlisten="127.0.0.1:*",command="drover-peer-files"=, the command serving only the two registration files, so that Core reaching Reaver gets streams and forwards, not a shell.
+The first milestone checks each configured direction from the Emacs that dials, with =BatchMode=yes=, and tells what fails: SSH reaching the host, the registration file read, the stream opened.  For Reaver to Core, =ssh core= works today.  For Core to Reaver, Emacs on Core needs a key Reaver accepts, reachable without a prompt: =SSH_AUTH_SOCK= in Emacs's environment pointing to an agent holding it (Core has =~/.ssh/agent.sock=), or a key of its own; the program is MSYS's =/usr/bin/ssh= unless =ssh= exists there.  The key recommended is one for drover alone, restricted in Reaver's =authorized_keys=: =restrict,port-forwarding,permitopen="127.0.0.1:*",permitlisten="127.0.0.1:*",command="drover-peer-files"=, the command serving only the two registration files, so that Core reaching Reaver gets streams and forwards, not a shell.
 
 ** Windows
 
@@ -312,7 +312,7 @@ Spyglass and the remote layer are optional: =drover-remote.el= requires spyglass
 | Two batch Emacs | one with the fake backend of =drover-test-helpers.el= and N sessions, one connecting through =spyglass-file-transport= on 127.0.0.1, SIGPIPE ignored, under =timeout=: random changes on the owner, the viewer's index compared with the owner's after each quiet period; the stream dropped mid-change (=spyglass-connection-drop-stream=), changes during the outage, the records resent counted; both dialing, one channel kept; both owning sessions, neither seeing its own come back; actions recorded by the fake, retried after a drop, run once |
 | Mirrors         | a comint buffer and agent-shell's submit stubbed; Eat, vterm and Ghostel with spyglass's =EAT_EL=, =VTERM_EL=, =GHOSTEL_EL=                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | opencode.el     | its fake service, =test/opencode-test-server.el=, run twice on two ports: two services in one Emacs, streams, registries, catalogs and buffers kept apart, reconnections of one leaving the other; every existing test unchanged                                                                                                                                                                                                                                                                                                                         |
-| Across hosts    | =make test-remote REMOTE=core SSH=myssh REMOTE_EMACS=/ucrt64/bin/emacs=, as spyglass's remote bench: a temporary directory on Core, batch Emacs only there, a fake backend and a fake OpenCode service, never Core's running Emacs nor its service, the directory removed after                                                                                                                                                                                                                                                                          |
+| Across hosts    | =make test-remote REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs=, as spyglass's remote bench: a temporary directory on Core, batch Emacs only there, a fake backend and a fake OpenCode service, never Core's running Emacs nor its service, the directory removed after                                                                                                                                                                                                                                                                          |
 | Bench           | 2510 remote sessions shaped as drover's bench: the snapshot installed, the longest block, an update, a resynchronization after 10 and after 500 changes, both on one host and between Reaver and Core                                                                                                                                                                                                                                                                                                                                                    |
 
 ** Budgets
@@ -331,7 +331,7 @@ Spyglass and the remote layer are optional: =drover-remote.el= requires spyglass
 
 1. *Host names*: =drover-host= set in each machine's configuration, or the system's name by default?  Recommended: the default, short and downcased (=reaver=, =core=), set explicitly only where it differs.
 2. *Who dials*: Reaver alone, or Core too?  Recommended: Reaver dials Core now; Core also dials once its key is set up, the channel kept being Core's by the order of names, Reaver's dialing standing by.  Both are supported.
-3. *SSH on Core*: there is no =myssh= on Core; is =:program= MSYS's =ssh= there, with =SSH_AUTH_SOCK= set for Emacs, or should =myssh= be installed on Core?  Recommended: MSYS's =ssh= with a dedicated, restricted key in Reaver's =authorized_keys=.
+3. *SSH on Core*: is =:program= MSYS's =ssh= there, with =SSH_AUTH_SOCK= set for Emacs?  Recommended: MSYS's =ssh= with a dedicated, restricted key in Reaver's =authorized_keys=.
 4. *Access between Reaver and Core*: recommended =full= both ways; =read= and =act= exist for later peers and the phone.
 5. *Stale rows*: listed dimmed but left out of the mode-line count, as proposed, or counted?  Recommended: left out.
 6. *Remote rows across restarts*: kept in memory only, as proposed, or cached in =drover-state-directory=?  Recommended: memory only; the peer resends them as it connects.
@@ -372,7 +372,7 @@ Milestone 1 is built: spyglass's channels (=spyglass-channel.el=, the part of mi
 
 ** Measured
 
-=make bench-remote=, Reaver viewing an agent of 2511 sessions on Reaver through 127.0.0.1, then on Core through =myssh -W=, Core dialing Reaver back: see the table in =doc/design.org= (Other hosts).  Every step stayed within the budgets: slices of the viewer under 4 ms, of the owner under 5 ms, garbage collections apart; the longest block of the viewer's main thread 25 ms, the index and the mode-line count taking 2511 sessions in at once; a snapshot of 2511 in 0.36 s locally and 1.05 s through SSH, most of it reconnecting; a resynchronization after 10 or 500 changes made during an outage, only those records sent.  Both directions held one connection, Core's.
+=make bench-remote=, Reaver viewing an agent of 2511 sessions on Reaver through 127.0.0.1, then on Core through =ssh -W=, Core dialing Reaver back: see the table in =doc/design.org= (Other hosts).  Every step stayed within the budgets: slices of the viewer under 4 ms, of the owner under 5 ms, garbage collections apart; the longest block of the viewer's main thread 25 ms, the index and the mode-line count taking 2511 sessions in at once; a snapshot of 2511 in 0.36 s locally and 1.05 s through SSH, most of it reconnecting; a resynchronization after 10 or 500 changes made during an outage, only those records sent.  Both directions held one connection, Core's.
 
 * The second milestone, as built
 
@@ -531,7 +531,7 @@ These options live beside the share's slots, in a table keyed by share, and a mi
 
 ** Backing off
 
-A peer this host dials and cannot reach is tried after =drover-remote-backoff= seconds, 0.2, 1, 2, 5, 10, 30, 60, 120, 240, then every 300, rather than spyglass's every 30: Core switched off for the night had Reaver try 945 times, each through =myssh= a process started, which on a Mac with an endpoint security agent keeps Emacs 0.1 to 0.9 s.  The delays are the connection's own (spyglass's =spyglass-connection-set-reconnect-delays=), and start over at once, the peer tried immediately, when:
+A peer this host dials and cannot reach is tried after =drover-remote-backoff= seconds, 0.2, 1, 2, 5, 10, 30, 60, 120, 240, then every 300, rather than spyglass's every 30: Core switched off for the night had Reaver try 945 times, each through =ssh= a process started, which on a Mac with an endpoint security agent keeps Emacs 0.1 to 0.9 s.  The delays are the connection's own (spyglass's =spyglass-connection-set-reconnect-delays=), and start over at once, the peer tried immediately, when:
 
 - this host's network changes: its interfaces and addresses, =network-interface-list=, 13 µs, compared every =drover-remote-lookout-interval= (15 s);
 - this host wakes from sleep: a look coming far later than the interval, timers not running while the machine sleeps;
@@ -545,7 +545,7 @@ Two batch Emacs, as before, the agent's fake backend running terminals on comman
 
 ** Measured
 
-=make bench-remote=, a terminal of the agent mirrored here, through 127.0.0.1 on Reaver, then on Core through =myssh -W= (Windows, its terminal through pipes, =cat= echoing; Reaver's a pty):
+=make bench-remote=, a terminal of the agent mirrored here, through 127.0.0.1 on Reaver, then on Core through =ssh -W= (Windows, its terminal through pipes, =cat= echoing; Reaver's a pty):
 
 | Step                                                    | Reaver, 127.0.0.1 | Core, SSH   |
 |---------------------------------------------------------+-------------------+-------------|
@@ -566,7 +566,7 @@ A peer's OpenCode session opens here as a full opencode.el buffer: =RET= on its 
 
 ** How the buffer reaches the service
 
-The plan had the host dialing a peer forward a port to the peer's service over SSH (=myssh -N -L=), the peer sending its password in =svc=.  Built, the owner's drover relays its service instead, over the spyglass connection the pair already keeps: opencode.el's requests to the service registered under the peer's name go to the relay =relay://core=, which drover carries on its channel, and the owner performs them against its own service, with its own password, and answers; the event stream goes the same way, its bytes relayed as the owner's service writes them, in pieces of whole characters of 64 kB at most.
+The plan had the host dialing a peer forward a port to the peer's service over SSH (=ssh -N -L=), the peer sending its password in =svc=.  Built, the owner's drover relays its service instead, over the spyglass connection the pair already keeps: opencode.el's requests to the service registered under the peer's name go to the relay =relay://core=, which drover carries on its channel, and the owner performs them against its own service, with its own password, and answers; the event stream goes the same way, its bytes relayed as the owner's service writes them, in pieces of whole characters of 64 kB at most.
 
 | What                   | SSH forward (designed)                                                                                     | Relay by the owner's drover (built)                                                                                                |
 |------------------------+------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------|
@@ -652,7 +652,7 @@ A search of transcripts gave ripgrep as many files as fit in one command line, 2
 
 ** Measured
 
-=make bench-remote SEARCH=WORDS= has the agent list the conversations Claude Code recorded on its host, read only (=DROVER_AGENT_CLAUDE=), and searches each word five times through the agent's proxy here, as the search of sessions asks it, every conversation offered.  Reaver viewing Core through =myssh -W=, Core's 553 conversations (298 transcripts and their subagents, 1.5 GB):
+=make bench-remote SEARCH=WORDS= has the agent list the conversations Claude Code recorded on its host, read only (=DROVER_AGENT_CLAUDE=), and searches each word five times through the agent's proxy here, as the search of sessions asks it, every conversation offered.  Reaver viewing Core through =ssh -W=, Core's 553 conversations (298 transcripts and their subagents, 1.5 GB):
 
 | Step                                             | Core, SSH | Reaver, 127.0.0.1 (85 conversations) |
 |--------------------------------------------------+-----------+--------------------------------------|
@@ -799,7 +799,7 @@ The prompt goes as text, converted to Markdown as for a session here, with the f
 
 ** Measured
 
-=make bench-remote NEW=1=, Reaver viewing an agent (a batch Emacs in a temporary directory, its fake terminal front end and fake OpenCode service), through 127.0.0.1 and on Core through =myssh -W=, medians of 5 (20 for listings):
+=make bench-remote NEW=1=, Reaver viewing an agent (a batch Emacs in a temporary directory, its fake terminal front end and fake OpenCode service), through 127.0.0.1 and on Core through =ssh -W=, medians of 5 (20 for listings):
 
 | Step                                                           | Reaver, 127.0.0.1 | Core, SSH              |
 |----------------------------------------------------------------+-------------------+------------------------|
@@ -1441,7 +1441,7 @@ The personal agent's Emacs runs as a daemon on the homelab, Aiur, its =drover-ho
 
 | Host   | Its entry for =aiur=                                                                          | Aiur's entry for it                                       |
 |--------+-----------------------------------------------------------------------------------------------+-----------------------------------------------------------|
-| Reaver | =:dial t :program "myssh" :access none=                                                       | =:viewer t :access full=                                  |
+| Reaver | =:dial t :program "ssh" :access none=                                                       | =:viewer t :access full=                                  |
 | Core   | =:dial t :program "/usr/bin/ssh" :args ("-o" "IdentityAgent=~/.ssh/agent.sock") :access read= | =:access full=                                            |
 | Adept  | a host of the drover app, by SSH through the WireGuard tunnel                                 | =:viewer t :access full :heartbeat (15 . 60) :resume 300= |
 

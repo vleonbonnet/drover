@@ -205,7 +205,7 @@ NAME is the host's name, its `drover-host' there.  PROPERTIES is a plist:
  :dial          Non-nil to connect to it; otherwise this Emacs waits for
                 it to connect.
  :ssh           The host as SSH names it; NAME by default.
- :program       The SSH program, such as \"myssh\"; by default
+ :program       The SSH program, such as \"ssh\"; by default
                 `drover-remote-ssh-program'.
  :args          More arguments of the SSH program, a list of strings.
  :registration  The file where spyglass registers its server there, as

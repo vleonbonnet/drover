@@ -25,13 +25,13 @@
 ;; directory removed after.
 ;;
 ;;   make bench-remote
-;;   make bench-remote REMOTE=core SSH=myssh REMOTE_EMACS=/ucrt64/bin/emacs
+;;   make bench-remote REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs
 ;;
 ;; With SEARCH=WORDS, comma-separated, it measures instead searches of
 ;; what was said in the conversations Claude Code recorded on the
 ;; agent's host, read only, through the agent, for each word:
 ;;
-;;   make bench-remote REMOTE=core SSH=myssh REMOTE_EMACS=/ucrt64/bin/emacs SEARCH=error,capybara
+;;   make bench-remote REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs SEARCH=error,capybara
 ;;
 ;; With CLONE=MEGABYTES, it measures instead a Claude Code conversation
 ;; of a transcript that large cloned to the agent, in a throwaway home
@@ -43,7 +43,7 @@
 ;; here and mirrored, and one of its OpenCode service started and shown
 ;; here through it, its prompt's turn echoed:
 ;;
-;;   make bench-remote REMOTE=core SSH=myssh REMOTE_EMACS=/ucrt64/bin/emacs NEW=1
+;;   make bench-remote REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs NEW=1
 ;;
 ;; With BACK=PROGRAM, the agent also dials this host back through SSH
 ;; run as PROGRAM there, with BACK_ARGS (comma-separated), so that both

@@ -9,14 +9,14 @@ Emacs package gathering the sessions of coding agent front ends (opencode.el, Cl
 - `make test-all`: every test, once before merging, each file in a batch Emacs of its own, so no test may count on another having run. A test that fails there joins the local list: `make test-promote NAMES="name…"`.
 - A test that fails: rerun it alone (`make test-one FILE=… SELECTOR=^name$`), and on main to learn whether your change broke it, rather than running the whole of `test-all` again or in a second checkout. Timing tests of the remote layer can fail only while the processors are busy.
 - Benchmarks (`make bench`, `bench-bulk`, `bench-search`, `bench-idle`, `bench-usage`) only for performance work. With `EMACS_GUI` they start one hidden graphical Emacs: one run at a time.
-- Core, the Windows host: `make bench-remote REMOTE=core SSH=myssh REMOTE_EMACS=/ucrt64/bin/emacs`.
+- Core, the Windows host: `make bench-remote REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs`.
 
 ## The user's Emacs
 
 You may evaluate code in the user's running Emacs through Anvil, to inspect state or to try a change; follow `~/.emacs.d/AGENTS.md` (no buffers displayed, no prompts). drover loads over an older copy of itself, so a reload is safe.
 
 - This Mac installs drover from this checkout. After merging to main: `(val/elpaca/update-packages 'drover :rebuild t)` with `emacs-eval-async`.
-- Core runs its own drover, from GitHub: once main is pushed, `myssh core "/ucrt64/bin/emacsclient -f ~/.emacs.d/server/server --eval \"(val/elpaca/update-packages 'drover)\""`.
+- Core runs its own drover, from GitHub: once main is pushed, `ssh core "/ucrt64/bin/emacsclient -f ~/.emacs.d/server/server --eval \"(val/elpaca/update-packages 'drover)\""`.
 - Both run in the background. The outcome, such as `updated a1b2c3d → e4f5a6b · rebuilt · reloaded`, or the failure: `(list (car (gethash (val/elpaca/package-key 'drover) val/elpaca/stories)) (val/maintenance/failure 'update (val/elpaca/package-key 'drover)))`.
 
 ## Boundaries

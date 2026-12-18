@@ -1528,10 +1528,10 @@ A front end also fits its buffers into the keys. A list of sessions sets =drover
 =drover-host-labels= names local and remote hosts for display, independently of their identifiers. Share the same alist between machines so each keeps its label when viewed locally or remotely. A peer's =:label= remains a fallback, then its canonical name.
 
 #+begin_src emacs-lisp
-  ;; On Reaver: dial Core through myssh.
+  ;; On Reaver: dial Core through ssh.
   (setq drover-host-labels '(("reaver" . "Reaver") ("core" . "Core") ("adept" . "Pixel"))
         drover-remote-peers
-        '(("core" :dial t :program "myssh" :access full)
+        '(("core" :dial t :program "ssh" :access full)
           ;; A phone: it owns no sessions, and comes and goes.
           ("adept" :viewer t :access full
            :heartbeat (15 . 60) :resume 300)))
@@ -1595,7 +1595,7 @@ Each host names itself =drover-host=, by default its system's name up to the fir
 | =make lint=               | checkdoc                                                                                                                                                                                                                                   |
 | =make bench=              | timings of the list over 2510 sessions, drawn whole and following changes, alone and beside the sidebar; then of 2000 Claude Code transcripts and 600 Codex rollouts, read, looked at and listed, and the default view over both; =EMACS_GUI= runs it in a graphical Emacs out of sight (=test/gui-emacs.sh=) |
 | =make real-data=          | the Claude Code and Codex backends over your own =~/.claude= and =~/.codex= (or =DROVER_CLAUDE_HOME=, =DROVER_CODEX_HOME=), read only, drover's state in a temporary directory: what they list, how long the first look and the next Emacs's take, the longest titles, then the list over them and the 2510 sessions of the bench |
-| =make bench-remote=      | the remote layer between two batch Emacs, this one following 2511 sessions of an agent: through 127.0.0.1, or with =REMOTE=core SSH=myssh REMOTE_EMACS=/ucrt64/bin/emacs= on another host, its files in a temporary directory there, removed after; =BACK=ssh= has the agent dial back too; it checks both hold the same sessions |
+| =make bench-remote=      | the remote layer between two batch Emacs, this one following 2511 sessions of an agent: through 127.0.0.1, or with =REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs= on another host, its files in a temporary directory there, removed after; =BACK=ssh= has the agent dial back too; it checks both hold the same sessions |
 
 Drover never lets an error of its own, out of a command, reach Emacs's reporting of timers, processes or hooks, which prints its data whole: it says what failed on one line of the echo area and =*Messages*=, such as =Drover index of sessions: args-out-of-range: Args out of range: #s(drover--index …), 12=, once in =drover-error-interval= seconds (60) for the same error, and goes on. What comes from outside, a title, a prompt pasting a log, a reply, an error a backend tells, is bounded where drover takes it in: a title to its first line and 300 characters. Loading another version of drover into a running Emacs makes anew what the version before made, its index of sessions, lists and indexes of transcripts, with one short message, rather than misread it.
 
@@ -1695,8 +1695,8 @@ Reaver is a MongoDB host, and work data must not reach the personal agent. So Re
           '(("reaver" :viewer t :access full)
             ("core" :access full)
             ("adept" :viewer t :access full :heartbeat (15 . 60) :resume 300)))
-  ;; On Reaver: dial Aiur through myssh; Aiur gets nothing of Reaver's.
-  (add-to-list 'drover-remote-peers '("aiur" :dial t :program "myssh" :access none))
+  ;; On Reaver: dial Aiur through ssh; Aiur gets nothing of Reaver's.
+  (add-to-list 'drover-remote-peers '("aiur" :dial t :program "ssh" :access none))
   ;; On Core: dial Aiur with MSYS's ssh and its agent.
   (add-to-list 'drover-remote-peers
                '("aiur" :dial t :program "/usr/bin/ssh" :args ("-o" "IdentityAgent=~/.ssh/agent.sock") :access read))
@@ -1706,7 +1706,7 @@ Reaver is a MongoDB host, and work data must not reach the personal agent. So Re
 
 | From   | Reaches Aiur through                                                                            | Aiur may do with its sessions |
 |--------+-------------------------------------------------------------------------------------------------+-------------------------------|
-| Reaver | =myssh aiur=, its SSH configuration naming Aiur's host                                          | nothing (=none=)              |
+| Reaver | =ssh aiur=, its SSH configuration naming Aiur's host                                          | nothing (=none=)              |
 | Core   | MSYS's =/usr/bin/ssh= with =-o IdentityAgent=~/.ssh/agent.sock=, as it reaches Reaver           | list and read them (=read=)   |
 | Adept  | the drover app, by SSH through the homelab's WireGuard, with its key restricted to the listener | nothing: it owns no sessions  |
 
