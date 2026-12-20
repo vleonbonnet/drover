@@ -675,7 +675,8 @@ told nothing of it.")
   (serial 0 :documentation "The number of the last action sent.")
   (awaited nil :documentation "Records awaited, as (KEY THEN ELSE TIMER), KEY the owner's.
 See `drover-remote--await-record'.")
-  (mirrors nil :documentation "The buffers mirroring its sessions' terminals here, by the owner's key."))
+  (mirrors nil :documentation "The buffers mirroring its sessions' terminals here, by the owner's key.")
+  (reach nil :documentation "How this host last dialed it, a plist (see `drover-remote--reach')."))
 
 (cl-defstruct (drover-remote--sub (:constructor drover-remote--sub-make)
                                   (:copier nil))
@@ -2193,38 +2194,65 @@ host dials, and not when its configuration dropped it."
                                  (setf (drover-remote--peer-standby peer) nil)
                                  (when (and (drover-remote--current)
                                             (eq peer (drover-remote--peer (drover-remote--peer-name peer)))
+                                            (plist-get (drover-remote--peer-properties peer) :dial)
                                             (not (drover-remote--peer-connection peer))
                                             (not (drover-remote--peer-dialed peer)))
                                    (drover-remote--dial peer)))))))))))
 
-(defun drover-remote--transport (peer)
-  "Return the spyglass transport reaching PEER."
+(defun drover-remote--reach (peer)
+  "Return how this host reaches PEER as configured now, a plist.
+\(:local FILE) for a peer on this host, else (:ssh HOST :program
+PROGRAM :file FILE :args ARGS), the defaults filled in: all a
+transport to it is made of."
   (let ((properties (drover-remote--peer-properties peer)))
     (if-let* ((local (plist-get properties :local)))
-        (spyglass-file-transport (expand-file-name local))
-      (spyglass-ssh-transport (or (plist-get properties :ssh) (drover-remote--peer-name peer))
-                              :program (or (plist-get properties :program) drover-remote-ssh-program)
-                              :file (or (plist-get properties :registration)
-                                        spyglass-remote-registration-file)
-                              :args (plist-get properties :args)))))
+        (list :local (expand-file-name local))
+      (list :ssh (or (plist-get properties :ssh) (drover-remote--peer-name peer))
+            :program (or (plist-get properties :program) drover-remote-ssh-program)
+            :file (or (plist-get properties :registration) spyglass-remote-registration-file)
+            :args (plist-get properties :args)))))
+
+(defun drover-remote--transport (reach)
+  "Return the spyglass transport reaching a peer as REACH says.
+REACH is a plist of `drover-remote--reach'."
+  (if-let* ((local (plist-get reach :local)))
+      (spyglass-file-transport local)
+    (spyglass-ssh-transport (plist-get reach :ssh)
+                            :program (plist-get reach :program)
+                            :file (plist-get reach :file)
+                            :args (plist-get reach :args))))
 
 (defun drover-remote--dial (peer)
   "Connect to PEER, unless a connection to it was dialed already."
   (unless (drover-remote--peer-dialed peer)
     (unless (drover-remote--peer-connection peer)
       (drover-remote--set-state peer 'connecting))
-    (drover-remote--event peer 'dial "dialing it%s"
-                          (let ((properties (drover-remote--peer-properties peer)))
-                            (if (plist-get properties :local)
+    (let ((reach (drover-remote--reach peer)))
+      (drover-remote--event peer 'dial "dialing it%s"
+                            (if (plist-get reach :local)
                                 " on this host"
-                              (format " through %s %s"
-                                      (or (plist-get properties :program) drover-remote-ssh-program)
-                                      (or (plist-get properties :ssh) (drover-remote--peer-name peer))))))
-    ;; Its errors come through `drover-remote--spyglass-error'.
-    (let ((connection (spyglass-connect (drover-remote--transport peer)
-                                        :name (drover-remote--peer-name peer))))
-      (drover-remote--back-off connection)
-      (setf (drover-remote--peer-dialed peer) connection))))
+                              (format " through %s %s" (plist-get reach :program) (plist-get reach :ssh))))
+      ;; Its errors come through `drover-remote--spyglass-error'.
+      (let ((connection (spyglass-connect (drover-remote--transport reach)
+                                          :name (drover-remote--peer-name peer))))
+        (drover-remote--back-off connection)
+        (setf (drover-remote--peer-dialed peer) connection
+              (drover-remote--peer-reach peer) reach)))))
+
+(defun drover-remote--redial-if-moved (peer)
+  "Close the connection this host dialed to PEER when its configuration moved.
+That is when PEER is not dialed any more, or is reached otherwise than
+the connection was dialed: the connection keeps its transport, so it
+would try the old way for good.  Return non-nil when it was closed."
+  (when-let* ((dialed (drover-remote--peer-dialed peer))
+              (why (cond ((not (plist-get (drover-remote--peer-properties peer) :dial))
+                          "this host does not dial it any more")
+                         ((not (equal (drover-remote--reach peer) (drover-remote--peer-reach peer)))
+                          "it is reached otherwise now"))))
+    (drover-remote--event peer 'dial "closed the connection this host dialed: %s" why)
+    (setf (drover-remote--peer-dialed peer) nil)
+    (spyglass-disconnect dialed)
+    t))
 
 (defun drover-remote--back-off (connection)
   "Have CONNECTION, dialed, wait `drover-remote-backoff' between its attempts.
@@ -8208,7 +8236,8 @@ KIND is the farewell (see `drover-remote--bye'), \"dropped\" by default."
 (defun drover-remote-reconfigure ()
   "Follow `drover-remote-peers': add, change and remove peers as it says.
 A peer no longer configured is told so and its sessions go; a peer
-added is dialed if it says so."
+added is dialed if it says so.  A peer this host dialed is dialed anew
+once it is reached otherwise, and no more once it is not to be dialed."
   (interactive)
   (let ((state (or (drover-remote--current)
                    (user-error "Enable `drover-remote-mode' first")))
@@ -8227,6 +8256,7 @@ added is dialed if it says so."
         (if peer
             (progn (setf (drover-remote--peer-properties peer) properties
                          (drover-remote--peer-ephemeral peer) nil)
+                   (drover-remote--redial-if-moved peer)
                    (cond
                     ((not (plist-get properties :viewer)) (drover-remote--register peer))
                     ((memq (drover-remote--peer-backend peer) (drover-backends))
@@ -8426,16 +8456,14 @@ unreachable, is tried again at once, its delays starting over (see
     (let* ((properties (drover-remote--peer-properties peer))
            (name (drover-remote--peer-name peer)))
       (when (and (plist-get properties :dial) (not (plist-get properties :local)))
-        (let* ((program (or (plist-get properties :program) drover-remote-ssh-program))
-               (file (or (plist-get properties :registration)
-                         (bound-and-true-p spyglass-remote-registration-file)
-                         "~/.emacs.d/spyglass/server.json"))
+        (let* ((reach (drover-remote--reach peer))
+               (program (plist-get reach :program))
                (buffer (generate-new-buffer " *drover remote check*" t)))
           (make-process
            :name "drover-remote-check" :buffer buffer :noquery t :connection-type 'pipe
-           :command (append (list program) (plist-get properties :args)
-                            (list "-o" "BatchMode=yes" (or (plist-get properties :ssh) name)
-                                  (concat "cat " file)))
+           :command (append (list program) (plist-get reach :args)
+                            (list "-o" "BatchMode=yes" (plist-get reach :ssh)
+                                  (concat "cat " (plist-get reach :file))))
            :sentinel (lambda (process _event)
                        (unless (process-live-p process)
                          (drover-with-reporting "remote check"
@@ -8444,8 +8472,7 @@ unreachable, is tried again at once, its delays starting over (see
                              (if (and (zerop (process-exit-status process))
                                       (string-match-p "\"port\"" output))
                                  (drover-message "%s: reachable, spyglass registered" name)
-                               (drover-warn "%s: %s %s failed: %s" name program
-                                            (or (plist-get properties :ssh) name)
+                               (drover-warn "%s: %s %s failed: %s" name program (plist-get reach :ssh)
                                             (or (drover-bound-line output) "no output")))))))))))))
 
 ;;;; Showing a session of a peer

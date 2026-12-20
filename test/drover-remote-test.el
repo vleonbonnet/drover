@@ -697,6 +697,35 @@ x")))))))
             (should (assq 'other refused))
             (should-not (eq (drover-remote--peer-connection peer) 'other))))))))
 
+(ert-deftest drover-remote-test-reach ()
+  "How a peer is reached, defaults filled in; a dialer reached otherwise now closes.
+As when its program changed from myssh to ssh, or the default program did."
+  (skip-unless (drover-remote-test--available-p))
+  (let ((closed nil)
+        (drover-remote-ssh-program "ssh")
+        (spyglass-remote-registration-file "~/.emacs.d/spyglass/server.json"))
+    (cl-letf (((symbol-function 'spyglass-disconnect) (lambda (c) (push c closed))))
+      (let ((peer (drover-remote--peer-make :name "core" :properties '(:dial t :program "myssh"))))
+        (should (equal (drover-remote--reach peer)
+                       '(:ssh "core" :program "myssh" :file "~/.emacs.d/spyglass/server.json" :args nil)))
+        (setf (drover-remote--peer-reach peer) (drover-remote--reach peer)
+              (drover-remote--peer-dialed peer) 'old)
+        (should-not (drover-remote--redial-if-moved peer))
+        (should (eq (drover-remote--peer-dialed peer) 'old))
+        (setf (drover-remote--peer-properties peer) '(:dial t))
+        (should (drover-remote--redial-if-moved peer))
+        (should-not (drover-remote--peer-dialed peer))
+        (should (equal closed '(old)))
+        (setf (drover-remote--peer-reach peer) (drover-remote--reach peer)
+              (drover-remote--peer-dialed peer) 'next)
+        (let ((drover-remote-ssh-program "ssh2"))
+          (should (drover-remote--redial-if-moved peer)))
+        (should (equal closed '(next old)))
+        (should (string-match-p "reached otherwise" (nth 2 (car (drover-remote--peer-history peer))))))
+      (should (equal (drover-remote--reach (drover-remote--peer-make :name "here"
+                                                                     :properties '(:dial t :local "reg.json")))
+                     (list :local (expand-file-name "reg.json")))))))
+
 ;;;; Two Emacs
 
 (ert-deftest drover-remote-test-registered-anew ()
@@ -1945,6 +1974,38 @@ Its host lists it no longer live, and serves it with its older sessions."
       (should (eq (drover-remote--peer-state (drover-remote--peer "agent")) 'closed))
       (drover-changed-now)
       (should-not (drover-remote-test-remote)))))
+
+(ert-deftest drover-remote-test-reconfigured-reach ()
+  "A peer reached otherwise is dialed anew; one not to be dialed any more, no more.
+The same configuration applied again keeps the connection."
+  (drover-remote-test-with nil
+    (let* ((registration (drover-remote-test-start-agent dir))
+           (moved (expand-file-name "moved.json" dir)))
+      (copy-file registration moved)
+      (drover-remote-test-connect registration)
+      (drover-remote-test-command "sessions" :n 2)
+      (drover-remote-test-synced 2)
+      (let* ((peer (drover-remote--peer "agent"))
+             (first (drover-remote--peer-dialed peer)))
+        (drover-remote-reconfigure)
+        (should (eq (drover-remote--peer-dialed peer) first))
+        (should (eq (drover-remote--peer-state peer) 'open))
+        (setopt drover-remote-peers `(("agent" :dial t :local ,moved)))
+        (drover-remote-reconfigure)
+        (should (eq (spyglass-connection-state first) 'closed))
+        (let ((second (drover-remote--peer-dialed peer)))
+          (should (and second (not (eq second first))))
+          (should (equal (drover-remote--peer-reach peer) (list :local moved)))
+          (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open)))
+          (should (eq (drover-remote--peer-connection peer) second))
+          (drover-remote-test-synced 2 (lambda (session) (not (drover-session-stale session))))
+          (setopt drover-remote-peers `(("agent" :local ,moved)))
+          (drover-remote-reconfigure)
+          (should (eq (spyglass-connection-state second) 'closed))
+          (should-not (drover-remote--peer-dialed peer))
+          ;; Past the standby delay, still not dialed.
+          (drover-remote-test-settle (+ drover-remote-standby-delay 0.5))
+          (should-not (drover-remote--peer-dialed peer)))))))
 
 (ert-deftest drover-remote-test-greet-once ()
   "Each host greets once per stream: a greeting answered is not answered back."

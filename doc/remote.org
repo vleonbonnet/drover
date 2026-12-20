@@ -45,7 +45,7 @@ A peer is a host this Emacs exchanges sessions with, configured once per machine
            :directories (("C:/Users/val/" . "~/")))))
 #+end_src
 
-=:dial= has this Emacs connect to the peer through =:program= (=ssh= on Reaver; =:ssh= the host as the SSH configuration names it); without it, it waits for the peer to connect.  =:access= is what the peer may do with this host's sessions (see [[*Security][Security]]), =:directories= maps the peer's directories to this host's for clones.  A peer connecting in under a name not configured is refused unless =drover-remote-accept-unknown= says how (nil by default).
+=:dial= has this Emacs connect to the peer through =:program= (=ssh= on Reaver; =:ssh= the host as the SSH configuration names it); without it, it waits for the peer to connect.  =:access= is what the peer may do with this host's sessions (see [[*Security][Security]]), =:directories= maps the peer's directories to this host's for clones.  A peer connecting in under a name not configured is refused unless =drover-remote-accept-unknown= says how (nil by default).  =drover-remote-reconfigure= has a running mode follow the configuration.  A connection keeps the program, host, arguments and registration file it was dialed with, so a peer reached otherwise now (=:program=, =:ssh=, =:args=, =:registration=, =:local= or =drover-remote-ssh-program= changed) has its connection closed and is dialed anew, and a peer no longer dialed has its connection closed.  On 2026-12-18 Reaver's configuration changed from =myssh= to =ssh= after a reload had dialed Core through =myssh=, a program then removed; the connection dropped and tried =myssh= for two days.
 
 ** Sessions with a host
 
