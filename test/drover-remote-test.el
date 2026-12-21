@@ -74,6 +74,14 @@ Return PREDICATE's last value; TIMEOUT defaults to 20 seconds."
   (let ((end (+ (float-time) (or seconds 0.2))))
     (while (< (float-time) end) (drover-remote-test-step))))
 
+(defun drover-remote-test-made-anew ()
+  "Have this host's remote layer find its state of another version, and wait until it restarted.
+The state is as drover's files loaded anew leave one whose layout is not
+known: none until the layer restarts in place, from a timer."
+  (setf (drover-remote--state-stamp drover-remote--state) 'older)
+  (should-not (drover-remote--current))
+  (should (drover-remote-test-wait #'drover-remote--current 5)))
+
 ;;;; The agent
 
 (defvar drover-remote-test-agent-name "agent"
@@ -3149,6 +3157,72 @@ telling fewer, as a phone does, is kept (see
                              (should-not dimmed)
                              (drover-remote-test-synced 5))))
 
+(defun drover-remote-test--update-in-place (dir older)
+  "Have the agent, started in DIR, update drover in place, and check it went so.
+OLDER non-nil has the update find a state of other layouts (see
+`drover-remote-agent--older').  The agent dials this host, which keeps
+its sessions throughout: told it restarts, never closing it nor
+dimming its sessions, then greeted under a new epoch and following its
+changes.  The agent kept its remote layer on through the load, and
+keeps one connection, its state's timers cancelled."
+  (let ((drover-remote-peers '(("agent"))))
+    (drover-remote-mode 1)
+    (let ((process-environment (cons (concat "DROVER_AGENT_DIAL=" spyglass-registration-file)
+                                     process-environment)))
+      (drover-remote-test-start-agent dir "agent" "viewer"))
+    (let ((peer (drover-remote--peer "agent")))
+      (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open)))
+      (drover-remote-test-command "sessions" :n 4)
+      (drover-remote-test-synced 4)
+      (let ((epoch (drover-remote--peer-epoch peer))
+            (closed nil) (dropped nil) (dimmed nil))
+        (drover-remote-test-command "update" :older (if older t :false))
+        (drover-remote-test-wait (lambda ()
+                                   (drover-changed-now)
+                                   (let ((sessions (drover-remote-test-remote)))
+                                     (when (eq (drover-remote--peer-state peer) 'closed) (setq closed t))
+                                     (when (length< sessions 4) (setq dropped t))
+                                     (when (seq-some #'drover-session-stale sessions) (setq dimmed t)))
+                                   (and (drover-remote--peer-epoch peer)
+                                        (not (equal (drover-remote--peer-epoch peer) epoch))
+                                        (eq (drover-remote--peer-state peer) 'open)))
+                                 30)
+        (should-not closed)
+        (should-not dropped)
+        (should-not dimmed)
+        (should-not (equal (drover-remote--peer-epoch peer) epoch))
+        (let ((byes (seq-filter (lambda (event) (eq (nth 1 event) 'bye)) (drover-remote--peer-history peer))))
+          (should byes)
+          (should (seq-every-p (lambda (event) (string-match-p "\\`said bye, restart: " (nth 2 event))) byes)))
+        (let ((updated (drover-remote-test-wait (lambda ()
+                                                  (let ((updated (drover-remote-test-command "updated")))
+                                                    (and (not (plist-get updated :running)) updated))))))
+          (should-not (plist-get updated :error))
+          (should (> (plist-get updated :loaded) 1))
+          (should (equal (plist-get updated :kept) ["drover-remote-mode"]))
+          (should (equal (plist-get updated :off) []))
+          ;; Its connection dialed anew, the one before closed; what the
+          ;; state held cancelled.
+          (should (= (plist-get updated :connections) 1))
+          (should (= (plist-get updated :live) 1))
+          (should (= (plist-get updated :sentinels) 0)))
+        ;; It serves this host again.
+        (drover-remote-test-command "change" :ids ["s1"] :title "After the update" :now t)
+        (drover-remote-test-synced 4 (lambda (_) (equal (drover-session-title (drover-remote-test-session "s1"))
+                                                        "After the update")))))))
+
+(ert-deftest drover-remote-test-update-in-place ()
+  "A peer loading drover's files anew, its remote layer on, restarts it in place: this host keeps its sessions."
+  (drover-remote-test-with nil
+    (drover-remote-test--update-in-place dir nil)))
+
+(ert-deftest drover-remote-test-update-in-place-relayout ()
+  "A peer loading drover's files anew over a state of other layouts stops that state as a restart, then starts anew.
+Its peers are told it restarts, the connection it dialed closes, and the
+timers it held are cancelled."
+  (drover-remote-test-with nil
+    (drover-remote-test--update-in-place dir t)))
+
 (ert-deftest drover-remote-test-relayout-resubscribes ()
   "A peer whose remote layer starts anew on the same connection greets again: this host subscribes again, and gets its new epoch."
   (drover-remote-test-with (list (drover-test-session "v1"))
@@ -3638,8 +3712,7 @@ See `drover-remote-test-opened'."
         (drover-remote-test-types mirror "shared again")
         ;; This host's remote layer made anew: it knows the mirror still,
         ;; and RET shows it rather than a second buffer.
-        (setf (drover-remote--state-stamp drover-remote--state) 'older)
-        (drover-remote--current)
+        (drover-remote-test-made-anew)
         (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state (drover-remote--peer "agent")) 'open)) 20)
         (drover-remote-test-synced 2)
         (should (eq (drover-remote-test-open "s1") mirror))
@@ -3665,8 +3738,7 @@ See `drover-remote-test-opened'."
         (setq-local drover-remote--shown (cons "agent" '(fake . "s1")))
         (setq-local drover-remote--mirror-kind "terminal"))
       (should (= (length (drover-remote-test-mirrors-of "s1")) 2))
-      (setf (drover-remote--state-stamp drover-remote--state) 'older)
-      (drover-remote--current)
+      (drover-remote-test-made-anew)
       (should-not (buffer-live-p stale))
       (should (equal (drover-remote-test-mirrors-of "s1") (list mirror)))
       (kill-buffer mirror))))

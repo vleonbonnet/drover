@@ -204,6 +204,8 @@ REFUSAL is the error's message: ELSE gets the `opencode-error' of a
                  ((symbol-function 'opencode-state-cache)
                   (lambda (id) (cdr (assoc id drover-opencode-test-caches))))
                  ((symbol-function 'opencode-state-ensure) (drover-opencode-test--recorder 'opencode-state-ensure))
+                 ;; No request goes to a service: one a test does not stub is noted.
+                 ((symbol-function 'opencode-request) (drover-opencode-test--recorder 'opencode-request))
                  ((symbol-function 'drover-git-branch)
                   (lambda (directory) (cdr (assoc directory drover-opencode-test-branches))))
                  ((symbol-function 'opencode-model-display)

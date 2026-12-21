@@ -72,7 +72,7 @@
 (require 'drover-stall)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 51))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 52))
   (load "drover-core" nil t))
 
 (autoload 'drover-wrap-up-session "drover-wrap-up")
@@ -94,6 +94,7 @@
 (declare-function spyglass-connection-live-p "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-state "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-transport "ext:spyglass-conn" (connection))
+(declare-function spyglass-connection-plist "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-clock-offset "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-rtt "ext:spyglass-conn" (connection))
 (declare-function spyglass-connection-attempts "ext:spyglass-conn" (connection))
@@ -753,18 +754,75 @@ records by key, those its last answer to a fetch held (see
 (defvar drover-remote--state nil
   "The state of the remote layer while `drover-remote-mode' is on.")
 
+(defvar drover-remote--renewal nil
+  "Timer restarting the remote layer whose state another version made, or nil.")
+
 (defun drover-remote--current ()
   "Return the state of the remote layer, or nil when it does not run.
-A state made by another version of drover is dropped: the mode starts
-anew, and peers greet each other again."
+A state made by another version of drover, as drover's files loaded
+anew while the mode ran leave it, is nil here: the layer restarts in
+place from a timer (see `drover-remote--renew'), unless the mode is
+turned on again first, as a package reloading drover does."
   (when drover-remote--state
     (if (drover-layout-current-p drover-remote--state 'drover-remote--state)
         drover-remote--state
-      (setq drover-remote--state nil)
+      (unless (memq drover-remote--renewal timer-list)
+        (setq drover-remote--renewal (run-at-time 0 nil #'drover-remote--renew)))
+      nil)))
+
+(defun drover-remote--renew ()
+  "Restart the remote layer in place when another version of drover made its state.
+From the timer `drover-remote--current' arms: what that state holds is
+carried over and stopped as a restart (see `drover-remote--carry'), and
+the layer starts anew."
+  (drover-with-reporting "remote restart"
+    (setq drover-remote--renewal nil)
+    (when (and drover-remote--state
+               (not (drover-layout-current-p drover-remote--state 'drover-remote--state)))
       (drover-stale-layout "the state of the remote layer")
-      (when (bound-and-true-p drover-remote-mode)
-        (drover-remote--start t))
-      drover-remote--state)))
+      (if (bound-and-true-p drover-remote-mode)
+          (drover-remote--restart)
+        (drover-remote--stop)))))
+
+(defun drover-remote--peer-blank ()
+  "Return a peer whose tables are made, its other slots as made by default."
+  (drover-remote--peer-make :records (make-hash-table :test #'equal)
+                            :ops (make-hash-table :test #'equal)
+                            :settable (make-hash-table :test #'equal)
+                            :mirrors (make-hash-table :test #'equal)))
+
+(defun drover-remote--carry (state)
+  "Return STATE, the remote layer's, in the layouts of drover's types now, or nil.
+STATE itself when current.  Made by another version of drover, as one
+running while drover's files loaded anew, it is carried over by the
+names of its slots, its peers and subscriptions too (see
+`drover-layout-carry'), so that the layer stops it as it stops its own:
+its peers told, the connections it dialed closed, its timers cancelled.
+Nil for none, or one whose layouts are not known.  The structures
+carried over share what STATE's held, and are not what its timers and
+callbacks lead to: only stopping them is right."
+  (when-let* ((carried (drover-layout-carried state 'drover-remote--state #'drover-remote--state-make)))
+    (if (eq carried state)
+        state
+      (let ((layout (aref state 1))
+            (peers (make-hash-table :test #'equal))
+            (subs (make-hash-table :test #'eq :weakness 'key)))
+        (when (hash-table-p (drover-remote--state-peers carried))
+          (maphash (lambda (name peer)
+                     (when-let* ((peer (drover-layout-carry peer 'drover-remote--peer layout
+                                                            (drover-remote--peer-blank))))
+                       (puthash name peer peers)))
+                   (drover-remote--state-peers carried)))
+        (when (hash-table-p (drover-remote--state-subs carried))
+          (maphash (lambda (connection sub)
+                     (when-let* ((sub (drover-layout-carry sub 'drover-remote--sub layout
+                                                           (drover-remote--sub-make
+                                                            :dirty (make-hash-table :test #'equal)))))
+                       (puthash connection sub subs)))
+                   (drover-remote--state-subs carried)))
+        (setf (drover-remote--state-peers carried) peers
+              (drover-remote--state-subs carried) subs)
+        carried))))
 
 (defun drover-remote--stat (object key &optional amount)
   "Add AMOUNT, 1 by default, to counter KEY of OBJECT, a peer or a sub."
@@ -1706,18 +1764,17 @@ session up (see `drover-wrap-up')."
 
 (defun drover-remote--hello (connection &optional ask)
   "Greet CONNECTION's peer; with ASK, asking it to greet back."
-  (when (and ask drover-remote--state)
-    (let ((asked (drover-remote--state-asked drover-remote--state)))
-      (puthash connection (1+ (gethash connection asked 0)) asked)))
-  (drover-remote--send connection
-                       (list :t "hello" :v drover-remote-protocol :host drover-host
-                             :inst spyglass-instance-id
-                             :dialed (if (spyglass-connection-transport connection) t :false)
-                             :ask (if ask t :false)
-                             :caps (drover-remote--capabilities)
-                             :epoch (or (and drover-remote--state
-                                             (drover-remote--state-epoch drover-remote--state))
-                                        :false))))
+  (let ((state (drover-remote--current)))
+    (when (and ask state)
+      (let ((asked (drover-remote--state-asked state)))
+        (puthash connection (1+ (gethash connection asked 0)) asked)))
+    (drover-remote--send connection
+                         (list :t "hello" :v drover-remote-protocol :host drover-host
+                               :inst spyglass-instance-id
+                               :dialed (if (spyglass-connection-transport connection) t :false)
+                               :ask (if ask t :false)
+                               :caps (drover-remote--capabilities)
+                               :epoch (or (and state (drover-remote--state-epoch state)) :false)))))
 
 (defun drover-remote--bye (connection kind why)
   "Tell CONNECTION's peer that this host goes, of KIND, because of WHY.
@@ -2232,9 +2289,11 @@ REACH is a plist of `drover-remote--reach'."
                             (if (plist-get reach :local)
                                 " on this host"
                               (format " through %s %s" (plist-get reach :program) (plist-get reach :ssh))))
-      ;; Its errors come through `drover-remote--spyglass-error'.
+      ;; Its errors come through `drover-remote--spyglass-error'.  Marked,
+      ;; so that a layer started anew without this one stopping closes it.
       (let ((connection (spyglass-connect (drover-remote--transport reach)
-                                          :name (drover-remote--peer-name peer))))
+                                          :name (drover-remote--peer-name peer)
+                                          :plist (list :drover-dialed (drover-remote--peer-name peer)))))
         (drover-remote--back-off connection)
         (setf (drover-remote--peer-dialed peer) connection
               (drover-remote--peer-reach peer) reach)))))
@@ -8163,12 +8222,11 @@ See `drover-remote-ask'."
 (defun drover-remote--add-peer (state name properties &optional ephemeral)
   "Add the peer NAME with PROPERTIES to STATE, registering its backend.
 EPHEMERAL non-nil for one accepted without configuration."
-  (let ((peer (drover-remote--peer-make :name name :properties properties :ephemeral ephemeral
-                                        :backend (drover-remote--backend-name name)
-                                        :records (make-hash-table :test #'equal)
-                                        :ops (make-hash-table :test #'equal)
-                                        :settable (make-hash-table :test #'equal)
-                                        :mirrors (make-hash-table :test #'equal))))
+  (let ((peer (drover-remote--peer-blank)))
+    (setf (drover-remote--peer-name peer) name
+          (drover-remote--peer-properties peer) properties
+          (drover-remote--peer-ephemeral peer) ephemeral
+          (drover-remote--peer-backend peer) (drover-remote--backend-name name))
     (puthash name peer (drover-remote--state-peers state))
     (setf (drover-remote--state-order state)
           (append (delete name (drover-remote--state-order state)) (list name)))
@@ -9453,7 +9511,8 @@ performed one that changes something."
 Return the function closing it."
   (let* ((name (drover-remote--peer-name peer))
          (label (drover-remote--label peer))
-         (id (format "%s-%d" (or (and drover-remote--state (drover-remote--state-epoch drover-remote--state))
+         (id (format "%s-%d" (or (when-let* ((state (drover-remote--current)))
+                                   (drover-remote--state-epoch state))
                                  "here")
                      (cl-incf drover-remote--oc-serial)))
          (link (drover-link connection)))
@@ -10055,20 +10114,27 @@ are then told what changed while it was stopped (see
     (drover-remote-reconfigure)
     ;; Connections made before, by a remote layer of this Emacs gone
     ;; since: their peers are told it restarted, as they still serve it
-    ;; and follow its subscription to them, and are greeted again.
-    (dolist (connection (spyglass-connections))
-      (when (and (spyglass-connection-live-p connection)
-                 (not (memq connection (mapcar #'drover-remote--peer-dialed (drover-remote--peers)))))
-        (drover-remote--bye connection "restart" (format "%s restarted its remote layer" drover-host))
-        (drover-remote--hello connection t)))
+    ;; and follow its subscription to them.  Those it dialed close, as
+    ;; stopping closes them, this layer dialing its own; the others are
+    ;; greeted again.
+    (let ((dialed (mapcar #'drover-remote--peer-dialed (drover-remote--peers))))
+      (dolist (connection (spyglass-connections))
+        (unless (memq connection dialed)
+          (let ((live (spyglass-connection-live-p connection))
+                (ours (plist-get (spyglass-connection-plist connection) :drover-dialed)))
+            (when live
+              (drover-remote--bye connection "restart" (format "%s restarted its remote layer" drover-host)))
+            (cond (ours (spyglass-disconnect connection))
+                  (live (drover-remote--hello connection t)))))))
     state))
 
 (defun drover-remote--kill-emacs ()
   "Tell the peers this Emacs quits, so that they keep its sessions, dimmed.
-For `kill-emacs-hook'."
+For `kill-emacs-hook'.  A state another version of drover made is read
+by the names of its slots (see `drover-remote--carry')."
   (drover-with-reporting "remote quit"
-    (when-let* ((state (drover-remote--current)))
-      (dolist (peer (drover-remote--peers))
+    (when-let* ((state (drover-remote--carry drover-remote--state)))
+      (dolist (peer (hash-table-values (drover-remote--state-peers state)))
         (dolist (candidate (drover-remote--peer-candidates peer))
           (when (spyglass-connection-live-p (car candidate))
             (drover-remote--bye (car candidate) "quit" (format "%s's Emacs quits" drover-host))))))))
@@ -10076,29 +10142,31 @@ For `kill-emacs-hook'."
 (defun drover-remote--stop (&optional kind)
   "Tell the peers this host stops, close what this host dialed, forget them.
 KIND is the farewell, \"off\" by default, or \"restart\" when the mode
-starts again at once: its peers keep this host's sessions meanwhile."
-  (when-let* ((state drover-remote--state))
-    (when (drover-layout-current-p state 'drover-remote--state)
-      (dolist (peer (drover-remote--peers))
-        (drover-remote--remove-peer state peer (format "%s %s" drover-host
-                                                       (if (equal kind "restart") "restarted" "stopped"))
-                                    (or kind "off")))
-      (when (drover-remote--state-runner state)
-        (cancel-timer (drover-remote--state-runner state)))
-      (when (drover-remote--state-watch state)
-        (cancel-timer (drover-remote--state-watch state)))
-      (when (drover-remote--state-task-timer state)
-        (cancel-timer (drover-remote--state-task-timer state)))
-      ;; Restarting, the terminals stay shared for the layer to come.
-      (if (equal kind "restart")
-          (maphash (lambda (_id entry)
-                     (when (plist-get entry :timer) (cancel-timer (plist-get entry :timer))))
-                   (drover-remote--state-shares state))
-        (drover-remote--unshare-all state))
-      (maphash (lambda (connection _sub) (drover-remote--unsubscribe state connection))
-               (copy-hash-table (drover-remote--state-subs state)))
-      (when (drover-remote--state-started-server state)
-        (spyglass-server-stop))))
+starts again at once: its peers keep this host's sessions meanwhile.  A
+state another version of drover made, as drover's files loaded anew
+while the mode ran leave it, is carried over first (see
+`drover-remote--carry'), and stopped alike."
+  (when-let* ((state (drover-remote--carry drover-remote--state)))
+    ;; What the stop reads through `drover-remote--current' is the state carried.
+    (setq drover-remote--state state)
+    (dolist (peer (drover-remote--peers))
+      (drover-remote--remove-peer state peer (format "%s %s" drover-host
+                                                     (if (equal kind "restart") "restarted" "stopped"))
+                                  (or kind "off")))
+    (dolist (timer (list (drover-remote--state-runner state) (drover-remote--state-watch state)
+                         (drover-remote--state-task-timer state)))
+      (when (timerp timer)
+        (cancel-timer timer)))
+    ;; Restarting, the terminals stay shared for the layer to come.
+    (if (equal kind "restart")
+        (maphash (lambda (_id entry)
+                   (when (plist-get entry :timer) (cancel-timer (plist-get entry :timer))))
+                 (drover-remote--state-shares state))
+      (drover-remote--unshare-all state))
+    (maphash (lambda (connection _sub) (drover-remote--unsubscribe state connection))
+             (copy-hash-table (drover-remote--state-subs state)))
+    (when (drover-remote--state-started-server state)
+      (spyglass-server-stop)))
   (dolist (connection (hash-table-keys drover-remote--oc-relayed))
     (drover-remote--oc-unrelay connection))
   (dolist (connection (hash-table-keys drover-remote--searching))
@@ -10147,7 +10215,9 @@ backend per peer, their host in a column of its own, dimmed while that
 host is not connected.  Recaps and previews come through the peers,
 drover's actions on their sessions are performed by them as their
 access allows, and opening a session mirrors its terminal, or shows
-what its host tells of it.  Needs spyglass, with its channels, one
+what its host tells of it.  Turned on while on, as reloading drover
+does, it restarts in place: its peers are told so, and keep this host's
+sessions meanwhile.  Needs spyglass, with its channels, one
 dropping a stream whose write failed, as those offering
 `spyglass-reconnect' do; mirrors need one sharing with some peers only."
   :global t
@@ -10162,16 +10232,29 @@ dropping a stream whose write failed, as those offering
             ;; Drover counts on spyglass to drop a stream a write failed on.
             (unless (fboundp 'spyglass-reconnect)
               (user-error "`drover-remote-mode' needs a newer spyglass, one dropping a stream whose write failed"))
-            (let ((restart (and drover-remote--state t)))
-              (when restart (drover-remote--stop "restart"))
-              (drover-start)
-              (drover-remote--start restart)))
+            (drover-remote--restart))
         (error (setq drover-remote-mode nil)
                (signal (car err) (cdr err))))
     (drover-remote--stop)))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode restarts in place, and its peers keep this
+;; host's sessions; turned off, they would drop them.
+(put 'drover-remote-mode 'restart-on-reload t)
+
+(defun drover-remote--restart ()
+  "Start the remote layer, in place when it runs: its peers keep this host's.
+Running, it is stopped as a restart, its peers told so (see
+`drover-remote--stop'), which a state another version of drover made
+is too, and started anew, greeting them again."
+  (let ((restart (and drover-remote--state t)))
+    (when restart (drover-remote--stop "restart"))
+    (drover-start)
+    (drover-remote--start restart)))
+
 ;; Loaded anew, as reloading drover does, the peers' backends take
-;; this file's properties.
+;; this file's properties; a state another version of drover made has
+;; the layer restart instead (see `drover-remote--current').
 (when (bound-and-true-p drover-remote-mode)
   (drover-with-reporting "remote reload"
     (mapc #'drover-remote--register (drover-remote--peers))))

@@ -49,6 +49,10 @@
 (require 'drover-core)
 (require 'drover-remote)
 
+;; Reloaded into an Emacs running an older drover, load its core anew.
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 52))
+  (load "drover-core" nil t))
+
 (declare-function auth-source-pass-get "auth-source-pass" (key entry))
 (declare-function drover-budget-push-keys "drover-budget" ())
 (declare-function drover-budget-push-signature "drover-budget" (name))
@@ -186,13 +190,25 @@ why it was not posted.")
   "Whether pushes can be made here, crypto and curl, once looked at.")
 
 (defun drover-remote-push--current ()
-  "Return the state of pushes, or nil; a state of another version is dropped."
+  "Return the state of pushes, or nil; a state of another version is dropped.
+Its timers are cancelled, as the remote layer starting anew makes a
+state again (see `drover-remote-push-start')."
   (when drover-remote-push--state
     (if (drover-layout-current-p drover-remote-push--state 'drover-remote-push--state)
         drover-remote-push--state
+      (drover-remote-push--cancel drover-remote-push--state)
       (setq drover-remote-push--state nil)
       (drover-stale-layout "the state of pushes")
       nil)))
+
+(defun drover-remote-push--cancel (state)
+  "Cancel the timers of STATE, a state of pushes, of this version or another.
+One another version of drover made is read by the names of its slots
+\(see `drover-layout-carried')."
+  (when-let* ((state (drover-layout-carried state 'drover-remote-push--state
+                                            #'drover-remote-push--state-make)))
+    (dolist (timer (list (drover-remote-push--state-timer state) (drover-remote-push--state-idle state)))
+      (when (timerp timer) (cancel-timer timer)))))
 
 (defun drover-remote-push-available-p ()
   "Return non-nil when this host can push: AES-256-GCM through gnutls, and curl.
@@ -1075,10 +1091,7 @@ does, rather than of sessions not reported yet."
 
 (defun drover-remote-push-stop ()
   "Stop pushing; the phones registered stay on disk."
-  (when-let* ((state drover-remote-push--state))
-    (when (drover-layout-current-p state 'drover-remote-push--state)
-      (dolist (timer (list (drover-remote-push--state-timer state) (drover-remote-push--state-idle state)))
-        (when timer (cancel-timer timer)))))
+  (drover-remote-push--cancel drover-remote-push--state)
   (remove-hook 'drover-changed-hook #'drover-remote-push-changed)
   (remove-hook 'drover-budget-changed-hook #'drover-remote-push-budgets-changed)
   (setq drover-remote-push--state nil))

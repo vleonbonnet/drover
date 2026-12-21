@@ -3655,6 +3655,10 @@ its colour, group sessions by task (=g) and filter them by project
   (when (fboundp 'drover-view-settings-changed)
     (drover-view-settings-changed)))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode sets up what lists read again.
+(put 'drover-task-mode 'restart-on-reload t)
+
 ;; Loaded once peers were told this host's sessions, which told no task
 ;; then: they are told the tasks now.
 (when drover-task-changed-hook

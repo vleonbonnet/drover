@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 51
+(defconst drover-core-generation 52
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -621,14 +621,23 @@ then those it does not name, by name."
   "The slots of drover's structures as defined last, as (SLOTS . STAMP), by type.
 STAMP is a new object whenever the slots of the type change.")
 
+(defvar drover--past-layouts (make-hash-table :test #'eq :weakness 'key)
+  "The slots of drover's structures as defined before, by the STAMP they had.
+Kept while a structure made then holds STAMP, so that it can be carried
+over (see `drover-layout-carry').")
+
 (defun drover-note-layout (&rest types)
   "Note the layouts of TYPES, drover's structures, as just defined.
 Files call it after their definitions: a type whose slots differ from
 those noted before, as after loading another version of drover, gets a
-new stamp, so that structures made of it before are known as stale."
+new stamp, so that structures made of it before are known as stale.
+The slots it had are kept by its former stamp."
   (dolist (type types)
-    (let ((slots (mapcar #'car (cl-struct-slot-info type))))
-      (unless (equal slots (car (gethash type drover--layouts)))
+    (let ((slots (mapcar #'car (cl-struct-slot-info type)))
+          (before (gethash type drover--layouts)))
+      (unless (equal slots (car before))
+        (when before
+          (puthash (cdr before) (car before) drover--past-layouts))
         (puthash type (cons slots (list type)) drover--layouts)))))
 
 (defun drover-layout (&rest types)
@@ -668,6 +677,60 @@ message is shown at most once per `drover-error-interval' seconds for
 one WHAT."
   (when (drover--report-due-p (cons 'layout what))
     (message "Drover: %s made by another version of drover, made anew" what)))
+
+;; What drover keeps that it cannot make again, connections to other
+;; hosts and their timers, notifications shown, is carried over rather
+;; than dropped: read by the names of its slots, which keep their
+;; meaning for as long as they keep their name.
+
+(defun drover-layout-slots (layout type)
+  "Return the slots of TYPE in LAYOUT, as `drover-layout' made it, or nil.
+They are the names of its slots in the order its structures hold them,
+`cl-tag-slot' first, now or as defined before (see
+`drover--past-layouts'); nil when LAYOUT does not tell TYPE, or tells a
+layout no longer known."
+  (when-let* (((proper-list-p layout))
+              (entry (assq type layout))
+              (stamp (cdr-safe entry)))
+    (let ((now (gethash type drover--layouts)))
+      (if (eq stamp (cdr now))
+          (car now)
+        (gethash stamp drover--past-layouts)))))
+
+(defun drover-layout-carry (object type layout new)
+  "Return NEW holding the values of OBJECT's slots of the same names, or nil.
+OBJECT is a structure of TYPE made in LAYOUT, as `drover-layout' made it
+then, by this version of drover or another; NEW one of TYPE as defined
+now, made anew.  The slots OBJECT lacks keep NEW's values, those NEW
+lacks are dropped, and NEW keeps its stamp.  Nil when LAYOUT does not
+tell TYPE's slots then (see `drover-layout-slots'), or OBJECT is not a
+structure of them.  Structures OBJECT holds are not carried: their
+holder carries them, from the same LAYOUT."
+  (when-let* ((slots (drover-layout-slots layout type))
+              ((recordp object))
+              ((eq (type-of object) type))
+              ((length= object (length slots))))
+    (let ((now (car (gethash type drover--layouts)))
+          (index 0))
+      (dolist (slot slots)
+        (unless (memq slot '(cl-tag-slot stamp))
+          (when-let* ((position (seq-position now slot)))
+            (aset new position (aref object index))))
+        (setq index (1+ index))))
+    new))
+
+(defun drover-layout-carried (object type make)
+  "Return OBJECT, a structure of TYPE with a stamp, as TYPE is defined now.
+OBJECT itself when current; made by another version of drover, the
+structure MAKE returns, called with no argument, holding OBJECT's values
+\(see `drover-layout-carry'); nil when that version's layout is not known,
+or OBJECT is nil.  A structure carried over shares what OBJECT held:
+timers whose functions lead to OBJECT, its caller cancels and arms anew."
+  (cond
+   ((null object) nil)
+   ((drover-layout-current-p object type) object)
+   ((and (recordp object) (length> object 1))
+    (drover-layout-carry object type (aref object 1) (funcall make)))))
 
 ;;;; Links
 

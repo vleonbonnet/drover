@@ -89,6 +89,11 @@ Emacs exit."
 ;; it unpacks its runtime in the temporary directory.
 (setopt opencode-command "drover-test-no-opencode")
 
+;; Nor reach the user's OpenCode service, which its registration names:
+;; a request no test stubs finds no service there, and starts none.
+(setopt opencode-service-registration-file
+        (expand-file-name "service.json" (drover-test-temporary-file "drover-test-opencode" t)))
+
 ;; Nor ask a model how a repository works, but in the tests stubbing one.
 (defvar drover-repo-generate-function)
 (defvar drover-stall--unwatched)

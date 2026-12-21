@@ -607,6 +607,60 @@ collection then would empty the table under Emacs's printer."
       (drover-note-layout 'drover--index)
       (should (drover-layout-current-p drover--index 'drover--index)))))
 
+(cl-defstruct (drover-robustness-test--kept (:constructor drover-robustness-test--kept-make)
+                                            (:copier nil))
+  "A structure drover keeps, for the tests of carrying it over."
+  (stamp (drover-layout 'drover-robustness-test--kept))
+  (name nil)
+  (timer nil)
+  (table (make-hash-table :test #'equal)))
+
+(drover-note-layout 'drover-robustness-test--kept)
+
+(ert-deftest drover-robustness-test-carried-by-name ()
+  "A structure another version of drover made is carried over by the names of its slots.
+Those it lacks are as made anew, those of its own dropped; one of a
+layout not known, or not of its layout, is not carried."
+  (let ((drover--layouts (copy-hash-table drover--layouts))
+        (drover--past-layouts (make-hash-table :test #'eq :weakness 'key))
+        (timer (run-at-time 3600 nil #'ignore)))
+    (unwind-protect
+        (progn
+          ;; As a drover whose structure held `gone' and no `table',
+          ;; `timer' before `name', defined it.
+          (puthash 'drover-robustness-test--kept
+                   (cons '(cl-tag-slot stamp timer gone name) (list 'drover-robustness-test--kept))
+                   drover--layouts)
+          (let ((old (record 'drover-robustness-test--kept (drover-layout 'drover-robustness-test--kept)
+                             timer 'gone "kept"))
+                (make #'drover-robustness-test--kept-make))
+            (should (eq (drover-layout-carried old 'drover-robustness-test--kept make) old))
+            ;; This drover's file loaded anew.
+            (drover-note-layout 'drover-robustness-test--kept)
+            (should-not (drover-layout-current-p old 'drover-robustness-test--kept))
+            (let ((carried (drover-layout-carried old 'drover-robustness-test--kept make)))
+              (should (drover-layout-current-p carried 'drover-robustness-test--kept))
+              (should (equal (drover-robustness-test--kept-name carried) "kept"))
+              (should (eq (drover-robustness-test--kept-timer carried) timer))
+              (should (hash-table-p (drover-robustness-test--kept-table carried)))
+              (should (eq (drover-layout-carried carried 'drover-robustness-test--kept make) carried)))
+            ;; Noted again, the layout it was made in stays known.
+            (drover-note-layout 'drover-robustness-test--kept)
+            (should (drover-layout-carried old 'drover-robustness-test--kept make))
+            ;; Not as long as its layout tells: not carried.
+            (should-not (drover-layout-carried (record 'drover-robustness-test--kept (aref old 1) timer)
+                                               'drover-robustness-test--kept make))
+            ;; Of a layout never noted, or of none.
+            (should-not (drover-layout-carried (record 'drover-robustness-test--kept
+                                                       (list (cons 'drover-robustness-test--kept
+                                                                   (list 'drover-robustness-test--kept)))
+                                                       timer 'gone "kept")
+                                               'drover-robustness-test--kept make))
+            (should-not (drover-layout-carried (record 'drover-robustness-test--kept 'older timer 'gone "kept")
+                                               'drover-robustness-test--kept make))
+            (should-not (drover-layout-carried nil 'drover-robustness-test--kept make))))
+      (cancel-timer timer))))
+
 (ert-deftest drover-robustness-test-old-list-model ()
   "A list drawn by drover before its stamp is drawn whole, once told."
   (drover-list-test-with (list (drover-test-session "a" :status 'working)
