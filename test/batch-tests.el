@@ -35,6 +35,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'seq)
 
 (defvar batch-tests-file nil
   "The test file whose tests run, or nil for every test loaded.")
@@ -149,10 +150,28 @@ share exits when that list names a test no file defines."
               (ert--stats-tests stats)
               (ert--stats-test-results stats))))
 
+(defvar batch-tests-check-functions nil
+  "Functions called once the tests ran, each returning what went wrong, or nil.
+What one returns, a string, is printed, and fails the run as an
+unexpected result does: for what no test's assertion sees, as a request
+a timer sent between two tests.")
+
+(defun batch-tests-checks ()
+  "Run `batch-tests-check-functions', print what they found, and return it."
+  (let ((found (seq-keep (lambda (function)
+                           (condition-case err
+                               (funcall function)
+                             (error (format "%s failed: %s" function (error-message-string err)))))
+                         batch-tests-check-functions)))
+    (dolist (text found)
+      (message "\n%s" text))
+    found))
+
 (defun batch-tests-run ()
   "Run the tests `batch-tests-selector' selects, and exit.
-The exit status is 0 when every result was as expected, 1 when some
-was not, and 2 when running the tests failed."
+The exit status is 0 when every result was as expected and no function
+of `batch-tests-check-functions' found anything wrong, 1 when one did or
+a result was not as expected, and 2 when running the tests failed."
   (unless noninteractive
     (user-error "This function is only for use in batch mode"))
   (let* ((cache (getenv "BATCH_TESTS_ELN"))
@@ -187,7 +206,8 @@ was not, and 2 when running the tests failed."
               (insert (format "%.3f\n" (float-time (get-internal-run-time))))))
           (when temporary
             (ignore-errors (delete-directory eln t)))
-          (kill-emacs (if (zerop (ert-stats-completed-unexpected stats)) 0 1)))
+          (let ((found (batch-tests-checks)))
+            (kill-emacs (if (and (zerop (ert-stats-completed-unexpected stats)) (null found)) 0 1))))
       (unwind-protect
           (progn
             (message "Error running tests")

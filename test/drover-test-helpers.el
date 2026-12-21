@@ -41,6 +41,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'url-parse)
 (require 'drover)
 (require 'drover-model)
 (require 'drover-claude-code)
@@ -93,6 +94,87 @@ Emacs exit."
 ;; a request no test stubs finds no service there, and starts none.
 (setopt opencode-service-registration-file
         (expand-file-name "service.json" (drover-test-temporary-file "drover-test-opencode" t)))
+
+;; Nor let an Emacs a test starts find it, such as an agent of the
+;; remote layer's tests: opencode.el looks for it under XDG_STATE_HOME.
+(setenv "XDG_STATE_HOME" (drover-test-temporary-file "drover-test-xdg-state" t))
+
+;; Nor send a request to a service no test started, wherever it learnt
+;; of one.  The services of tests register in files under the temporary
+;; directory: a request going elsewhere is refused, and noted with the
+;; test that sent it, which fails the run once its tests ran (see
+;; `batch-tests-check-functions').  The user's service received such
+;; requests, from a test no stub covered.
+
+(defconst drover-test--temporary-directory (file-truename temporary-file-directory)
+  "The temporary directory, under which the services of tests register.")
+
+(defvar drover-test-services nil
+  "The URLs of the services of tests, as opencode.el read their registrations.")
+
+(defvar drover-test-strays nil
+  "What tests did with services no test started, newest first.
+Each is a string telling what, in which test, and its backtrace.")
+
+(defconst drover-test-stray-backtrace-lines 40
+  "Lines of a backtrace telling where a stray request went from.")
+
+(defun drover-test--stray (what)
+  "Note that a test WHAT, of a service no test started."
+  (let ((lines (split-string (with-output-to-string (backtrace)) "\n")))
+    (push (format "%s, in %s:\n%s" what
+                  (if-let* ((test (ert-running-test))) (ert-test-name test) "no test")
+                  (string-join (seq-take lines drover-test-stray-backtrace-lines) "\n"))
+          drover-test-strays)))
+
+(defun drover-test--registration (read)
+  "Call READ, reading a test's registration file, and note the URL it names.
+Read nothing, and return nil, for a file outside the temporary directory:
+it tells a service no test started.  An advice of
+`opencode-service-read-registration'."
+  (let ((file (opencode-service-registration-file)))
+    (if (not (file-in-directory-p (file-truename file) drover-test--temporary-directory))
+        (progn (drover-test--stray (format "read the service registration %s" file))
+               nil)
+      (let ((registration (funcall read)))
+        (when-let* ((url (plist-get registration :url)))
+          (cl-pushnew url drover-test-services :test #'equal))
+        registration))))
+
+(defun drover-test--service-p (url)
+  "Return non-nil when URL is of a service of the tests.
+That of a peer, through its relay, or one a registration of the tests
+names, the same scheme, host and port."
+  (let ((parsed (url-generic-parse-url url)))
+    (or (equal (url-type parsed) "relay")
+        (seq-some (lambda (service)
+                    (let ((known (url-generic-parse-url service)))
+                      (and (equal (url-type known) (url-type parsed))
+                           (equal (url-host known) (url-host parsed))
+                           (eql (url-port known) (url-port parsed)))))
+                  drover-test-services))))
+
+(defun drover-test--request (method url &rest _)
+  "Refuse METHOD of URL when URL is not of a service of the tests.
+An advice of `opencode-transport-request'."
+  (unless (drover-test--service-p url)
+    (drover-test--stray (format "sent %s %s" (upcase (symbol-name method)) url))
+    (error "A test sent %s %s to a service no test started" method url)))
+
+(defun drover-test--strays-check ()
+  "Return what tests did with services no test started, or nil.
+One of `batch-tests-check-functions'."
+  (when drover-test-strays
+    (format "Tests reached services no test started, %d time%s:\n\n%s"
+            (length drover-test-strays) (if (cdr drover-test-strays) "s" "")
+            (string-join (reverse drover-test-strays) "\n\n"))))
+
+(with-eval-after-load 'opencode-service
+  (advice-add 'opencode-service-read-registration :around #'drover-test--registration))
+(with-eval-after-load 'opencode-transport
+  (advice-add 'opencode-transport-request :before #'drover-test--request))
+(defvar batch-tests-check-functions)
+(add-hook 'batch-tests-check-functions #'drover-test--strays-check)
 
 ;; Nor ask a model how a repository works, but in the tests stubbing one.
 (defvar drover-repo-generate-function)
