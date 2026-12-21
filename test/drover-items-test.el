@@ -2181,7 +2181,7 @@ drover lists no more opens by its conversation."
           (should (equal (car (last (drover-items-test-lines))) "o > 307 One more piece. ·")))))))
 
 (ert-deftest drover-items-test-work-through ()
-  "U in the side list has the session shown list its items, then work through them."
+  "t in the side list has the session shown list its items, then work through them."
   (drover-items-test-with-view
     (with-current-buffer (drover-items-test-view)
       (should (eq (keymap-lookup nil "t") #'drover-items-work-through))
@@ -2192,6 +2192,96 @@ drover lists no more opens by its conversation."
           (call-interactively #'drover-items-work-through))
         (should (equal chained (list (list shown '("/threads" "/turns")))))))
     (should (eq (keymap-lookup drover-session-map "t") #'drover-items-work-through))))
+
+(ert-deftest drover-items-test-work-through-buries ()
+  "t from the side list hands the session its turn once its chain is queued.
+Its buffer is buried as its auto-bury says, as a prompt sent buries it,
+and the side list stays."
+  (dolist (auto-bury '(t nil))
+    (drover-items-test-with-view
+      (let* ((drover-bury-handed-off t)
+             (handed nil)
+             (drover-handed-off-functions
+              (list (lambda (session _buffers how origin)
+                      (push (list (drover-session-id session) how origin) handed))))
+             (main (selected-window))
+             (before (get-buffer-create "*before working through*")))
+        (unwind-protect
+            (progn
+              (switch-to-buffer before)
+              (switch-to-buffer drover-handoff-test-buffer)
+              (drover-set-auto-bury (drover-find 'fake "s1") auto-bury)
+              (let ((side (drover-items-test-view)))
+                (call-interactively #'drover-items-work-through)
+                (should (equal (drover-handoff-test-take) "/threads"))
+                (should (drover-handoff-test-wait (lambda () handed) 2))
+                (should (equal handed '(("s1" prompt drover))))
+                (should (eq (window-buffer main) (if auto-bury before drover-handoff-test-buffer)))
+                (should (eq (window-buffer (drover-items--side-window)) side))))
+          (kill-buffer before))))))
+
+(ert-deftest drover-items-test-work-through-keeps-waiting ()
+  "t buries nothing while the session or a subagent of it waits for the user.
+The chain waits behind the request, which stays in sight.  A chain
+refused, here or by the session's host, buries nothing either; one its
+host accepts gives the session its turn back."
+  (drover-handoff-test-with
+    (let* ((drover-bury-handed-off t)
+           (handed nil)
+           (drover-handed-off-functions
+            (list (lambda (session _buffers how _origin) (push (cons (drover-session-id session) how) handed))))
+           (threads (lambda ()
+                      (seq-count (lambda (job) (equal (plist-get job :prompt) "/threads")) (drover-schedule--jobs)))))
+      (cl-flet ((work-through (&optional refused)
+                  (setq handed nil)
+                  (if refused
+                      (should-error (call-interactively #'drover-items-work-through) :type 'user-error)
+                    (call-interactively #'drover-items-work-through))
+                  ;; Long enough for a handoff noted to be told, and its buffer buried.
+                  (drover-handoff-test-wait (lambda () handed) 0.2)))
+        (save-window-excursion
+          (switch-to-buffer drover-handoff-test-buffer)
+          (drover-handoff-test-session :status 'waiting :requests '((:kind question :summary "Which?")))
+          (work-through)
+          (should (= (funcall threads) 1))
+          (should-not handed)
+          (should (eq (window-buffer) drover-handoff-test-buffer))
+          ;; A subagent asks, answered from its parent's buffer.
+          (setq drover-test-sessions
+                (list (drover-test-session "s1" :status 'working :engine 'handfake :engine-id "conv-1"
+                                           :directory temporary-file-directory)
+                      (drover-test-session "s2" :status 'waiting :parent "s1"
+                                           :requests '((:kind permission :summary "rm -rf build"))
+                                           :engine 'handfake :engine-id "conv-2"
+                                           :directory temporary-file-directory)))
+          (drover-backend-changed 'fake)
+          (drover-changed-now)
+          (should (equal (drover-session-id (drover-session-to-answer (drover-find 'fake "s1"))) "s2"))
+          (work-through)
+          (should (= (funcall threads) 2))
+          (should-not handed)
+          (should (eq (window-buffer) drover-handoff-test-buffer))
+          (drover-handoff-test-session :status 'working)
+          (cl-letf (((symbol-function 'drover-schedule-chain) (lambda (&rest _) (user-error "Refused"))))
+            (work-through t))
+          (should-not handed)
+          (should (eq (window-buffer) drover-handoff-test-buffer))
+          ;; Of another host, as its host answers.
+          (drover-handoff-test-session :status 'working :host "core")
+          (cl-letf (((symbol-function 'drover-remote-schedule-target)
+                     (lambda (session) (list :host "core" :session session :title "Session s1")))
+                    ((symbol-function 'drover-remote-schedule-now)
+                     (lambda (&rest _) (user-error "Session s1: core grants read access only"))))
+            (work-through t)
+            (should-not handed)
+            (should (eq (window-buffer) drover-handoff-test-buffer)))
+          (cl-letf (((symbol-function 'drover-remote-schedule-target)
+                     (lambda (session) (list :host "core" :session session :title "Session s1")))
+                    ((symbol-function 'drover-remote-schedule-now)
+                     (lambda (_session _when text &rest _) (list :host "core" :title "Session s1" :prompt text))))
+            (work-through))
+          (should (equal handed '(("s1" . prompt))))
+          (should-not (eq (window-buffer) drover-handoff-test-buffer)))))))
 
 (ert-deftest drover-items-test-moves-and-choices ()
   "Keys move between items; left and right change where one goes, a subagent among the places."

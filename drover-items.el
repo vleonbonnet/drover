@@ -3278,9 +3278,26 @@ starts ended, whatever the session showed meanwhile, so that the side
 list shows the items between the two.  Both are scheduled prompts (see
 `drover-schedule-chain'): listed in the queue, kept through a restart
 of Emacs, and sent out of every window.  A session of another host has
-its host keep and send them."
+its host keep and send them.  Once the chain is queued, here or by
+SESSION's host, SESSION has its turn back, as a prompt sent gives it
+\(see `drover-handed-off-functions'), its buffer buried as auto-bury
+says: unless SESSION or a subagent of it waits for the user's answer,
+which the chain waits behind too."
   (interactive (list (drover-session-at-point)))
-  (drover-schedule-chain session drover-items-work-through-prompts))
+  (let ((waits (drover-items--waits-on-user-p session)))
+    (drover-schedule-chain session drover-items-work-through-prompts)
+    (unless waits
+      (drover-note-handed-off session 'prompt 'drover))))
+
+(defun drover-items--waits-on-user-p (session)
+  "Return non-nil when SESSION, or a subagent of it, waits for the user's answer.
+SESSION's turn waits for the user (see `drover-session-turn-status'), or
+a session of its tree has a request to answer (see
+`drover-session-to-answer')."
+  (and session
+       (or (eq (drover-session-turn-status session) 'waiting)
+           (drover-session-to-answer session))
+       t))
 
 ;;;; Applying
 
