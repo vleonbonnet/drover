@@ -269,6 +269,67 @@ Its record tells it as the watch of stalls gives it, not run here."
     (drover-notify-mode -1)
     (should (equal drover-notify-test--removed '("drover:fake:b" "drover:fake:a")))))
 
+(ert-deftest drover-notify-test-on-again ()
+  "Turned on while on, as reloading drover does, the mode keeps what it told, and follows on."
+  (should (get 'drover-notify-mode 'restart-on-reload))
+  (drover-notify-test-with (list (drover-test-session "a" :status 'working))
+    (drover-notify-test--on "a")
+    (drover-notify-test--change (list (drover-test-session "a" :status 'done :since (float-time))))
+    (should (equal (drover-notify-test--told-ids) '("a")))
+    (drover-notify-mode 1)
+    (drover-notify-test--settle)
+    (should-not drover-notify-test--removed)
+    (should (length= drover-notify-test--told 1))
+    ;; Seen: removed, as before.
+    (drover-notify-test--change (list (drover-test-session "a" :status 'idle)))
+    (should (equal drover-notify-test--removed '("drover:fake:a")))))
+
+(ert-deftest drover-notify-test-state-of-other-layout ()
+  "A state another version of drover made is carried over, what it told kept and its timers armed anew.
+As drover's files loaded anew while the mode runs leave it: what is
+due is told still, through a timer of the state carried, that of the
+state before cancelled."
+  (let ((drover--layouts (copy-hash-table drover--layouts))
+        (drover--past-layouts (make-hash-table :test #'eq :weakness 'key)))
+    (drover-notify-test-with (list (drover-test-session "a" :status 'working)
+                                   (drover-test-session "b" :status 'working))
+      (drover-notify-test--on "a")
+      (drover-notify-test--on "b")
+      (drover-notify-test--change (list (drover-test-session "a" :status 'done :since (float-time))
+                                        (drover-test-session "b" :status 'working)))
+      (should (equal (drover-notify-test--told-ids) '("a")))
+      (let ((drover-notify-delay 0.2))
+        (drover-notify-test--change (list (drover-test-session "a" :status 'done :since (float-time))
+                                          (drover-test-session "b" :status 'done :since (float-time)))))
+      (let* ((type 'drover-notify--state)
+             (now (mapcar #'car (cl-struct-slot-info type)))
+             ;; As a drover whose state held a slot more defined it.
+             (older (append (seq-take now 2) '(older) (nthcdr 2 now)))
+             (state drover-notify--state)
+             (timer (drover-notify--state-timer state)))
+        (should (memq timer timer-list))
+        (puthash type (cons older (list type)) drover--layouts)
+        (setq drover-notify--state
+              (apply #'record type (mapcar (lambda (slot)
+                                             (cond ((eq slot 'stamp) (drover-layout type))
+                                                   ((seq-position now slot) (aref state (seq-position now slot)))
+                                                   (t slot)))
+                                           (cdr older))))
+        ;; This drover's file loaded anew.
+        (drover-note-layout type)
+        (should-not (drover-layout-current-p drover-notify--state type))
+        (drover-notify-mode 1)
+        (should (drover-layout-current-p drover-notify--state type))
+        (should-not (memq timer timer-list))
+        (should (memq (drover-notify--state-timer drover-notify--state) timer-list))
+        (sleep-for 0.3)
+        (drover-notify-test--settle)
+        (should (equal (drover-notify-test--told-ids) '("a" "b")))
+        (should-not drover-notify-test--removed)
+        ;; Turned off, it removes what the state before told too.
+        (drover-notify-mode -1)
+        (should (equal (sort drover-notify-test--removed #'string<) '("drover:fake:a" "drover:fake:b")))))))
+
 (defvar drover-notify-test--peer nil
   "The sessions of the fake proxy of the host \"core\".")
 

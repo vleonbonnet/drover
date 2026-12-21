@@ -459,6 +459,10 @@ dollars.  What a subscription included shows in its tooltip alone."
     (remove-hook 'drover-usage-changed-hook #'drover-usage--mode-line-follow)
     (global-status-remove 'drover-usage)))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode shows the cost anew, its entry kept.
+(put 'drover-usage-mode-line-mode 'restart-on-reload t)
+
 ;; A drover older than the global status showed the cost in
 ;; `global-mode-string', which the global status hides: show it as an entry.
 (when (bound-and-true-p drover-usage-mode-line-mode)

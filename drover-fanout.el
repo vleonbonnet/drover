@@ -2632,6 +2632,10 @@ See `drover-fanout'."
   (when (fboundp 'drover-view-settings-changed)
     (drover-view-settings-changed)))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode follows the attempts on, read once.
+(put 'drover-fanout-mode 'restart-on-reload t)
+
 (defun drover-fanout-mode-ensure ()
   "Turn `drover-fanout-mode' on, unless it is."
   (unless drover-fanout-mode

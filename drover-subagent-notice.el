@@ -260,12 +260,18 @@ Turning the mode off cancels the wakes due."
   :global t
   :group 'drover
   (remove-hook 'drover-changed-hook #'drover-subagent-notice--changed)
-  (mapc (lambda (entry) (cancel-timer (cdr entry))) drover-subagent-notice--timers)
-  (setq drover-subagent-notice--timers nil)
+  ;; On already, as after drover's files load anew, the wakes due stay.
+  (unless drover-subagent-notice-mode
+    (mapc (lambda (entry) (cancel-timer (cdr entry))) drover-subagent-notice--timers)
+    (setq drover-subagent-notice--timers nil))
   (when drover-subagent-notice-mode
     (add-hook 'drover-changed-hook #'drover-subagent-notice--changed)
     (drover-start)
     (drover-subagent-notice--follow t)))
+
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode follows anew, its wakes due kept.
+(put 'drover-subagent-notice-mode 'restart-on-reload t)
 
 (defun drover-subagent-notice-unload-function ()
   "Disable `drover-subagent-notice-mode' before unloading."

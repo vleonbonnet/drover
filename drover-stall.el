@@ -854,6 +854,10 @@ off for a conversation.  Turning the mode off takes the flags off."
     (let ((drover-changed-sessions t))
       (drover-stall--changed))))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode watches anew, what it judged kept.
+(put 'drover-stall-mode 'restart-on-reload t)
+
 (defun drover-stall-unload-function ()
   "Disable `drover-stall-mode' before unloading, and let records be."
   (drover-stall-mode -1)

@@ -1521,6 +1521,11 @@ Only the local service reads the file; each host names its own."
         (drover-cheap--title-schedule))
     (drover-cheap-title-apply (list :none "off"))))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode names the model anew; turned off, it would
+;; delete the file OpenCode reads.
+(put 'drover-cheap-title-mode 'restart-on-reload t)
+
 (defun drover-cheap-unload-function ()
   "Stop following the local service's integrations, and the requests of programs."
   (when (timerp drover-cheap--title-timer)

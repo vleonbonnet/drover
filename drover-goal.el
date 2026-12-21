@@ -1905,6 +1905,10 @@ The goals are read, those that ran before Emacs restarted paused; see
   (when (fboundp 'drover-view-settings-changed)
     (drover-view-settings-changed)))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode follows the goals on, read once.
+(put 'drover-goal-mode 'restart-on-reload t)
+
 (defun drover-goal-mode-ensure ()
   "Turn `drover-goal-mode' on, unless it is."
   (unless drover-goal-mode

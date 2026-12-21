@@ -1183,6 +1183,10 @@ show the summaries their host wrote."
   ;; Records are taken in again, with briefs or without.
   (drover-backend-changed))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode follows the sessions anew.
+(put 'drover-summary-mode 'restart-on-reload t)
+
 (defun drover-summary--kill-emacs ()
   "Keep the summaries as Emacs exits."
   (drover-with-reporting "keeping summaries"

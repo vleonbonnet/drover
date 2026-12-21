@@ -406,6 +406,10 @@ starts the backends."
     (drover-attention--end-round)
     (setq drover-attention--sessions nil)))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode counts anew, the round of `drover-next' kept.
+(put 'drover-attention-mode 'restart-on-reload t)
+
 ;;;; Visiting the next session
 
 (defun drover-attention--window ()

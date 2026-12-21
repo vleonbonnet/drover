@@ -614,6 +614,10 @@ budget is its owner's to tell."
       (require 'drover-remote-budget)
       (drover-remote-budget-follow-all))))
 
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode reads the budgets anew, its entry kept.
+(put 'drover-budget-mode 'restart-on-reload t)
+
 (defun drover-budget-unload-function ()
   "Disable `drover-budget-mode' before unloading."
   (drover-budget-mode -1)

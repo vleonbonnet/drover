@@ -55,7 +55,7 @@
 (require 'drover-core)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 52))
   (load "drover-core" nil t))
 
 (declare-function opencode-notify-os-native "opencode-notify" (notification))
@@ -133,13 +133,33 @@ A session you look at is not told: you see it already.")
   "What the notifications of sessions keep while `drover-notify-mode' is on.")
 
 (defun drover-notify--current ()
-  "Return the state of notifications, or nil; one of another version is dropped."
+  "Return the state of notifications, or nil.
+One another version of drover made, as drover's files loaded anew while
+the mode ran leave it, is carried over by the names of its slots (see
+`drover-layout-carried'), what it told kept and its timers armed anew;
+one whose layout is not known is dropped."
   (when drover-notify--state
     (if (drover-layout-current-p drover-notify--state 'drover-notify--state)
         drover-notify--state
-      (setq drover-notify--state nil)
-      (drover-stale-layout "the state of notifications")
-      nil)))
+      (let ((carried (drover-layout-carried drover-notify--state 'drover-notify--state
+                                            #'drover-notify--state-make)))
+        (setq drover-notify--state carried)
+        (if carried
+            (drover-notify--rearm carried)
+          (drover-stale-layout "the state of notifications"))
+        carried))))
+
+(defun drover-notify--rearm (state)
+  "Arm STATE's timers anew, carried over from a state another version made.
+Those it holds lead to that state, and are cancelled."
+  (dolist (timer (list (drover-notify--state-timer state) (drover-notify--state-gone-timer state)))
+    (when (timerp timer)
+      (cancel-timer timer)))
+  (setf (drover-notify--state-timer state) nil
+        (drover-notify--state-gone-timer state) nil)
+  (drover-notify--schedule state)
+  (when (> (hash-table-count (drover-notify--state-gone state)) 0)
+    (drover-notify--schedule-forget state)))
 
 ;;;; What needs you
 
@@ -403,23 +423,29 @@ chose to be notified of are told, a subagent with the top of its tree
 command past its timeout (see `drover-notify-told-p'); and of those, only
 what comes to need you after the choice and the mode, not what needed
 you before.  Enabling the mode starts the backends; disabling it
-removes what it told."
+removes what it told, which enabling it again while on keeps."
   :global t
   :group 'drover
-  (when-let* ((state (drover-notify--current)))
-    (dolist (timer (list (drover-notify--state-timer state) (drover-notify--state-gone-timer state)))
-      (when timer
-        (cancel-timer timer)))
-    (dolist (key (hash-table-keys (drover-notify--state-shown state)))
-      (drover-notify--remove state key)))
-  (setq drover-notify--state nil)
   (remove-hook 'drover-changed-hook #'drover-notify--changed)
-  (when drover-notify-mode
-    (let ((state (drover-notify--state-make :started (float-time))))
-      (setq drover-notify--state state)
-      (add-hook 'drover-changed-hook #'drover-notify--changed)
-      (drover-start)
-      (drover-notify--follow state t))))
+  (if drover-notify-mode
+      ;; On already, as after drover's files load anew, what it told stays.
+      (let ((state (or (drover-notify--current) (drover-notify--state-make :started (float-time)))))
+        (setq drover-notify--state state)
+        (add-hook 'drover-changed-hook #'drover-notify--changed)
+        (drover-start)
+        (drover-notify--follow state t))
+    (when-let* ((state (drover-notify--current)))
+      (dolist (timer (list (drover-notify--state-timer state) (drover-notify--state-gone-timer state)))
+        (when timer
+          (cancel-timer timer)))
+      (dolist (key (hash-table-keys (drover-notify--state-shown state)))
+        (drover-notify--remove state key)))
+    (setq drover-notify--state nil)))
+
+;; Package reloaders read it: turned on while on, as after drover's
+;; files load anew, the mode keeps what it told; turned off, it would
+;; remove its notifications.
+(put 'drover-notify-mode 'restart-on-reload t)
 
 (defun drover-notify-unload-function ()
   "Disable `drover-notify-mode' before unloading."

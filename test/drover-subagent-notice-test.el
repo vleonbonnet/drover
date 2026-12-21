@@ -269,5 +269,21 @@
      (list (drover-subagent-notice-test-parent) (drover-subagent-notice-test-child)))
     (should (length= (drover-subagent-notice-test-notices) 1))))
 
+(ert-deftest drover-subagent-notice-test-on-again-keeps-wakes ()
+  "Turned on while on, as reloading drover does, the mode keeps the wakes due; turned off, it cancels them."
+  (should (get 'drover-subagent-notice-mode 'restart-on-reload))
+  (drover-subagent-notice-test-with
+    (drover-subagent-notice-test-change
+     (list (drover-subagent-notice-test-parent) (drover-subagent-notice-test-child)))
+    (let ((timer (alist-get drover-subagent-notice-test-child-key drover-subagent-notice--timers nil nil #'equal)))
+      (should (memq timer timer-list))
+      (drover-subagent-notice-mode 1)
+      (should (equal drover-subagent-notice--timers (list (cons drover-subagent-notice-test-child-key timer))))
+      (should (memq timer timer-list))
+      (should (length= (drover-subagent-notice-test-notices) 1))
+      (drover-subagent-notice-mode -1)
+      (should-not drover-subagent-notice--timers)
+      (should-not (memq timer timer-list)))))
+
 (provide 'drover-subagent-notice-test)
 ;;; drover-subagent-notice-test.el ends here

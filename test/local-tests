@@ -1023,6 +1023,7 @@ drover-model-test-with-homes
 drover-notify-test-choice
 drover-notify-test-looking
 drover-notify-test-needing-shared
+drover-notify-test-on-again
 drover-notify-test-subagent
 drover-notify-test-unreadable-file
 drover-opencode-test-action-refused-alone
@@ -1380,6 +1381,7 @@ drover-review-test-sent-pruned
 drover-review-test-unreadable-store
 drover-robustness-test-bound-line-and-text
 drover-robustness-test-bound-question-body
+drover-robustness-test-carried-by-name
 drover-robustness-test-changes-keep-going
 drover-robustness-test-claude-huge-prompt
 drover-robustness-test-codex-huge-prompt
@@ -1549,6 +1551,7 @@ drover-subagent-notice-test-answered-before-wake
 drover-subagent-notice-test-idle-parent-woken-once
 drover-subagent-notice-test-no-wake-when-untimed
 drover-subagent-notice-test-notice-quotes-the-title
+drover-subagent-notice-test-on-again-keeps-wakes
 drover-subagent-notice-test-on-as-drover-starts
 drover-subagent-notice-test-parent-listed-later
 drover-subagent-notice-test-permission-left-alone

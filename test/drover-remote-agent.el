@@ -25,7 +25,7 @@
 ;; there too, and takes commands as requests on the channel
 ;; "drover-test" of any connection: make, change and remove sessions,
 ;; break streams, stop answering a while, dial back, tell what it holds,
-;; restart its remote layer.  It quits as told so, or once a file
+;; restart its remote layer, load drover's files anew as an update does.  It quits as told so, or once a file
 ;; DROVER_AGENT_DIR/quit appears, which it deletes, for a test whose
 ;; link to it is gone: on any system, it then exits as Emacs does, its
 ;; temporary files deleted.
@@ -823,6 +823,114 @@ of its own: a Slack permalink, or an email's mu4e link."
             (list (cons 'slack (sender "https://agent.slack.com/archives/C1/p%d"))
                   (cons 'email (sender "mu4e:msgid:%d@agent.example"))))))
 
+;;;; Updating drover in place
+
+(defvar drover-remote-agent--sentinels nil
+  "Timers the remote layer's state held, which a layer stopping it cancels.
+Put there by `drover-remote-agent--older', due in an hour.")
+
+(defvar drover-remote-agent--updated nil
+  "What the last update told, a plist, once it ended: see `drover-remote-agent--update'.")
+
+(defun drover-remote-agent--older-record (object type slots)
+  "Return OBJECT, a structure of TYPE, made anew of SLOTS, its values kept by name.
+SLOTS are the names of the slots, `cl-tag-slot' first, as another
+version of drover defined TYPE; a slot OBJECT lacks holds its name."
+  (let ((now (mapcar #'car (cl-struct-slot-info type))))
+    (apply #'record type (mapcar (lambda (slot)
+                                   (if-let* ((position (seq-position now slot)))
+                                       (aref object position)
+                                     slot))
+                                 (cdr slots)))))
+
+(defun drover-remote-agent--older ()
+  "Make the remote layer's state as a drover whose types hold a slot more made it.
+Each of the remote layer's types holds a slot `older' after its first,
+as that drover noted them; the state, its peers and subscriptions are
+made anew so, holding their values by name, as drover's files loaded
+anew find what the running version made.  Each holds a timer of its own
+besides, of `drover-remote-agent--sentinels', which the layer stopping
+it must cancel."
+  (let* ((types '(drover-remote--state drover-remote--peer drover-remote--sub))
+         (older (mapcar (lambda (type)
+                          (let ((now (mapcar #'car (cl-struct-slot-info type))))
+                            (cons type (append (seq-take now 2) '(older) (nthcdr 2 now)))))
+                        types))
+         (state drover-remote--state)
+         (peers (make-hash-table :test #'equal))
+         (subs (make-hash-table :test #'eq :weakness 'key))
+         (sentinel (lambda ()
+                     (car (push (run-at-time 3600 nil #'ignore) drover-remote-agent--sentinels)))))
+    (dolist (entry older)
+      (puthash (car entry) (cons (cdr entry) (list (car entry))) drover--layouts))
+    (maphash (lambda (name peer)
+               (setf (drover-remote--peer-flusher peer) (funcall sentinel))
+               (puthash name (drover-remote-agent--older-record peer 'drover-remote--peer
+                                                                (alist-get 'drover-remote--peer older))
+                        peers))
+             (drover-remote--state-peers state))
+    (maphash (lambda (connection sub)
+               (setf (drover-remote--sub-timer sub) (funcall sentinel))
+               (puthash connection (drover-remote-agent--older-record sub 'drover-remote--sub
+                                                                      (alist-get 'drover-remote--sub older))
+                        subs))
+             (drover-remote--state-subs state))
+    (setf (drover-remote--state-watch state) (funcall sentinel)
+          (drover-remote--state-peers state) peers
+          (drover-remote--state-subs state) subs
+          (drover-remote--state-stamp state) (drover-layout 'drover-remote--state 'drover-remote--peer
+                                                            'drover-remote--sub 'drover-session))
+    (setq drover-remote--state (drover-remote-agent--older-record state 'drover-remote--state
+                                                                  (alist-get 'drover-remote--state older)))))
+
+(defun drover-remote-agent--update (older)
+  "Load drover's files anew, as a package manager updating it in Emacs does.
+The active modes named after drover's features whose symbols tell
+`restart-on-reload' stay on and are turned on again after, the others
+are turned off before and on after; the features are forgotten, then
+required again, the oldest first.  With OLDER, the remote layer's state
+is as a drover of other layouts made it once those modes are off (see
+`drover-remote-agent--older').  `drover-remote-agent--updated' then
+tells the modes kept on, those turned off and the files loaded, or the
+error the update ended with."
+  (let* ((directory (file-name-directory (locate-library "drover-core")))
+         (drover (seq-filter (lambda (feature)
+                               (when-let* ((file (locate-library (symbol-name feature))))
+                                 (and (string-prefix-p "drover" (symbol-name feature))
+                                      (file-equal-p (file-name-directory file) directory))))
+                             features))
+         (modes (seq-filter (lambda (mode) (and (boundp mode) (symbol-value mode)))
+                            (mapcar (lambda (feature) (intern (format "%s-mode" feature))) drover)))
+         (kept (seq-filter (lambda (mode) (get mode 'restart-on-reload)) modes))
+         (off (seq-difference modes kept)))
+    (condition-case err
+        (progn
+          (dolist (mode off)
+            (funcall mode -1))
+          (when older
+            (drover-remote-agent--older))
+          (setq features (seq-difference features drover))
+          (dolist (feature (reverse drover))
+            (unless (featurep feature)
+              (require feature)))
+          (dolist (mode modes)
+            (funcall mode 1))
+          (setq drover-remote-agent--updated
+                (list :kept (vconcat (mapcar #'symbol-name kept))
+                      :off (vconcat (mapcar #'symbol-name off))
+                      :loaded (length drover))))
+      (error (setq drover-remote-agent--updated (list :error (drover-error-message err)))))))
+
+(defun drover-remote-agent--leftovers ()
+  "Tell what the remote layer may have left: its live connections, and timers.
+A plist of :connections, the spyglass connections live or trying to
+be, :live, those live, and :sentinels, the timers of
+`drover-remote-agent--sentinels' still due."
+  (list :connections (length (seq-remove (lambda (connection) (eq (spyglass-connection-state connection) 'closed))
+                                         (spyglass-connections)))
+        :live (seq-count #'spyglass-connection-live-p (spyglass-connections))
+        :sentinels (seq-count (lambda (timer) (memq timer timer-list)) drover-remote-agent--sentinels)))
+
 (defun drover-remote-agent--command (_connection message reply)
   "Run MESSAGE, a command, and answer through REPLY."
   (setq drover-remote-agent--last-command (float-time))
@@ -1456,6 +1564,18 @@ of its own: a Slack permalink, or an email's mu4e link."
        (setf (drover-remote--state-stamp drover-remote--state) 'older)
        (funcall reply (list :ok t))
        (run-at-time 0.05 nil (lambda () (drover-remote--current))))
+      ("update"
+       ;; Drover's files loaded anew, as a package manager updates it in
+       ;; a running Emacs; with OLDER, over a state of other layouts.
+       (setq drover-remote-agent--updated nil)
+       (funcall reply (list :ok t))
+       (let ((older (eq (plist-get args :older) t)))
+         (run-at-time 0.05 nil (lambda () (drover-remote-agent--update older)))))
+      ("updated"
+       ;; What the last update told, nil until it ended, and what the
+       ;; remote layer left.
+       (funcall reply (append (or drover-remote-agent--updated (list :running t))
+                              (drover-remote-agent--leftovers))))
       ("titles"
        (funcall reply (list :titles (vconcat (mapcar (lambda (id)
                                                        (let ((s (gethash id drover-remote-agent--sessions)))
