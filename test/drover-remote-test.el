@@ -139,9 +139,7 @@ PEERS is a comma-separated list of the names of hosts it knows."
                    :command (list "sh" "-c"
                                   (concat "trap '' PIPE; exec timeout 300 "
                                           (mapconcat #'shell-quote-argument
-                                                     (append (list (expand-file-name invocation-name
-                                                                                     invocation-directory)
-                                                                   "-Q" "--batch")
+                                                     (append (drover-test-emacs-command)
                                                              (drover-remote-test--load-path)
                                                              (list "--eval" "(setq load-prefer-newer t)"
                                                                    "-l" "drover-remote-agent"

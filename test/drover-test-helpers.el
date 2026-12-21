@@ -176,6 +176,17 @@ One of `batch-tests-check-functions'."
 (defvar batch-tests-check-functions)
 (add-hook 'batch-tests-check-functions #'drover-test--strays-check)
 
+(defun drover-test-emacs-command (&rest arguments)
+  "Return the command of a batch Emacs given ARGUMENTS, as a test starts one.
+It runs this Emacs's own program, with -Q and --batch, and the cache of
+native code this Emacs uses, never the user's: drover's files load from
+where the user's Emacs may load them, and Emacs would run what that
+Emacs compiled of them (see ELN_CACHE in the Makefile)."
+  (append (list (expand-file-name invocation-name invocation-directory) "-Q" "--batch")
+          (and (featurep 'native-compile)
+               (list "--eval" (format "%S" `(startup-redirect-eln-cache ,(car native-comp-eln-load-path)))))
+          arguments))
+
 ;; Nor ask a model how a repository works, but in the tests stubbing one.
 (defvar drover-repo-generate-function)
 (defvar drover-stall--unwatched)
