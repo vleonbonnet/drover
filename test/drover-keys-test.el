@@ -1789,7 +1789,7 @@ title.  The menus took 18 and 14 lines in a list at 160 and 240
 columns, 17 and 13 in a prompt buffer and in another buffer, the View
 menu 8.  A prompt buffer with a list in sight
 shows the List group's entry opening sessions by number, a line more
-at 160 columns.  Work through, U, made the Conversation group a line
+at 160 columns.  Work through, t, made the Conversation group a line
 longer, and the menus at 160 columns a line longer, 17 lines in a list
 and 19 in a prompt buffer with a list in sight: every column was
 full.")
