@@ -441,7 +441,7 @@ The function of `drover-brief-function'."
       (let ((made (gethash record drover-summary--copies)))
         (if (eq (car made) entry)
             (cdr made)
-          (let ((copy (copy-sequence record)))
+          (let ((copy (drover-copy-record record)))
             (setf (drover-session-brief copy) (plist-get entry :line)
                   (drover-session-brief-recap copy) (plist-get entry :recap)
                   (drover-session-brief-session copy) (plist-get entry :session))

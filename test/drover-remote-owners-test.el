@@ -146,7 +146,7 @@ of the fake engine, which links name here, and take prompts."
   "Have this host's sessions run AGENTS, an alist (ID . AGENT), from now on."
   (setq drover-test-sessions
         (mapcar (lambda (session)
-                  (let ((copy (copy-sequence session)))
+                  (let ((copy (drover-copy-record session)))
                     (setf (drover-session-agent copy) (cdr (assoc (drover-session-id session) agents)))
                     copy))
                 drover-test-sessions))

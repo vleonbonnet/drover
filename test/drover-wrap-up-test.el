@@ -144,7 +144,7 @@ confirming it.  The wrap-ups, the queue and the state are fresh."
                                                                                  (equal (drover-session-id session) id))
                                                                                drover-test-sessions)))
                                                   (if drover-wrap-up-test-archived
-                                                      (let ((copy (copy-sequence session)))
+                                                      (let ((copy (drover-copy-record session)))
                                                         (setf (drover-session-archived copy) 1.0)
                                                         copy)
                                                     session)))

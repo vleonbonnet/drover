@@ -119,13 +119,19 @@ Each is a string telling what, in which test, and its backtrace.")
 (defconst drover-test-stray-backtrace-lines 40
   "Lines of a backtrace telling where a stray request went from.")
 
+(defun drover-test--where (base)
+  "Return the running test's name and the backtrace above BASE, a function.
+The backtrace's first `drover-test-stray-backtrace-lines' lines."
+  (require 'backtrace)
+  (format "%s:\n%s"
+          (if-let* ((test (ert-running-test))) (ert-test-name test) "no test")
+          (string-join (seq-take (split-string (backtrace-to-string (backtrace-get-frames base)) "\n")
+                                 drover-test-stray-backtrace-lines)
+                       "\n")))
+
 (defun drover-test--stray (what)
   "Note that a test WHAT, of a service no test started."
-  (let ((lines (split-string (with-output-to-string (backtrace)) "\n")))
-    (push (format "%s, in %s:\n%s" what
-                  (if-let* ((test (ert-running-test))) (ert-test-name test) "no test")
-                  (string-join (seq-take lines drover-test-stray-backtrace-lines) "\n"))
-          drover-test-strays)))
+  (push (format "%s, in %s" what (drover-test--where #'drover-test--stray)) drover-test-strays))
 
 (defun drover-test--registration (read)
   "Call READ, reading a test's registration file, and note the URL it names.
@@ -178,14 +184,73 @@ One of `batch-tests-check-functions'."
 
 (defun drover-test-emacs-command (&rest arguments)
   "Return the command of a batch Emacs given ARGUMENTS, as a test starts one.
-It runs this Emacs's own program, with -Q and --batch, and the cache of
-native code this Emacs uses, never the user's: drover's files load from
-where the user's Emacs may load them, and Emacs would run what that
-Emacs compiled of them (see ELN_CACHE in the Makefile)."
+It runs this Emacs's own program, with -Q and --batch, the cache of
+native code this Emacs uses, never the user's, and native code or byte
+code as this Emacs does: drover's files load from where the user's
+Emacs may load them, and Emacs would run what that Emacs compiled of
+them (see ELN_CACHE and NATIVE in the Makefile)."
   (append (list (expand-file-name invocation-name invocation-directory) "-Q" "--batch")
           (and (featurep 'native-compile)
-               (list "--eval" (format "%S" `(startup-redirect-eln-cache ,(car native-comp-eln-load-path)))))
+               (list "--eval" (format "%S" `(progn (startup-redirect-eln-cache ,(car native-comp-eln-load-path))
+                                                   (setq load-no-native ,load-no-native)))))
           arguments))
+
+;; Nor copy a record of drover's with `copy-sequence', whose copy Emacs's
+;; native compiler may set a slot of wrongly (see `drover-copy-record').
+;; A copy so made is noted with its test, which fails the run once its
+;; tests ran, compiled to native code or not.
+
+(defvar drover-test-record-copies nil
+  "Records of drover's `copy-sequence' copied, newest first.
+Each is a string telling the record's type, the test and the backtrace,
+one for each function and test, `drover-test-record-copies-kept' at most.")
+
+(defconst drover-test-record-copies-kept 20
+  "Copies of records `drover-test-record-copies' tells at most.")
+
+(defvar drover-test--record-copy-count 0
+  "Records of drover's `copy-sequence' copied, each counted.")
+
+(defvar drover-test--record-copy-places (make-hash-table :test #'equal)
+  "The functions and tests that copied records of drover's, as keys.")
+
+(defun drover-test--record-copy (sequence)
+  "Note when SEQUENCE, a record of drover's, is copied but by `drover-copy-record'.
+Records of `cl-defstruct' alone: EIEIO's objects, which transient
+copies, are not drover's to copy.  The function copying it is the first named past `copy-sequence'
+in the backtrace, its advice and `apply' being nearer.  An advice of
+`copy-sequence'."
+  (when (and (recordp sequence)
+             (symbolp (aref sequence 0))
+             (string-prefix-p "drover" (symbol-name (aref sequence 0)))
+             (cl-typep (cl-find-class (aref sequence 0)) 'cl-structure-class))
+    (let ((past nil)
+          (caller nil))
+      (mapbacktrace (lambda (_evaluated function _arguments _flags)
+                      (cond ((eq function 'copy-sequence) (setq past t))
+                            ((and past (not caller) (symbolp function)) (setq caller function))))
+                    #'drover-test--record-copy)
+      (unless (eq caller 'drover-copy-record)
+        (cl-incf drover-test--record-copy-count)
+        (let ((place (list caller (and (ert-running-test) (ert-test-name (ert-running-test))))))
+          (when (and (not (gethash place drover-test--record-copy-places))
+                     (length< drover-test-record-copies drover-test-record-copies-kept))
+            (puthash place t drover-test--record-copy-places)
+            (push (format "copy-sequence copied a %s, in %s" (aref sequence 0)
+                          (drover-test--where #'drover-test--record-copy))
+                  drover-test-record-copies)))))))
+
+(defun drover-test--record-copies-check ()
+  "Return the copies of drover's records `copy-sequence' made, or nil.
+One of `batch-tests-check-functions'."
+  (when (> drover-test--record-copy-count 0)
+    (format "Records of drover's were copied with copy-sequence, not drover-copy-record, %d time%s; in %d place%s:\n\n%s"
+            drover-test--record-copy-count (if (= drover-test--record-copy-count 1) "" "s")
+            (length drover-test-record-copies) (if (cdr drover-test-record-copies) "s" "")
+            (string-join (reverse drover-test-record-copies) "\n\n"))))
+
+(advice-add 'copy-sequence :before #'drover-test--record-copy)
+(add-hook 'batch-tests-check-functions #'drover-test--record-copies-check)
 
 ;; Nor ask a model how a repository works, but in the tests stubbing one.
 (defvar drover-repo-generate-function)
@@ -836,7 +901,9 @@ else keeps, not what tests run before left behind."
                 (when (and (boundp symbol)
                            (not (keywordp symbol))
                            (symbol-value symbol)
-                           (string-match-p drover-test-kept-regexp (symbol-name symbol)))
+                           (string-match-p drover-test-kept-regexp (symbol-name symbol))
+                           ;; The tests' own, as what they noted.
+                           (not (string-prefix-p "drover-test" (symbol-name symbol))))
                   (push (cons (symbol-name symbol) (symbol-value symbol)) kept))))
     (dolist (buffer (buffer-list))
       (pcase-dolist (`(,variable . ,value) (seq-filter #'consp (buffer-local-variables buffer)))

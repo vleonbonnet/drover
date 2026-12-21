@@ -40,7 +40,12 @@ PREFER_NEWER = --eval '(setq load-prefer-newer t)'
 # that other Emacs, rather than the file's byte code when the native
 # code is newer.  The tests then ran what the user's Emacs compiled.
 ELN_CACHE = --eval '(when (featurep (quote native-compile)) (startup-redirect-eln-cache "$(TEST_CACHE)/eln"))'
-BATCH = $(EMACS) -Q --batch $(ELN_CACHE) $(LOAD_PATH) $(PREFER_NEWER)
+# Byte code runs, unless NATIVE is set: then the native code test-native
+# compiled of drover's files runs, as in the user's Emacs.  test-all
+# sets it.
+NATIVE ?=
+LOAD_NATIVE = --eval '(setq load-no-native $(if $(NATIVE),nil,t))'
+BATCH = $(EMACS) -Q --batch $(ELN_CACHE) $(LOAD_NATIVE) $(LOAD_PATH) $(PREFER_NEWER)
 # A batch Emacs keeps SIGPIPE's default action, which kills it when it
 # writes to a peer that just closed, as the tests of the remote layer
 # do; ignored signals stay ignored across exec.
@@ -66,7 +71,7 @@ SELECTOR ?=
 # Names of tests, for test-promote.
 NAMES ?=
 
-.PHONY: all compile compile-standalone test-compile test test-all test-alone test-promote test-one lint clean bench bench-bulk bench-search bench-toggle bench-idle bench-remote bench-review bench-usage real-data
+.PHONY: all compile compile-standalone test-compile test-native test test-all test-alone test-promote test-one lint clean bench bench-bulk bench-search bench-toggle bench-idle bench-remote bench-review bench-usage real-data
 
 all: compile test
 
@@ -123,11 +128,45 @@ test-compile:
 	  fi; \
 	fi
 
+# The native code of drover's files, compiled into the tests' cache, as
+# the user's Emacs compiles it: it may differ from the byte code, as
+# when Emacs's compiler took a copy of a record for a sequence (see
+# drover-copy-record).  Compiled again once a source changed, drover's
+# or one of the packages it loads; byte code compiled since from the
+# same sources leaves it current, made newer than that byte code, as
+# Emacs runs native code only when it is.  Nothing without native
+# compilation.
+test-native: test-compile
+	@elns=$$($(BATCH) --eval '(when (featurep (quote native-compile)) (dolist (file (list $(patsubst %,"%",$(SOURCES)))) (princ (format "%s\n" (comp-el-to-eln-filename (expand-file-name file))))))'); \
+	if [ -n "$$elns" ]; then \
+	  stale=; for eln in $$elns; do [ -f "$$eln" ] || stale=1; done; \
+	  if [ -z "$$stale" ]; then \
+	    oldest=$$(ls -tr $$elns | head -1); \
+	    for el in $(SOURCES) $(TEST_DEPENDS); do [ "$$el" -nt "$$oldest" ] && stale=1 && break; done; \
+	  fi; \
+	  if [ -n "$$stale" ]; then \
+	    $(MAKE) --no-print-directory -j$(JOBS) $(addprefix native-file/,$(SOURCES)) || exit 1; \
+	    echo "Compiled $(words $(SOURCES)) files to native code for the tests"; \
+	  else \
+	    touch $$elns; \
+	  fi; \
+	fi
+
+# One file of test-native, each in a batch Emacs of its own, what it
+# loads as byte code, whatever the others compile meanwhile.
+native-file/%:
+	@log=$$(mktemp); \
+	if $(BATCH) --eval '(setq load-no-native t)' -f batch-native-compile $* > "$$log" 2>&1; then \
+	  rm -f "$$log"; \
+	else \
+	  cat "$$log"; rm -f "$$log"; exit 1; \
+	fi
+
 # Two runs of the tests.  test, while working, runs the local list,
 # LOCAL_TESTS: tests quick on every machine, and those that failed in a
 # full run.  It must stay under TEST_BUDGET seconds on each machine: past
 # it, the run fails and names tests to move out of the list.  test-all,
-# before merging, runs every test.
+# before merging, runs every test, on native code (see test-native).
 #
 # Every Emacs runs through test/batch-tests.sh, JOBS of them at once:
 # each under TIMEOUT seconds and RSS_LIMIT kB of resident memory, its
@@ -154,7 +193,7 @@ TEST_BUDGET ?= 60
 # seconds once rather than once per file, and runs a share of the list.
 # The budget counts the processor time of the slowest Emacs, which
 # other work on the machine does not swell as it does the clock's.
-test: test-compile
+test: $(if $(NATIVE),test-native,test-compile)
 	@logs=$$(mktemp -d "$${TMPDIR:-/tmp}/drover-tests.XXXXXX"); start=$$(date +%s); \
 	trap 'test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)); exit 130' HUP INT TERM; \
 	mkdir "$$logs/times"; \
@@ -177,7 +216,8 @@ test-local/%:
 # the longest files, longest first, and how many Emacs share the tests
 # of each, which start first.  The names of the tests that failed go to
 # TEST_CACHE's failed: `make test-promote NAMES=...' puts them in the
-# local list.
+# local list.  `make test-one NATIVE=1 FILE=...' runs one on native code,
+# as here.
 TEST_SHARDS = drover-remote-test:6 drover-list-test:4 drover-command-test:3 drover-robustness-test:2
 shards = $(or $(word 2,$(subst :, ,$(filter $(1):%,$(TEST_SHARDS)))),1)
 SHARDED = $(foreach shard,$(TEST_SHARDS),test/$(word 1,$(subst :, ,$(shard))).el)
@@ -185,11 +225,11 @@ TEST_JOBS = $(foreach test,$(filter $(TESTS),$(SHARDED)) $(filter-out $(SHARDED)
   $(foreach n,$(call shards,$(basename $(notdir $(test)))),\
     $(foreach i,$(wordlist 1,$(n),1 2 3 4 5 6 7 8 9),$(test).$(i).$(n))))
 
-test-all: test-compile
+test-all: test-native
 	@logs=$$(mktemp -d "$${TMPDIR:-/tmp}/drover-tests.XXXXXX"); start=$$(date +%s); \
 	trap 'test/batch-tests.sh report "$$logs" $(JOBS) $$(($$(date +%s) - start)); exit 130' HUP INT TERM; \
 	mkdir "$$logs/times"; cp "$(TEST_CACHE)"/times/drover-*.times "$$logs/times" 2> /dev/null; \
-	$(MAKE) --no-print-directory -j$(JOBS) TEST_LOGS="$$logs" $(addprefix test-job/,$(TEST_JOBS)); \
+	$(MAKE) --no-print-directory -j$(JOBS) NATIVE=1 TEST_LOGS="$$logs" $(addprefix test-job/,$(TEST_JOBS)); \
 	test/batch-tests.sh report -f "$(TEST_CACHE)/failed" \
 	  "$$logs" $(JOBS) $$(($$(date +%s) - start)) "$(TEST_CACHE)/times"
 
@@ -216,7 +256,7 @@ test-promote:
 
 # One test file, FILE, alone, or the tests of it SELECTOR matches: what
 # to run while working, before test.
-test-one: test-compile
+test-one: $(if $(NATIVE),test-native,test-compile)
 	@if [ -z "$(FILE)" ]; then echo "test-one needs FILE, a test file"; exit 2; fi
 	$(NOPIPE) $(TEST_ENV) BATCH_TESTS_FILE="$(FILE)" $(NICE) $(BATCH) -l $(FILE) -l test/batch-tests.el -f batch-tests-run \
 	  < /dev/null

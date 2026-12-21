@@ -887,7 +887,7 @@ prompt is told scheduled by an agent alone."
 BACKGROUND is the work its ended turn left running."
   (let ((session (seq-find (lambda (session) (equal (drover-session-id session) id)) drover-test-sessions)))
     (setq drover-test-sessions
-          (cons (let ((copy (copy-sequence session)))
+          (cons (let ((copy (drover-copy-record session)))
                   (setf (drover-session-status copy) status
                         (drover-session-since copy) (or since (float-time))
                         (drover-session-background copy) background)

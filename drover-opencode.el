@@ -1225,7 +1225,7 @@ when that session was, as drover tells the subagents it archives with
 their parents, so that lists dim it and it is restored with it."
   (when-let* ((above (drover-opencode--archived-above entry))
               (record (drover-opencode--listed entry)))
-    (let ((copy (copy-sequence record)))
+    (let ((copy (drover-copy-record record)))
       (setf (drover-session-archived copy) (or (plist-get (opencode-state-get above) :archived) t))
       copy)))
 

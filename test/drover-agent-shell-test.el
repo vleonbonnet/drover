@@ -2785,7 +2785,7 @@ drover named it, it is agent-shell's again."
            (drover-brief-function
             (lambda (record)
               (if (and brief (eq (drover-session-backend record) 'agent-shell))
-                  (let ((copy (copy-sequence record)))
+                  (let ((copy (drover-copy-record record)))
                     (setf (drover-session-brief copy) brief
                           (drover-session-brief-recap copy) "Fixed it.\nTests pass."
                           (drover-session-brief-session copy) story)
@@ -2860,7 +2860,7 @@ drover named it, it is agent-shell's again."
     (let* ((drover-brief-function
             (lambda (record)
               (if (eq (drover-session-backend record) 'agent-shell)
-                  (let ((copy (copy-sequence record)))
+                  (let ((copy (drover-copy-record record)))
                     (setf (drover-session-brief copy) "Waiting: approval to run ls")
                     copy)
                 record)))

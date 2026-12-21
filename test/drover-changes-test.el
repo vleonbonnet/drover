@@ -117,7 +117,7 @@ SLOTS is a plist of slot names as keywords and values."
         (mapcar (lambda (session)
                   (if (not (equal (drover-session-id session) id))
                       session
-                    (let ((copy (copy-sequence session)))
+                    (let ((copy (drover-copy-record session)))
                       (cl-loop for (slot value) on slots by #'cddr
                                do (setf (cl-struct-slot-value 'drover-session
                                                               (intern (substring (symbol-name slot) 1))

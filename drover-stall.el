@@ -370,7 +370,7 @@ state.  For `drover-stall-function'."
             (made (gethash record drover-stall--copies)))
         (if (and made (equal (car made) state))
             (cdr made)
-          (let ((copy (copy-sequence record)))
+          (let ((copy (drover-copy-record record)))
             (setf (drover-session-unwatched copy) unwatched
                   (drover-session-overdue copy) (plist-get flag :line))
             (when flag

@@ -337,7 +337,7 @@ PROJECTS defaults to `drover-opencode-test-projects'."
            (drover-brief-function
             (lambda (record)
               (if (and brief (equal (drover-session-id record) "ses_1"))
-                  (let ((copy (copy-sequence record)))
+                  (let ((copy (drover-copy-record record)))
                     (setf (drover-session-brief copy) brief
                           (drover-session-brief-recap copy) "A recap."
                           (drover-session-brief-session copy) story)
