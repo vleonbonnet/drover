@@ -821,9 +821,8 @@ and a session changes, as its timers follow."
                         (kill-emacs 0))
                      (current-buffer)))
             (apply #'call-process "timeout" nil output nil "120"
-                   (expand-file-name invocation-name invocation-directory)
-                   "-Q" "--batch"
-                   (append (mapcan (lambda (directory) (list "-L" directory)) load-path)
+                   (append (drover-test-emacs-command)
+                           (mapcan (lambda (directory) (list "-L" directory)) load-path)
                            (list "-l" script)))
             (let* ((text (with-current-buffer output (buffer-string)))
                    (result (and (string-match "^RESULT \\(.*\\)$" text)

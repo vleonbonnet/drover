@@ -215,7 +215,7 @@ The heartbeat of timers is BODY's own, stopped after."
    :buffer (generate-new-buffer " *drover headless server*")
    :noquery t
    :connection-type 'pipe
-   :command (append (list (expand-file-name invocation-name invocation-directory) "-Q" "--batch")
+   :command (append (drover-test-emacs-command)
                     (mapcan (lambda (directory) (list "-L" directory)) load-path)
                     (list "--eval"
                           (format "%S"

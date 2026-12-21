@@ -246,7 +246,7 @@ killed."
   "Unreadable and past input is refused with the reason, and read again."
   (let ((inputs '("in 3x" "11/4/2020" "when turn ends" "in 2h")) prompts defaults)
     (cl-letf (((symbol-function 'completing-read)
-               (lambda (prompt _table _pred _require _initial _history default)
+               (lambda (prompt _table _pred _require _initial _history default &optional _inherit)
                  (push prompt prompts) (push default defaults) (pop inputs))))
       (let ((chosen (drover-schedule-read-when)))
         (should (equal (nth 1 chosen) "in 2h"))

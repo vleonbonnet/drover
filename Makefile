@@ -34,7 +34,13 @@ LOAD_PATH = -L . -L test $(REQUIRED_PATH) \
   -L $(SPYGLASS_EL) -L $(ANVIL_EL)
 # Stale byte code must never shadow an edited source, in builds or tests.
 PREFER_NEWER = --eval '(setq load-prefer-newer t)'
-BATCH = $(EMACS) -Q --batch $(LOAD_PATH) $(PREFER_NEWER)
+# Native code comes from the tests' own cache, never from the user's.
+# drover's files load from where the user's Emacs may load them, and
+# Emacs runs the native code its cache holds of a file, compiled by
+# that other Emacs, rather than the file's byte code when the native
+# code is newer.  The tests then ran what the user's Emacs compiled.
+ELN_CACHE = --eval '(when (featurep (quote native-compile)) (startup-redirect-eln-cache "$(TEST_CACHE)/eln"))'
+BATCH = $(EMACS) -Q --batch $(ELN_CACHE) $(LOAD_PATH) $(PREFER_NEWER)
 # A batch Emacs keeps SIGPIPE's default action, which kills it when it
 # writes to a peer that just closed, as the tests of the remote layer
 # do; ignored signals stay ignored across exec.
@@ -75,7 +81,7 @@ compile:
 # COMPILE_PATH is the load path they compile with.
 COMPILE_PATH = $(LOAD_PATH)
 compile-file/%:
-	@out=$$($(EMACS) -Q --batch $(COMPILE_PATH) $(PREFER_NEWER) $(NO_WARNINGS) \
+	@out=$$($(EMACS) -Q --batch $(ELN_CACHE) $(COMPILE_PATH) $(PREFER_NEWER) $(NO_WARNINGS) \
 	  -f batch-byte-compile $* 2>&1); status=$$?; \
 	[ -z "$$out" ] || printf '%s\n' "$$out"; exit $$status
 
@@ -236,16 +242,16 @@ OPENCODE_DEPS = -L $(DEPS)/transient -L $(DEPS)/cond-let -L $(DEPS)/compat -L $(
 bench: compile
 	@opencode=$$(mktemp -d); status=0; \
 	cp $(OPENCODE_EL)/opencode*.el "$$opencode" && \
-	(cd "$$opencode" && $(EMACS) -Q --batch -L . $(OPENCODE_DEPS) -f batch-byte-compile opencode*.el \
+	(cd "$$opencode" && $(EMACS) -Q --batch $(ELN_CACHE) -L . $(OPENCODE_DEPS) -f batch-byte-compile opencode*.el \
 	   > /dev/null 2>&1) || { echo "Could not compile opencode.el from $(OPENCODE_EL)"; status=1; }; \
 	if [ $$status -eq 0 ]; then \
 	  if [ -n "$(EMACS_GUI)" ]; then \
 	    out=$$(mktemp); \
-	    DROVER_BENCH_OUTPUT=$$out $(GUI) -L "$$opencode" $(LOAD_PATH) $(PREFER_NEWER) \
+	    DROVER_BENCH_OUTPUT=$$out $(GUI) $(ELN_CACHE) -L "$$opencode" $(LOAD_PATH) $(PREFER_NEWER) \
 	      $(BENCH_FILES) || status=1; \
 	    cat $$out; rm -f $$out; \
 	  else \
-	    $(EMACS) -Q --batch -L "$$opencode" $(LOAD_PATH) $(PREFER_NEWER) $(BENCH_FILES) || status=1; \
+	    $(EMACS) -Q --batch $(ELN_CACHE) -L "$$opencode" $(LOAD_PATH) $(PREFER_NEWER) $(BENCH_FILES) || status=1; \
 	  fi; \
 	fi; \
 	rm -rf "$$opencode"; exit $$status
@@ -290,12 +296,12 @@ bench-idle: compile
 	@if [ -z "$(EMACS_GUI)" ]; then echo "bench-idle needs EMACS_GUI, a graphical Emacs"; exit 1; fi; \
 	opencode=$$(mktemp -d); status=0; \
 	cp $(OPENCODE_EL)/opencode*.el "$$opencode" && \
-	(cd "$$opencode" && $(EMACS) -Q --batch -L . $(OPENCODE_DEPS) -f batch-byte-compile opencode*.el \
+	(cd "$$opencode" && $(EMACS) -Q --batch $(ELN_CACHE) -L . $(OPENCODE_DEPS) -f batch-byte-compile opencode*.el \
 	   > /dev/null 2>&1) || { echo "Could not compile opencode.el from $(OPENCODE_EL)"; status=1; }; \
 	if [ $$status -eq 0 ]; then \
 	  out=$$(mktemp -d)/idle.txt; \
 	  DROVER_BENCH_OUTPUT=$$out $(GUI) \
-	    -L "$$opencode" $(LOAD_PATH) $(PREFER_NEWER) $(IDLE_BENCH_FILES) || status=1; \
+	    $(ELN_CACHE) -L "$$opencode" $(LOAD_PATH) $(PREFER_NEWER) $(IDLE_BENCH_FILES) || status=1; \
 	  cat $$out; echo "Profiles: $$(dirname $$out)"; \
 	fi; \
 	rm -rf "$$opencode"; exit $$status

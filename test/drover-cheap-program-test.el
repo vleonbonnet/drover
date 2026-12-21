@@ -51,7 +51,7 @@ in `test--cancelled'."
    :buffer (generate-new-buffer " *drover cheap server*")
    :noquery t
    :connection-type 'pipe
-   :command (append (list (expand-file-name invocation-name invocation-directory) "-Q" "--batch")
+   :command (append (drover-test-emacs-command)
                     (mapcan (lambda (directory) (list "-L" directory)) load-path)
                     (list "--eval"
                           (format "%S"

@@ -242,8 +242,7 @@ is forgotten after."
   "Run FORM in a batch Emacs of its own, and return what it printed, read.
 The Emacs loads drover as a user's init does, over the homes and the
 state of `drover-test-with-homes' under HOME; FORM prints one form."
-  (let* ((emacs (expand-file-name invocation-name invocation-directory))
-         (errors (expand-file-name "stderr" home))
+  (let* ((errors (expand-file-name "stderr" home))
          (program
           `(progn
              (setq load-path ',load-path
@@ -259,8 +258,8 @@ state of `drover-test-with-homes' under HOME; FORM prints one form."
              ,form
              (terpri))))
     (with-temp-buffer
-      (let ((status (call-process emacs nil (list t errors) nil "-Q" "--batch"
-                                  "--eval" (prin1-to-string program))))
+      (let* ((command (drover-test-emacs-command "--eval" (prin1-to-string program)))
+             (status (apply #'call-process (car command) nil (list t errors) nil (cdr command))))
         (unless (eql status 0)
           (ert-fail (list status (string-limit (buffer-string) 2000 t)
                           (with-temp-buffer

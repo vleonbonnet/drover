@@ -542,9 +542,8 @@ reading lasted, its peers unheard."
           (let ((reader (symbol-function 'drover-prompts--claude-prompt)))
             ;; Another process saying something every 20 ms.
             (setq talker (make-process :name "drover-prompts-test-talker" :noquery t :connection-type 'pipe
-                                       :command (list (expand-file-name invocation-name invocation-directory)
-                                                      "-Q" "--batch" "--eval"
-                                                      "(while t (message \"x\") (sleep-for 0.02))")
+                                       :command (drover-test-emacs-command
+                                                 "--eval" "(while t (message \"x\") (sleep-for 0.02))")
                                        :filter (lambda (_process _text) (cl-incf heard))))
             (with-timeout (20 (error "The talker did not talk"))
               (while (zerop heard) (accept-process-output talker 0.05)))

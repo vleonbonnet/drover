@@ -159,7 +159,7 @@ kept, so that the last lines were lost."
           (drover-command-output-limit 100)
           ;; Another Emacs, as every system has one, writing nothing: what
           ;; it writes is given to its filter here, in pieces chosen.
-          (command (list (expand-file-name invocation-name invocation-directory) "-Q" "--batch"))
+          (command (drover-test-emacs-command))
           (lines (mapconcat (lambda (i) (format "line %03d\n" i)) (number-sequence 1 30) "")))
       (cl-flet ((run (tail pieces)
                   (let* ((result nil)
