@@ -333,7 +333,7 @@ showed none.  Sending reads them in the command, waiting."
 (ert-deftest drover-selection-test-current-metadata-cannot-expand-catalog ()
   "A stale current record cannot make a catalog's unsupported effort eligible."
   (drover-selection-test-with
-   (let ((old (copy-sequence oc)))
+   (let ((old (drover-copy-record oc)))
      (setf (drover-model-variants old) '((ultra)))
      (should (plist-get (drover-selection-resolve
                          'opencode (list :model choice :selection t :variant 'ultra)
@@ -381,7 +381,7 @@ showed none.  Sending reads them in the command, waiting."
   "An existing remote target supplies its picker and resolution from its owner's catalog."
   (drover-selection-test-with
    (let* ((session (drover-test-session "s" :engine 'opencode :host "owner" :directory "/there/"))
-          (remote (copy-sequence copilot))
+          (remote (drover-copy-record copilot))
           (drover-prompt-remote-functions
            (list :catalog (lambda (host _local directory &optional _wait)
                             (should (equal host "owner"))

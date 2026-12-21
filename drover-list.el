@@ -1885,7 +1885,7 @@ to that list, its heading, tree and section."
                           (peer-inputs (drover-list--row-inputs row))
                           ((equal (aref peer-inputs 12) stamp))
                           ((drover-list--same-inputs-p peer-inputs inputs t)))
-                (let ((copy (copy-sequence row)))
+                (let ((copy (drover-copy-record row)))
                   (setf (drover-list--row-inputs copy) inputs
                         (drover-list--row-heading copy) nil
                         (drover-list--row-tree copy) nil

@@ -276,7 +276,7 @@ See `drover-toggle-bench-measure', TARGET included."
 
 (defun drover-toggle-bench--change (id function)
   "Change session ID with FUNCTION of its record, report it, and follow it now."
-  (let ((copy (copy-sequence (gethash id drover-toggle-bench--by-id))))
+  (let ((copy (drover-copy-record (gethash id drover-toggle-bench--by-id))))
     (funcall function copy)
     (setq drover-test-sessions (mapcar (lambda (session)
                                          (if (equal (drover-session-id session) id) copy session))
@@ -301,12 +301,12 @@ See `drover-toggle-bench-measure', TARGET included."
 
 (defun drover-toggle-bench--sessions ()
   "Return the fake sessions, made anew, as a backend lists them."
-  (mapcar #'copy-sequence drover-test-sessions))
+  (mapcar #'drover-copy-record drover-test-sessions))
 
 (defun drover-toggle-bench--session (id)
   "Return the fake session ID, made anew, or nil."
   (when-let* ((session (gethash id drover-toggle-bench--by-id)))
-    (copy-sequence session)))
+    (drover-copy-record session)))
 
 (defun drover-toggle-bench--buffer (session)
   "Return the buffer of the fake SESSION, or nil."

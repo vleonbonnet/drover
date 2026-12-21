@@ -345,7 +345,7 @@ It notes the call, changes the session as ACTION would, and confirms."
 
 (defun drover-remote-agent--with (session &rest slots)
   "Return a copy of SESSION with SLOTS, a plist of slot names as keywords, set."
-  (let ((copy (copy-sequence session)))
+  (let ((copy (drover-copy-record session)))
     (cl-loop for (slot value) on slots by #'cddr
              do (setf (cl-struct-slot-value 'drover-session (intern (substring (symbol-name slot) 1)) copy)
                       value))
@@ -957,7 +957,7 @@ be, :live, those live, and :sentinels, the timers of
        (let ((count 0))
          (seq-doseq (id (plist-get args :ids))
            (when-let* ((session (gethash id drover-remote-agent--sessions)))
-             (let ((copy (copy-sequence session)))
+             (let ((copy (drover-copy-record session)))
                (when (plist-get args :title) (setf (drover-session-title copy) (plist-get args :title)))
                (when (plist-get args :directory) (setf (drover-session-directory copy) (plist-get args :directory)))
                (when (plist-get args :agent) (setf (drover-session-agent copy) (plist-get args :agent)))
@@ -1009,7 +1009,7 @@ be, :live, those live, and :sentinels, the timers of
        (let ((id (plist-get args :id)))
          (dotimes (i (plist-get args :count))
            (when-let* ((session (gethash id drover-remote-agent--sessions)))
-             (let ((copy (copy-sequence session)))
+             (let ((copy (drover-copy-record session)))
                (setf (drover-session-title copy) (format "Churn %d" i))
                (drover-remote-agent--set id copy)
                (drover-changed-now))))
@@ -1679,7 +1679,7 @@ be, :live, those live, and :sentinels, the timers of
                             (spyglass-connection-drop-stream connection)))
                         (cl-loop for id in drover-remote-agent--order
                                  for i below change
-                                 do (let ((copy (copy-sequence (gethash id drover-remote-agent--sessions))))
+                                 do (let ((copy (drover-copy-record (gethash id drover-remote-agent--sessions))))
                                       (setf (drover-session-title copy) (format "Outage %d" i))
                                       (drover-remote-agent--set id copy)))
                         (seq-doseq (id (or kill []))

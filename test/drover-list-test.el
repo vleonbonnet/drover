@@ -1482,7 +1482,7 @@ context to show, the cell goes."
             (age-b (car (last (drover-list-test-key-cells '(fake . "b"))))))
         (should (= (+ (car age-a) (drover-list-test-fake-width (cdr age-a)))
                    (+ (car age-b) (drover-list-test-fake-width (cdr age-b))))))
-      (let ((session (copy-sequence (drover-list-test-find "a")))
+      (let ((session (drover-copy-record (drover-list-test-find "a")))
             (drover-list-test-width 250))
         (drover-list-test-shown
           (setf (drover-session-context-tokens session) 190000)
@@ -3163,7 +3163,7 @@ Some changes are the events of a turn: the last activity a little
 later, within the tolerance or past it, or a turn starting."
   (let* ((index (random (length sessions)))
          (old (nth index sessions))
-         (new (copy-sequence old))
+         (new (drover-copy-record old))
          (id (drover-session-id old)))
     (pcase (random 13)
       (0 (setf (drover-session-status new) (seq-random-elt '(waiting failed done retrying working idle))))
@@ -9125,7 +9125,7 @@ tree within a bound whatever the sessions."
         ;; Animated while its host is connected.
         (should (drover-list-test-remote-animated-p key))
         ;; Not connected: dimmed, still, its host telling since when.
-        (setq remote (copy-sequence remote))
+        (setq remote (drover-copy-record remote))
         (setf (drover-session-stale remote) (drover-list-test-ago 300))
         (setq records (list remote))
         (drover-backend-changed 'remote:core)
@@ -9532,12 +9532,12 @@ ordinary window keeps the host's name and age."
                                      (string-search "Host" (drover-list-test-displayed header-line-format)))))))
                (swap (lambda ()
                        ;; The host not connected connects again, the other leaves.
-                       (setq zed (list (let ((record (copy-sequence (car zed))))
+                       (setq zed (list (let ((record (drover-copy-record (car zed))))
                                          (setf (drover-session-stale record)
                                                (and (null (drover-session-stale record))
                                                     (drover-list-test-ago 300)))
                                          record))
-                             core (list (let ((record (copy-sequence (car core))))
+                             core (list (let ((record (drover-copy-record (car core))))
                                           (setf (drover-session-stale record)
                                                 (and (null (drover-session-stale record))
                                                      (drover-list-test-ago 120)))
@@ -9613,7 +9613,7 @@ step is drawn in place as a drawing anew draws it."
                                       (and (eq list side) (plist-get layout :edges)))))))
                    (shapes (mapcar shape lists))
                    (step (lambda (change)
-                           (let ((session (copy-sequence (drover-list-test-find "s"))))
+                           (let ((session (drover-copy-record (drover-list-test-find "s"))))
                              (funcall change session)
                              (setq drover-test-sessions
                                    (cons session (seq-remove (lambda (old) (equal (drover-session-id old) "s"))

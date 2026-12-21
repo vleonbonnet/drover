@@ -1038,6 +1038,27 @@ it first."
   (let ((record (drover-test-session "s" :model "GPT-5.5")))
     (should (eq (drover--bound-record record) record))))
 
+(ert-deftest drover-test-copy-record ()
+  "A record is copied with `drover-copy-record', never with `copy-sequence'.
+Emacs's native compiler may compile a slot set on a `copy-sequence'
+copy so that it returns nil: the tests note each record of drover's
+`copy-sequence' copies, which fails their run."
+  (let* ((session (drover-test-session "s"))
+         (copy (drover-copy-record session)))
+    (should-not (eq copy session))
+    (should (equal copy session))
+    (setf (drover-session-title copy) "Other")
+    (should (equal (drover-session-title session) "Session s"))
+    (let ((drover-test--record-copy-count 0)
+          (drover-test-record-copies nil)
+          (drover-test--record-copy-places (make-hash-table :test #'equal)))
+      (drover-copy-record session)
+      (should (= drover-test--record-copy-count 0))
+      (should (equal (copy-sequence session) session))
+      (should (= drover-test--record-copy-count 1))
+      (should (string-match-p "\\`copy-sequence copied a drover-session, in drover-test-copy-record:"
+                              (car drover-test-record-copies))))))
+
 (ert-deftest drover-test-history-days ()
   "A closed session idle past `drover-history-days' is an older one, whatever its harness.
 Its subagents go with it; a session working, waiting, with work left
@@ -2534,7 +2555,7 @@ its session showed as working, as chosen with J, its turn done."
         (should-not (drover-session-turn-active-p a))
         (should-not (drover--running-p a))
         (require 'drover-goal)
-        (should (drover-goal--ended-p (list :mark 0) (let ((copy (copy-sequence a)))
+        (should (drover-goal--ended-p (list :mark 0) (let ((copy (drover-copy-record a)))
                                                       (setf (drover-session-since copy) 6.0
                                                             (drover-session-updated copy) 6.0)
                                                       copy)))
@@ -4299,11 +4320,11 @@ They are newest first, as (TYPE MESSAGE LEVEL)."
       (cl-letf (((symbol-function 'drover-git-branch)
                  (lambda (directory) (cdr (assoc directory branches)))))
         (drover-test-register-simple
-         'reporting (lambda () (cl-incf listed) (mapcar #'copy-sequence sessions))
+         'reporting (lambda () (cl-incf listed) (mapcar #'drover-copy-record sessions))
          :session (lambda (id)
                     (push id asked)
-                    (copy-sequence (seq-find (lambda (session) (equal (drover-session-id session) id))
-                                             sessions)))
+                    (drover-copy-record (seq-find (lambda (session) (equal (drover-session-id session) id))
+                                                  sessions)))
          :reports-changes t)
         (drover-index)
         ;; Registering reported the backend changed.
@@ -4352,11 +4373,11 @@ They are newest first, as (TYPE MESSAGE LEVEL)."
       (cl-letf (((symbol-function 'drover-git-branch)
                  (lambda (directory) (push directory read) "elsewhere")))
         (drover-test-register-simple
-         'remote:core (lambda () (cl-incf listed) (mapcar #'copy-sequence sessions))
+         'remote:core (lambda () (cl-incf listed) (mapcar #'drover-copy-record sessions))
          :session (lambda (id)
                     (push id asked)
-                    (copy-sequence (seq-find (lambda (session) (equal (drover-session-id session) id))
-                                             sessions)))
+                    (drover-copy-record (seq-find (lambda (session) (equal (drover-session-id session) id))
+                                                  sessions)))
          :remote "core"
          :reports-changes t)
         (drover-index)

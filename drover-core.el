@@ -983,6 +983,15 @@ signal reading past its end."
         (aset whole index (aref record index)))
       whole)))
 
+(defun drover-copy-record (record)
+  "Return a copy of RECORD, a record `cl-defstruct' made, sharing its slots.
+Copy records with it, never with `copy-sequence': Emacs's native
+compiler takes what `copy-sequence' returns for a sequence, which a
+record is not, and may compile code setting a slot of the copy so that
+it returns nil instead.  The type declared here tells it nothing."
+  (declare (ftype (function (t) t)))
+  (copy-sequence record))
+
 (defun drover-model-short-name (name)
   "Return model NAME without the family prefix every model of it shares.
 It is \"Opus 5.5\" for \"Claude Opus 5.5\", as opencode.el shows models
@@ -1015,7 +1024,7 @@ it (see `drover--with-stall')."
       (cl-macrolet ((line (slot)
                       `(let ((value (,slot whole)))
                          (when (drover--unbounded-line-p value)
-                           (unless copy (setq copy (copy-sequence whole)))
+                           (unless copy (setq copy (drover-copy-record whole)))
                            (setf (,slot copy) (drover-bound-line value))))))
         (line drover-session-title)
         (line drover-session-agent)
@@ -1033,21 +1042,21 @@ it (see `drover--with-stall')."
       ;; Named alike, whatever its backend.
       (let ((model (drover-session-model (or copy whole))))
         (when (and (stringp model) (string-prefix-p "Claude " model))
-          (unless copy (setq copy (copy-sequence whole)))
+          (unless copy (setq copy (drover-copy-record whole)))
           (setf (drover-session-model copy) (drover-model-short-name model))))
       (let ((detail (drover-session-detail whole)))
         (when (and (stringp detail) (not (eq (drover-bound-text detail) detail)))
-          (unless copy (setq copy (copy-sequence whole)))
+          (unless copy (setq copy (drover-copy-record whole)))
           (setf (drover-session-detail copy) (drover-bound-text detail))))
       (let ((recap (drover-session-brief-recap whole)))
         (when (and (stringp recap)
                    (not (eq (drover-bound-text recap drover-brief-recap-lines) recap)))
-          (unless copy (setq copy (copy-sequence whole)))
+          (unless copy (setq copy (drover-copy-record whole)))
           (setf (drover-session-brief-recap copy) (drover-bound-text recap drover-brief-recap-lines))))
       (let ((story (drover-session-brief-session whole)))
         (when (and (stringp story)
                    (not (eq (drover-bound-text story drover-brief-recap-lines drover-brief-session-limit) story)))
-          (unless copy (setq copy (copy-sequence whole)))
+          (unless copy (setq copy (drover-copy-record whole)))
           (setf (drover-session-brief-session copy)
                 (drover-bound-text story drover-brief-recap-lines drover-brief-session-limit))))
       (let ((background (drover-session-background whole)))
@@ -1056,7 +1065,7 @@ it (see `drover--with-stall')."
                        (length> background drover-background-limit)
                        (seq-some (lambda (line) (or (not (stringp line)) (drover--unbounded-line-p line)))
                                  background)))
-          (unless copy (setq copy (copy-sequence whole)))
+          (unless copy (setq copy (drover-copy-record whole)))
           (setf (drover-session-background copy)
                 (and (proper-list-p background)
                      (mapcar #'drover-bound-line
@@ -1066,7 +1075,7 @@ it (see `drover--with-stall')."
                           (let ((summary (and (listp request) (plist-get request :summary))))
                             (and (stringp summary) (not (eq (drover-bound-text summary) summary)))))
                         requests)
-          (unless copy (setq copy (copy-sequence whole)))
+          (unless copy (setq copy (drover-copy-record whole)))
           (setf (drover-session-requests copy)
                 (mapcar (lambda (request)
                           (let ((summary (and (listp request) (plist-get request :summary))))
@@ -3524,7 +3533,7 @@ merges them."
             (mapcar (lambda (session)
                       (if (drover-session-archived session)
                           session
-                        (let ((copy (copy-sequence session)))
+                        (let ((copy (drover-copy-record session)))
                           (setf (drover-session-archived copy) t)
                           copy)))
                     (drover--fetched-sessions 'archived)))))
@@ -4096,7 +4105,7 @@ of its backend: INDEX then notes it withheld (see
            (progn (drover--index-withhold index (drover-session-key record) above)
                   nil)
          t)
-       (copy-sequence record)))
+       (drover-copy-record record)))
 
 (defun drover--index-withhold (index key above)
   "Note in INDEX that the session KEY is left out with the conversation ABOVE.
@@ -4305,7 +4314,7 @@ which a session listed again keeps while its activity stays near them."
       (let ((key (drover-session-key record)))
         ;; The first of several records of one key wins.
         (unless (gethash key (drover--index-records index))
-          (puthash key (copy-sequence record) (drover--index-records index))
+          (puthash key (drover-copy-record record) (drover--index-records index))
           (puthash key (cl-incf (drover--index-serial index)) (drover--index-serials index))
           (drover--index-file index key (gethash key (drover--index-records index)))
           (drover--note-followed record)
@@ -4346,7 +4355,7 @@ backend no longer registered go."
       (let ((record (gethash key fresh)))
         (unless (equal-including-properties record (gethash key (drover--index-records index)))
           (push key changed)
-          (setq moved (append (drover--index-put index key (copy-sequence record)) moved)))))
+          (setq moved (append (drover--index-put index key (drover-copy-record record)) moved)))))
     (cons changed moved)))
 
 (defun drover--index-followers (index keys)
@@ -5616,7 +5625,7 @@ the archive holds of that conversation, when known."
                        (drover--archive-entry session)
                        (when-let* ((above (drover--archived-above session #'drover--parent-record)))
                          (drover--archive-lookup above)))))
-      (let ((copy (copy-sequence session)))
+      (let ((copy (drover-copy-record session)))
         (setf (drover-session-archived copy) (plist-get entry :time))
         copy)
     session))
@@ -8331,7 +8340,7 @@ another."
         (remhash (drover-session-engine-key record) drover--crashes)
         record)
        ((drover-session-active-p record) record)
-       (t (let ((copy (copy-sequence record)))
+       (t (let ((copy (drover-copy-record record)))
             (setf (drover-session-status copy) 'failed
                   (drover-session-since copy) (car crash)
                   (drover-session-detail copy) (cdr crash))
@@ -8351,7 +8360,7 @@ a record of another host tells its owner's."
         (let ((made (gethash record drover--notify-copies)))
           (if (and made (eq (car made) on))
               (cdr made)
-            (let ((copy (copy-sequence record)))
+            (let ((copy (drover-copy-record record)))
               (setf (drover-session-notify copy) on)
               (puthash record (cons on copy) drover--notify-copies)
               copy)))))))
@@ -8477,7 +8486,7 @@ choice; a record of another host tells its owner's."
         (let ((made (gethash record drover--background-work-copies)))
           (if (and made (eq (car made) on))
               (cdr made)
-            (let ((copy (copy-sequence record)))
+            (let ((copy (drover-copy-record record)))
               (setf (drover-session-background-work copy) on)
               (when working
                 ;; What waits for the turn reads it there.

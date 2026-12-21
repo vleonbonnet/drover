@@ -2396,7 +2396,7 @@ finds those."
     (unless (eq (and heard t) (and (drover-remote--peer-stale peer) t))
       (setf (drover-remote--peer-stale peer) heard)
       (maphash (lambda (key record)
-                 (let ((copy (copy-sequence record)))
+                 (let ((copy (drover-copy-record record)))
                    (setf (drover-session-stale copy) heard)
                    (puthash key copy records)
                    (push key keys)))
@@ -5191,7 +5191,7 @@ sessions aged past `drover-history-days' here, as source \"aged\"."
                                                (mapcar (lambda (session)
                                                          (if (drover-session-archived session)
                                                              session
-                                                           (let ((copy (copy-sequence session)))
+                                                           (let ((copy (drover-copy-record session)))
                                                              (setf (drover-session-archived copy) t)
                                                              copy)))
                                                        sessions)

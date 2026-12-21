@@ -174,7 +174,7 @@ OLDER's variants and default variant fill MODEL's when MODEL does not
 know them, its names fill MODEL's missing ones, and its aliases join
 MODEL's, those of MODEL winning.  Neither is modified; the result
 carries MODEL's time it was remembered."
-  (let ((merged (copy-sequence model)))
+  (let ((merged (drover-copy-record model)))
     (when (and (not (drover-model-variants-known model)) (drover-model-variants-known older))
       (setf (drover-model-variants merged) (copy-tree (drover-model-variants older))
             (drover-model-default-variant merged) (drover-model-default-variant older)
@@ -821,7 +821,7 @@ moves to a newer model."
     (mapcar (lambda (model)
               (if-let* ((older (seq-find (lambda (old) (equal (drover-model-key old) (drover-model-key model)))
                                          remembered)))
-                  (let ((older (copy-sequence older))
+                  (let ((older (drover-copy-record older))
                         (own (drover-model-aliases model)))
                     (setf (drover-model-aliases older)
                           (seq-remove (lambda (alias)

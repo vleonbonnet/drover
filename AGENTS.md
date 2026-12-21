@@ -6,8 +6,8 @@ Emacs package gathering the sessions of coding agent front ends (opencode.el, Cl
 
 - `make test-one FILE=test/drover-list-test.el` (`SELECTOR=regexp` for some of its tests): the file you change, in seconds. Use it while working.
 - `make compile lint test`: before committing. `compile` must stay free of warnings and `lint` (checkdoc) clean. `test` runs the quick tests of `test/local-tests` in a few Emacs sharing them, within 60 s of processor time on each machine; past that it fails and names tests to move out of the list.
-- `make test-all`: every test, once before merging, each file in a batch Emacs of its own, so no test may count on another having run. A test that fails there joins the local list: `make test-promote NAMES="name…"`.
-- A test that fails: rerun it alone (`make test-one FILE=… SELECTOR=^name$`), and on main to learn whether your change broke it, rather than running the whole of `test-all` again or in a second checkout. Timing tests of the remote layer can fail only while the processors are busy.
+- `make test-all`: every test, on native code, once before merging, each file in a batch Emacs of its own, so no test may count on another having run. A test that fails there joins the local list: `make test-promote NAMES="name…"`.
+- A test that fails: rerun it alone (`make test-one NATIVE=1 FILE=… SELECTOR=^name$` for a failure of `test-all`), and on main to learn whether your change broke it, rather than running the whole of `test-all` again or in a second checkout. Timing tests of the remote layer can fail only while the processors are busy.
 - Benchmarks (`make bench`, `bench-bulk`, `bench-search`, `bench-idle`, `bench-usage`) only for performance work. With `EMACS_GUI` they start one hidden graphical Emacs: one run at a time.
 - Core, the Windows host: `make bench-remote REMOTE=core SSH=ssh REMOTE_EMACS=/ucrt64/bin/emacs`.
 
@@ -29,6 +29,7 @@ You may evaluate code in the user's running Emacs through Anvil, to inspect stat
 - Code running outside a command (timers, hooks, process filters and sentinels, callbacks, file notifications) runs its body in `drover-with-reporting`; a hook drover runs for others goes through `drover-run-hook-reporting`. Report through `drover-message`, `drover-warn` and `drover-error-message`, never `error-message-string` nor `%S` of an error.
 - Text from outside is bounded where drover takes it in (`drover--bound-record`, `drover-transcript-text`). What a peer sends is JSON, never given to `read`.
 - Long-lived structures hold a `stamp` slot first, are checked with `drover-layout-current-p`, and the file defining them calls `drover-note-layout`. What drover keeps reaches back to what holds it only through `drover-link`.
+- Copy a record with `drover-copy-record`, never `copy-sequence`, which Emacs's native compiler mistypes; the tests fail on it.
 - An action on several sessions runs as a job (`drover--bulk-start`), never in the command.
 - On an Org heading drover writes only DROVER_ properties and LOGBOOK notes (`drover-task-org-write`), and finds tasks without `org-id-find`.
 - Comments are sparse and explain why. Docstrings are complete sentences; the first line stands alone.

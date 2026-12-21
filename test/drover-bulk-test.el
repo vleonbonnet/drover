@@ -254,7 +254,7 @@ Its sections, and the faces font lock gives and takes."
                           (setq messages nil)
                           (let ((drover-show-archived t))
                             (drover-archive (mapcar (lambda (session)
-                                                      (let ((copy (copy-sequence session)))
+                                                      (let ((copy (drover-copy-record session)))
                                                         (setf (drover-session-archived copy) 1.0)
                                                         copy))
                                                     sessions)))

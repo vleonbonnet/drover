@@ -313,7 +313,7 @@ nothing is kept of it."
           (let ((value (drover-changes--value entry)))
             (if (equal value (drover-session-changes record))
                 record
-              (let ((copy (copy-sequence record)))
+              (let ((copy (drover-copy-record record)))
                 (setf (drover-session-changes copy) value)
                 (puthash record (cons entry copy) drover-changes--copies)
                 copy)))))

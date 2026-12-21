@@ -282,7 +282,7 @@ of `drover-items-test-org' is visited, the prompt queue empty."
   (setq drover-test-sessions
         (mapcar (lambda (session)
                   (if (equal (drover-session-id session) id)
-                      (let ((copy (copy-sequence session)))
+                      (let ((copy (drover-copy-record session)))
                         (setf (drover-session-agent copy) agent)
                         copy)
                     session))
