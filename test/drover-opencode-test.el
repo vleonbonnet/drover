@@ -5220,5 +5220,38 @@ directly; the turn has no reply after it."
       (should (eq (alist-get "lists_set" opencode-tool-summary-functions nil nil #'equal)
                   #'drover-opencode--items-summary)))))
 
+;;;; The tests' own services
+
+(ert-deftest drover-opencode-test-no-stray-service ()
+  "A request to a service no test started is refused, and noted to fail the run.
+So is reading a registration outside the temporary directory, which
+would name the user's service; a test's registration is read, and its
+service and peers' relays are reached."
+  (require 'opencode-transport)
+  (require 'opencode-service)
+  (let ((drover-test-strays nil)
+        (drover-test-services nil))
+    (should-error (opencode-transport-request 'get "http://127.0.0.1:9/api/info"))
+    (should (string-prefix-p "sent GET http://127.0.0.1:9/api/info, in drover-opencode-test-no-stray-service:\n"
+                             (car drover-test-strays)))
+    (let ((opencode-service-registration-file (expand-file-name "~/.drover-test-nowhere/service.json")))
+      (should-not (opencode-service-read-registration)))
+    (should (string-prefix-p "read the service registration " (car drover-test-strays)))
+    (should (string-prefix-p "Tests reached services no test started, 2 times:" (drover-test--strays-check)))
+    (setq drover-test-strays nil)
+    (let* ((directory (make-temp-file "drover-test-service" t))
+           (opencode-service-registration-file (expand-file-name "service.json" directory)))
+      (unwind-protect
+          (progn
+            (with-temp-file opencode-service-registration-file
+              (insert "{\"url\": \"http://127.0.0.1:9\", \"password\": \"secret\"}"))
+            (should (equal (plist-get (opencode-service-read-registration) :url) "http://127.0.0.1:9")))
+        (delete-directory directory t)))
+    (should (drover-test--service-p "http://127.0.0.1:9/api/session"))
+    (should-not (drover-test--service-p "http://127.0.0.1:90/api/session"))
+    (should (drover-test--service-p "relay://core/api/session"))
+    (should-not drover-test-strays)
+    (should-not (drover-test--strays-check))))
+
 (provide 'drover-opencode-test)
 ;;; drover-opencode-test.el ends here

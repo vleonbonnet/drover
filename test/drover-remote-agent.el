@@ -1817,6 +1817,10 @@ With DROVER_AGENT_EVENTS, as the command loop waits for input."
           ;; library on its load path would: opencode.el is there, and a
           ;; new OpenCode session offered would be the user's service's.
           drover-prompt-new-targets nil
+          ;; Nor finds the user's service, nor runs the user's CLI, unless
+          ;; told to start the fake one (see `drover-remote-agent--opencode').
+          opencode-service-registration-file (expand-file-name "no-opencode-service.json" dir)
+          opencode-command "drover-agent-no-opencode"
           ;; What changes with no word to it, a heading in Org, a session
           ;; serving one, is looked at often, a test waiting for it.
           drover-items-fresh-interval 0.3
