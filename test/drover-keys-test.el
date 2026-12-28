@@ -1823,6 +1823,65 @@ full.")
                     (should (<= (apply #'max (mapcar #'string-width lines)) width)))))))
         (kill-buffer list)))))
 
+;;;; The menu README shows
+
+(defconst drover-keys-test-readme
+  (expand-file-name "../README.org" (file-name-directory (or load-file-name buffer-file-name default-directory)))
+  "The file whose example shows the menu.")
+
+(defun drover-keys-test-readme-menu ()
+  "Return the lines of the menu README shows, as drawn now.
+A session's buffer is current, a list in sight, the menu 160 columns
+wide."
+  ;; Loaded by the menu otherwise, over the definitions below.
+  (require 'drover-items)
+  (let ((list (generate-new-buffer " list"))
+        (drover-bury-handed-off t))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (drover-keys-test-with (list (drover-test-session "s" :project "drover"))
+            (drover-set-filter :project "drover")
+            (with-current-buffer list
+              (setq-local drover-view-p t))
+            (cl-letf (((symbol-function 'drover--option-value)
+                       (lambda (action)
+                         (alist-get action '((agent "build") (model "Opus 5.5" . t) (provider "Anthropic")
+                                             (effort "max" . t) (directory "~/src/drover")))))
+                      ((symbol-function 'drover-items-shown-p) #'always)
+                      ((symbol-function 'drover-items-list-of)
+                       (lambda (_) (list :items (make-list 4 (list :title "Item" :status 'open))))))
+              (drover-keys-test-in 'prompt "s"
+                (set-window-buffer (split-window) list)
+                (drover-keys-test-render-menu 'drover-dispatch 160)))))
+      (kill-buffer list))))
+
+(defun drover-keys-test-readme-example ()
+  "Return the bounds of the menu's example in the current buffer, README's."
+  (goto-char (point-min))
+  (search-forward "160 columns wide, it reads:")
+  (re-search-forward "^#\\+begin_example\n")
+  (cons (point)
+        (progn (re-search-forward "^#\\+end_example")
+               (match-beginning 0))))
+
+(defun drover-keys-test-readme-write ()
+  "Write the menu as drawn now into README.  Run by make readme-menu."
+  (with-temp-file drover-keys-test-readme
+    (insert-file-contents drover-keys-test-readme)
+    (pcase-let ((`(,start . ,end) (drover-keys-test-readme-example)))
+      (delete-region start end)
+      (goto-char start)
+      (insert (string-join (drover-keys-test-readme-menu) "\n") "\n"))))
+
+(ert-deftest drover-keys-test-readme-menu ()
+  "README shows the menu as drawn: when it changed, make readme-menu writes it."
+  (should (equal (with-temp-buffer
+                   (insert-file-contents drover-keys-test-readme)
+                   (pcase-let ((`(,start . ,end) (drover-keys-test-readme-example)))
+                     (split-string (buffer-substring start end) "\n" t)))
+                 (drover-keys-test-readme-menu))))
+
 ;;;; The View menu
 
 (defun drover-keys-test-setting (key &optional menu)
