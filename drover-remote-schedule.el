@@ -63,6 +63,7 @@
 (declare-function spyglass-connection-live-p "ext:spyglass-conn" (connection))
 
 (defvar drover-remote-handoff-piece-limit)
+(defvar drover-items-work-through-prompts)
 
 (defconst drover-remote-schedule-limit 200
   "Scheduled prompts at most a host tells its peers, the newest.")
@@ -379,6 +380,26 @@ scheduled, or why it was not."
               (dolist (pending (cdr entry))
                 (drover-with-reporting "remote schedule"
                   (drover-remote--new-reply pending answer)))))))))))
+
+(defun drover-remote-schedule-work-through (record name)
+  "Have RECORD, this host's, work through its items for the peer NAME.
+This host's queue sends its own `drover-items-work-through-prompts', one
+after the other, as `drover-items-work-through' does here, and keeps
+that NAME asked.  Return them, a line each; signal an error telling why
+when they were not queued.  The user here did not act: the turn is not
+noted as handed back, and RECORD's buffers stay as they are."
+  (require 'drover-items)
+  (require 'drover-links)
+  (let* ((peer (drover-remote--peer name))
+         (conversation (or (drover-links-conversation record)
+                           (user-error "Its conversation is not known yet")))
+         (jobs (drover-quietly
+                 (drover-schedule-add-chain (drover-remote--schedule-target record conversation nil peer)
+                                            drover-items-work-through-prompts
+                                            (format "asked from %s" (drover-remote--label peer))))))
+    (drover-remote--event peer 'schedule "scheduled %d prompts for %s, to work through its items"
+                          (length jobs) (drover-session-display-title record))
+    (mapcar (lambda (job) (drover-schedule--prompt-line (plist-get job :prompt))) jobs)))
 
 (defun drover-remote-schedule--peer-job (peer message reply action)
   "Return the scheduled prompt MESSAGE's :job names, for PEER's ACTION, or nil.

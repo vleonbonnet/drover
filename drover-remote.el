@@ -107,6 +107,7 @@
 (declare-function drover-conversation-stop-all "drover-conversation" ())
 (declare-function drover-conversation-file "drover-conversation" (session))
 (declare-function drover-schedule-deliver "drover-schedule" (target prompt &rest properties))
+(declare-function drover-remote-schedule-work-through "drover-remote-schedule" (record name))
 (declare-function drover-remote-goal-answer "drover-remote-goal" (state peer connection message reply))
 (declare-function drover-remote-goal-on-message "drover-remote-goal" (peer message))
 (declare-function drover-remote-goal-follow "drover-remote-goal" (peer))
@@ -374,7 +375,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
     "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
-    "draft-files" "send-user" "draft-to" "budgets" "model-ids")
+    "draft-files" "send-user" "draft-to" "budgets" "model-ids" "work-through")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -562,7 +563,10 @@ see drover-remote-budget.el); \"model-ids\": each model it tells
 \(requests `catalogs' and `opts') carries the identity it shares with
 the same model of other providers (:lid) and the provider serving it
 \(:sp), for a peer to choose a model, then its provider, as the prompt
-does (see `drover-remote--wire-model').  Told with them,
+does (see `drover-remote--wire-model'); \"work-through\": it has a
+session list its items, then work through them, for its peers (action
+`work-through', see `drover-items-work-through'), the answer telling
+the prompts it sends (:data).  Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -1226,6 +1230,7 @@ greys out what its access forbids, and this host checks it again."
                       "send")
                  (and (drover-supports-p record :apply-options) "options")
                  (and (drover-wrap-up-p record) "wrap-up")
+                 (and (not (drover-session-archived-p record)) (drover-supports-p record :submit) "work-through")
                  ;; Its choices of notifications and of work left running,
                  ;; which this host keeps.
                  "notify" "background-work" "stall-watch"
@@ -2541,7 +2546,8 @@ last drops the sessions it did not list."
 
 (defconst drover-remote--actions
   '("interrupt" "mark-seen" "archive" "unarchive" "delete" "rename" "answer" "send" "options"
-    "wrap-up" "notify" "background-work" "stall-watch" "dismiss" "fork" "compact" "withdraw" "summarize")
+    "wrap-up" "work-through" "notify" "background-work" "stall-watch" "dismiss" "fork" "compact" "withdraw"
+    "summarize")
   "The actions on its sessions a host performs for its peers.")
 
 (defun drover-remote--note-ops (peer key data)
@@ -2991,6 +2997,7 @@ OBJECT is \"it\" or \"its sessions\", which the phrase ends with."
   (let ((its (if (equal object "it") "its" "their")))
     (pcase action
       ("wrap-up" (format "wrap %s up" object))
+      ("work-through" (format "have %s work through %s items" object its))
       ("notify" (format "keep a choice of notifications for %s" object))
       ("background-work" (format "keep a choice of %s work left running for %s" its object))
       ("stall-watch" (format "keep a choice of watching %s for stalls" object))
@@ -4161,6 +4168,11 @@ Nothing shows a window nor asks."
        (condition-case err
            (progn (drover-wrap-up-session record drover-remote--acting-peer)
                   (then))
+         (error (else (drover-error-message err)))))
+      ("work-through"
+       (condition-case err
+           (progn (require 'drover-remote-schedule)
+                  (done (vconcat (drover-remote-schedule-work-through record drover-remote--acting-peer))))
          (error (else (drover-error-message err)))))
       ("options"
        (if (not (drover-supports-p record :apply-options))
