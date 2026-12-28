@@ -4279,31 +4279,6 @@ them."
          (oset section end (copy-marker (oref section end)))))
      section)))
 
-(defvar magit--ellipses-sections)
-(defvar magit-section--opened-sections)
-
-(defun drover-list--release-markers ()
-  "Detach the markers of the sections of the current list, before it is erased.
-Markers detached cost later insertions nothing, while those of sections
-no longer drawn would until collected.  Magit forgets those sections,
-whose positions are gone: the ellipses it painted and the sections
-Isearch opened."
-  (dolist (variable '(magit--ellipses-sections magit-section--opened-sections))
-    (when (boundp variable)
-      (set variable nil)))
-  (setq magit--context-menu-section nil)
-  (when magit-root-section
-    (let ((markers nil))
-      (magit-map-sections
-       (lambda (section)
-         (dolist (position (list (oref section start) (oref section content) (oref section end)))
-           (when (markerp position)
-             (push position markers)))))
-      ;; Detaching a marker finds it from the newest of the buffer: the
-      ;; newest first, each is found at once.
-      (dolist (marker markers)
-        (set-marker marker nil)))))
-
 ;;;; Keeping point
 
 (defun drover-list--anchor (position)
@@ -4428,13 +4403,8 @@ forgotten, drawn with the rest, unless KEEP-PENDING is non-nil."
     (drover-list--drop-caches)
     (pcase-dolist (`(,marker . ,_) drover-list--animated)
       (set-marker marker nil))
-    (drover-list--release-markers)
-    (setq magit-section-pre-command-section nil
-          magit-section-highlight-overlays nil
-          magit-section-selection-overlays nil
-          magit-section-highlighted-sections nil
-          magit-section-focused-sections nil
-          drover-list--caches nil
+    (drover-forget-sections)
+    (setq drover-list--caches nil
           drover-list--drawn (make-hash-table :test #'equal)
           drover-list--title-states (make-hash-table :test #'equal)
           drover-list--width (drover-list--line-width)

@@ -941,5 +941,21 @@ leading back to what holds it would print it all."
       (should object)
       (should (drover-test-printed-length object 20000)))))
 
+(defun drover-test-forgets-sections (draw)
+  "Check that DRAW, which draws the current buffer anew, lets its old sections go.
+Their markers are detached: those left would slow each later insertion.
+The sections drawn then have markers of their own."
+  (cl-flet ((markers ()
+              (let ((markers nil))
+                (magit-map-sections (lambda (section)
+                                      (push (oref section start) markers)
+                                      (push (oref section end) markers)))
+                markers)))
+    (let ((before (markers)))
+      (should (seq-every-p #'marker-buffer before))
+      (funcall draw)
+      (should-not (seq-some #'marker-buffer before))
+      (should (seq-every-p (lambda (marker) (eq (marker-buffer marker) (current-buffer))) (markers))))))
+
 (provide 'drover-test-helpers)
 ;;; drover-test-helpers.el ends here

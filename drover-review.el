@@ -1023,6 +1023,7 @@ What showed stays until they arrive."
 (defun drover-review--draw-waiting ()
   "Draw the review as its changes are fetched."
   (let ((inhibit-read-only t))
+    (drover-forget-sections)
     (erase-buffer)
     (insert (propertize (format "Fetching the changes of %s…\n"
                                 (downcase (alist-get drover-review--scope drover-review-scopes)))
@@ -1063,6 +1064,7 @@ Point keeps to the section it was in."
          (here (when-let* ((section (magit-current-section)))
                  (cons (magit-section-ident section) (- (point) (oref section start))))))
     (remove-overlays)
+    (drover-forget-sections)
     (erase-buffer)
     (setq magit-root-section nil)
     (magit-insert-section (drover-review)

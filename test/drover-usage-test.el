@@ -592,7 +592,8 @@ anew only when a login changed."
                   (should (string-match-p "OpenCode · github-copilot · claude-opus-5.5: included" text))
                   (should (string-match-p "recorded by OpenCode" text))
                   (should (string-match-p "Claude Code · anthropic · claude-opus-5-5: your prices" text)))
-                (funcall (drover-usage--set 'drover-usage-group-by) 'day)
+                (drover-test-forgets-sections
+                 (lambda () (funcall (drover-usage--set 'drover-usage-group-by) 'day)))
                 (should (string-match-p "Usage ever, by day" (buffer-string))))
               (kill-buffer drover-usage-buffer-name)))
         (sqlite-close db)))))
