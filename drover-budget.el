@@ -343,6 +343,21 @@ of the cap, waiting from 80%, quiet below; its tooltip tells each."
                             (* 6 (length shown))))
       (global-status-clear 'drover-budget))))
 
+;;;###autoload
+(defun drover-budget-over (name)
+  "Return the budget NAME while it is over its cap, or nil.
+Its provider refuses every request until the period ends, so an
+automation can wait instead of failing.  NAME is the :name of a source
+of this host or of a budget a peer owns.  The value is a plist of
+:spend, :max and :reset, when the period ends, in seconds since the
+epoch, or nil when the source does not tell."
+  (drover-budget--load)
+  (when-let* ((budget (seq-find (lambda (shown) (equal (plist-get (car shown) :name) name))
+                                (drover-budget--shown)))
+              (entry (cdr budget))
+              ((drover-budget--over-p entry)))
+    (list :spend (plist-get entry :spend) :max (plist-get entry :max) :reset (plist-get entry :reset))))
+
 ;;;; Telling
 
 (defun drover-budget--body (entry threshold)
