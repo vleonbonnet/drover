@@ -115,6 +115,7 @@
 (declare-function drover-remote-items-on-message "drover-remote-items" (peer message))
 (declare-function drover-remote-items-follow "drover-remote-items" (peer))
 (declare-function drover-remote-handoff-answer "drover-remote-handoff" (state peer message reply))
+(declare-function drover-remote-notice-answer "drover-remote-notice" (state peer message reply))
 (declare-function drover-remote-owners-answer "drover-remote-owners" (peer message reply))
 (declare-function drover-remote-drafts-answer "drover-remote-drafts" (state peer connection message reply))
 (declare-function drover-remote-drafts-on-message "drover-remote-drafts" (peer message))
@@ -375,7 +376,7 @@ a host telling fewer runs an older drover, refused until it is updated
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
     "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
-    "draft-files" "send-user" "draft-to" "budgets" "model-ids" "work-through")
+    "draft-files" "send-user" "draft-to" "budgets" "model-ids" "work-through" "notice")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -566,7 +567,9 @@ the same model of other providers (:lid) and the provider serving it
 does (see `drover-remote--wire-model'); \"work-through\": it has a
 session list its items, then work through them, for its peers (action
 `work-through', see `drover-items-work-through'), the answer telling
-the prompts it sends (:data).  Told with them,
+the prompts it sends (:data); \"notice\": it gives one of its sessions
+a notice for a peer (request `notice', see `drover-remote-notice').
+Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
 
@@ -7775,6 +7778,9 @@ message `chg'."
         ("handoff"
          (require 'drover-remote-handoff)
          (drover-remote-handoff-answer state peer message reply))
+        ("notice"
+         (require 'drover-remote-notice)
+         (drover-remote-notice-answer state peer message reply))
         ("owners"
          (require 'drover-remote-owners)
          (drover-remote-owners-answer peer message reply))
