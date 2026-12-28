@@ -536,6 +536,7 @@ x")))))))
      (drover-test-with-backend ,sessions
        (let* ((drover-remote--state (drover-remote--state-make :epoch "e1"))
               (state drover-remote--state)
+              (drover-remote--held (make-hash-table :test #'equal))
               (sent nil)
               (drover-changed-hook (list #'drover-remote--owner-changed)))
          (drover-index)
@@ -623,6 +624,154 @@ x")))))))
         (drover-remote--subscribe state 'c4 peer (list :epoch "e1" :rev 2))
         (drover-remote--flush (gethash 'c4 (drover-remote--state-subs state)))
         (should (equal (plist-get (cdar sent) :t) "snap"))))))
+
+(defun drover-remote-test--take (table messages)
+  "Hold in TABLE the records of MESSAGES, snapshots compared, oldest first.
+Return the identifiers of the sessions they carried, sorted."
+  (let ((ids nil))
+    (dolist (message messages)
+      (seq-doseq (data (plist-get message :recs))
+        (should (plist-get data :h))
+        (push (aref (plist-get data :k) 1) ids)
+        (drover-remote--hold table data))
+      (drover-remote--hold-groups table message))
+    (sort ids #'string<)))
+
+(ert-deftest drover-remote-test-compares-groups ()
+  "A peer telling digests of what it holds is sent the groups that differ, whole."
+  (drover-remote-test-owning (mapcar (lambda (number) (drover-test-session (format "s%03d" number)))
+                                     (number-sequence 1 300))
+    (let ((peer (drover-remote-test--peer state "core"))
+          (drover-remote-batch 50)
+          (drover-remote-window 1000)
+          (table (drover-remote--held-table "core" "live"))
+          (serial 0))
+      (cl-labels ((held () (sort (mapcar (lambda (text) (string-remove-prefix "fake " text))
+                                         (hash-table-keys table))
+                                 #'string<))
+                  (served () (sort (mapcar #'drover-session-id drover-test-sessions) #'string<))
+                  (group (id count) (drover-remote--group (drover-remote--place (concat "fake " id)) count))
+                  (subscribe (&optional count sums)
+                    (let ((connection (intern (format "c%d" (cl-incf serial))))
+                          (count (or count (drover-remote--held-count "core" '("live")))))
+                      (setq sent nil)
+                      (drover-remote--subscribe
+                       state connection peer
+                       (list :epoch "e0" :rev 1 :groups count
+                             :sums (or sums (drover-remote--held-sums "core" "live" count))))
+                      (let ((sub (gethash connection (drover-remote--state-subs state))))
+                        (while (drover-remote--sub-kind sub) (drover-remote--flush sub)))
+                      (nreverse (mapcar #'cdr sent))))
+                  (change (id function)
+                    (let ((copy (drover-copy-record (seq-find (lambda (session) (equal (drover-session-id session) id))
+                                                              drover-test-sessions))))
+                      (funcall function copy)
+                      (setq drover-test-sessions
+                            (cons copy (seq-remove (lambda (session) (equal (drover-session-id session) id))
+                                                   drover-test-sessions)))
+                      (drover-backend-changed 'fake id)
+                      (drover-changed-now))))
+        ;; Nothing held: all of them, each group whole in one message.
+        (let ((messages (subscribe)))
+          (should (length> messages 5))
+          (should (seq-every-p (lambda (message) (length< (plist-get message :recs) 51)) messages))
+          (should (eq (plist-get (car messages) :first) t))
+          (should (equal (mapcar (lambda (message) (plist-get message :last)) (last messages 2)) '(:false t)))
+          (let ((groups (mapcan (lambda (message) (append (plist-get message :groups) nil)) messages)))
+            (should (equal groups (seq-uniq groups))))
+          (dolist (message messages)
+            (seq-doseq (data (plist-get message :recs))
+              (should (seq-contains-p (plist-get message :groups)
+                                      (group (aref (plist-get data :k) 1) (plist-get message :of))))))
+          (should (equal (drover-remote-test--take table messages) (served))))
+        ;; The same held: one message, no session.
+        (let ((messages (subscribe)))
+          (should (length= messages 1))
+          (should (equal (plist-get (car messages) :recs) []))
+          (should (equal (plist-get (car messages) :groups) []))
+          (should (eq (plist-get (car messages) :last) t)))
+        ;; Its display in other faces: the same session.
+        (change "s007" (lambda (session)
+                         (setf (drover-session-agent-display session) (propertize "Build" 'face 'bold))))
+        (drover-remote-test--take table (subscribe))
+        (change "s007" (lambda (session)
+                         (setf (drover-session-agent-display session) (propertize "Build" 'face 'italic))))
+        (should-not (drover-remote-test--take table (subscribe)))
+        ;; One changed, one gone, one new: the sessions of their groups.
+        (let* ((count (drover-remote--held-count "core" '("live")))
+               (groups (mapcar (lambda (id) (group id count)) '("s010" "s020" "new"))))
+          (change "s010" (lambda (session) (setf (drover-session-title session) "Changed")))
+          (setq drover-test-sessions
+                (cons (drover-test-session "new")
+                      (seq-remove (lambda (session) (equal (drover-session-id session) "s020")) drover-test-sessions)))
+          (drover-backend-changed 'fake "s020") (drover-backend-changed 'fake "new") (drover-changed-now)
+          (should (equal (drover-remote-test--take table (subscribe count))
+                         (seq-filter (lambda (id) (memql (group id count) groups)) (served))))
+          (should (equal (held) (served)))
+          (should-not (drover-remote-test--take table (subscribe))))
+        ;; Digests that are none: all of them.  No number of groups: a snapshot as before.
+        (should (equal (drover-remote-test--take table (subscribe 64 "abc")) (served)))
+        (dolist (count (list 0 -1 "64" (1+ drover-remote--group-limit)))
+          (let ((messages (subscribe count "")))
+            (should-not (plist-member (car messages) :groups))
+            (should (length= (served) (apply #'+ (mapcar (lambda (message) (length (plist-get message :recs)))
+                                                         messages))))
+            (should-not (plist-member (aref (plist-get (car messages) :recs) 0) :h))))))))
+
+(ert-deftest drover-remote-test-fetches-differences ()
+  "Archived sessions fetched again come as they are held, but those that changed."
+  (drover-remote-test-owning nil
+    (let* ((peer (drover-remote-test--peer state "core"))
+           (archive (mapcar (lambda (number)
+                              (drover-test-session (format "s%d" number) :archived 1000.0))
+                            (number-sequence 1 30)))
+           (fetched nil)
+           (carried nil))
+      (setf (drover-remote--peer-backend peer) 'remote:core
+            (drover-remote--peer-ops peer) (make-hash-table :test #'equal))
+      (drover-register-backend 'fake :sessions #'ignore :archived (lambda (callback) (funcall callback archive)))
+      (cl-letf (((symbol-function 'drover-remote--request)
+                 (lambda (peer message callback &rest _)
+                   (setq sent nil carried nil)
+                   (should (equal (plist-get message :op) "fetch"))
+                   (drover-remote--serve-fetch 'c1 "archived" (plist-get message :gen)
+                                               (plist-get message :groups) (plist-get message :held))
+                   (funcall callback (list :ok t :sources (vconcat (drover-remote--fetch-sources "archived"))) nil)
+                   (dolist (entry (reverse sent))
+                     (seq-doseq (data (plist-get (cdr entry) :recs))
+                       (push (aref (plist-get data :k) 1) carried))
+                     (drover-remote--fetched peer (cdr entry))))))
+        (cl-flet ((fetch ()
+                    (drover-remote--fetch peer "archived" (lambda (sessions) (setq fetched sessions)))
+                    (sort (mapcar (lambda (session) (cdr (drover-session-id session))) fetched) #'string<))
+                  (kept () (sort (mapcar #'drover-session-id archive) #'string<)))
+          (should (equal (fetch) (kept)))
+          (should (length= carried 30))
+          (should (seq-every-p #'drover-session-archived fetched))
+          ;; Nothing changed: the same records, none carried.
+          (let ((before fetched))
+            (should (equal (fetch) (kept)))
+            (should-not carried)
+            (should (seq-every-p (lambda (record) (memq record before)) fetched)))
+          ;; One gone, one renamed: few carried, both told.
+          (setq archive (cons (drover-test-session "s2" :archived 1000.0 :title "Renamed") (nthcdr 2 archive)))
+          (should (equal (fetch) (kept)))
+          (should (member "s2" carried))
+          (should (length< carried 6))
+          (should (equal (drover-session-title (seq-find (lambda (session)
+                                                           (equal (drover-session-id session) '(fake . "s2")))
+                                                         fetched))
+                         "Renamed"))
+          ;; Decoded anew from what is held, as after a restart.
+          (clrhash (drover-remote--peer-rows peer))
+          (should (equal (fetch) (kept)))
+          (should-not carried)
+          (should (seq-every-p #'drover-session-archived fetched))
+          ;; A backend gone from its host is held no more.
+          (should (member "archived/fake" (drover-remote--held-lists "core" "archived")))
+          (drover-unregister-backend 'fake)
+          (should-not (fetch))
+          (should-not (member "archived/fake" (drover-remote--held-lists "core" "archived"))))))))
 
 (ert-deftest drover-remote-test-tombstones-bounded ()
   "Tombstones are kept for the last sessions gone only, the floor rising past them."
@@ -1895,6 +2044,92 @@ Its host lists it no longer live, and serves it with its older sessions."
                                                            (string-prefix-p "Session new"
                                                                             (drover-session-title session)))))
       (should (>= (plist-get (drover-remote-test-stats) :snapshots) 2)))))
+
+;;;;; Nothing sent twice
+
+(defmacro drover-remote-test-counting (&rest body)
+  "Run BODY with `taken' the identifiers of the sessions peers sent, newest first."
+  (declare (indent 0) (debug t))
+  `(let* ((taken nil)
+          (note (lambda (data &rest _) (push (aref (plist-get data :k) 1) taken))))
+     (advice-add 'drover-remote-decode-record :before note)
+     (unwind-protect (progn ,@body)
+       (advice-remove 'drover-remote-decode-record note))))
+
+(ert-deftest drover-remote-test-restart-sends-differences ()
+  "A peer restarting its remote layer sends again only the sessions that changed."
+  (drover-remote-test-with nil
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (drover-remote-test-command "sessions" :n 40)
+    (drover-remote-test-synced 40)
+    (let* ((peer (drover-remote--peer "agent"))
+           (epoch (drover-remote--peer-epoch peer)))
+      (drover-remote-test-counting
+        (drover-remote-test-command "restart")
+        (drover-remote-test-wait (lambda () (not (equal (drover-remote--peer-epoch peer) epoch))))
+        (drover-remote-test-synced 40)
+        (should (equal taken nil))))))
+
+(ert-deftest drover-remote-test-own-restart-keeps-rows ()
+  "This host restarting its remote layer lists what it held at once, and is sent nothing again."
+  (drover-remote-test-with nil
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (drover-remote-test-command "sessions" :n 40)
+    (drover-remote-test-synced 40)
+    (drover-remote-mode 1)
+    (drover-changed-now)
+    (should (length= (drover-remote-test-remote) 40))
+    (should (seq-every-p #'drover-session-stale (drover-remote-test-remote)))
+    (drover-remote-test-synced 40 (lambda (session) (not (drover-session-stale session))))
+    (should (= (or (plist-get (drover-remote-test-stats) :records) 0) 0))
+    ;; Turned off, it keeps nothing.
+    (drover-remote-mode -1)
+    (should (zerop (hash-table-count drover-remote--held)))))
+
+(ert-deftest drover-remote-test-archived-sends-differences ()
+  "Archived sessions fetched again, on a new connection or not, go only when they changed."
+  (drover-remote-test-with nil
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-synced 2)
+    (should (drover-remote-test-archived "gone1"))
+    (let ((peer (drover-remote--peer "agent")))
+      (cl-flet ((fetched () (drover-remote-test-wait (lambda () (not (drover-fetch-pending-p))))))
+        (fetched)
+        (drover-remote-test-counting
+          (drover-keep-fetched '(archived))
+          (fetched)
+          (spyglass-connection-drop-stream (drover-remote--peer-dialed peer))
+          (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open)))
+          (drover-remote-test-synced 2 (lambda (session) (not (drover-session-stale session))))
+          (fetched)
+          (should (drover-remote-test-archived "gone1"))
+          (fetched)
+          (should (equal taken nil)))))))
+
+(ert-deftest drover-remote-test-cut-snapshot-goes-on ()
+  "A snapshot cut by its stream ending goes on from what had come."
+  (drover-remote-test-with nil
+    (let ((drover-remote-batch 10))
+      (drover-remote-test-connect (drover-remote-test-start-agent dir))
+      (let ((peer (drover-remote--peer "agent"))
+            (cut nil))
+        (drover-remote-test-counting
+          (let ((stop (lambda (&rest _)
+                        (when (and (not cut) (length> taken 250))
+                          (setq cut t)
+                          (run-at-time 0 nil #'spyglass-connection-drop-stream
+                                       (drover-remote--peer-dialed peer))))))
+            (advice-add 'drover-remote-decode-record :after stop)
+            (unwind-protect
+                (progn
+                  (drover-remote-test-command "sessions" :n 1000)
+                  (drover-remote-test-synced 1000))
+              (advice-remove 'drover-remote-decode-record stop)))
+          (should cut)
+          ;; But for the groups the cut split, of a few sessions each.
+          (should (length= (seq-uniq taken) 1000))
+          (should (length< taken 1015)))))))
 
 (ert-deftest drover-remote-test-both-dial ()
   "When both hosts dial, both keep the connection dialed by the host whose name sorts first."
