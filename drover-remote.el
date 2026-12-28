@@ -4603,7 +4603,8 @@ Nothing shows a window nor asks."
 As `drover-remote--perform' sends one, SETTLE told WAITS, non-nil when
 the prompt goes while RECORD waits on a request of the user's, which it
 then waits behind.  Its options apply first; a session that cannot take
-it now has it queued (see `drover-remote--queue-prompt').  A prompt the
+it now has it queued (see `drover-remote--queue-prompt'), and one that
+cannot apply is told in place of sending.  A prompt the
 peer's user wrote (:user) counts as typed here (see
 `drover-note-user-prompt'), as it goes or is queued: what it did, such
 as the drafts it approved, goes back to the peer as the session's data."
@@ -4643,10 +4644,14 @@ as the drafts it approved, goes back to the peer as the session's data."
        ((not options)
         (setq data (users))
         (funcall submit))
-       ;; Its options first, as the prompt applies them before sending.
+       ;; Its options first, as the prompt applies them before sending; one
+       ;; that does not apply keeps the prompt from going.
        (t
-        (setq data (users))
-        (drover-remote--apply-options record args (lambda (_ok &optional _message) (funcall submit))))))))
+        (drover-remote--apply-options record args
+                                      (lambda (ok &optional message)
+                                        (if (not ok) (else message)
+                                          (setq data (users))
+                                          (funcall submit)))))))))
 
 (defun drover-remote--user-prompt-data (done)
   "Return what a prompt of the peer's user did here, DONE, as it travels, or nil.
@@ -4761,18 +4766,13 @@ once its backend applied them; nothing shows a window nor asks."
                  (drover-prompt-options-for record
                                             (list :agent (plist-get args :agent) :model model
                                                   :variant (plist-get args :variant)))
+                 ;; Its word that they apply is enough: what :options tells may
+                 ;; be the last turn's, as a Claude terminal's transcript does.
                  (lambda ()
                    (drover-with-reporting "remote options"
-                     (let* ((now (and (drover-supports-p record :options)
-                                      (drover-backend-call record :options)))
-                            (current (plist-get now :model)))
-                       (cond
-                        ((and asked (not runs))
-                         (settle nil (format "%s cannot run %s" engine (cdr asked))))
-                        ((and model (drover-model-p current)
-                              (not (equal (drover-model-key current) (drover-model-key model))))
-                         (settle nil (format "applied, but it runs %s" (drover-model-label current))))
-                        (t (settle t))))))
+                     (if (and asked (not runs))
+                         (settle nil (format "%s cannot run %s" engine (cdr asked)))
+                       (settle t))))
                  (lambda (reason) (settle nil reason)))))
           (error (settle nil (drover-error-message err))))))))
 
