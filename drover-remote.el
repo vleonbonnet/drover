@@ -175,6 +175,8 @@
 (declare-function spyglass-ssh-transport "ext:spyglass-conn" (host &rest arguments))
 (declare-function spyglass-register-channel "ext:spyglass-channel" (name handler &rest arguments))
 (declare-function spyglass-unregister-channel "ext:spyglass-channel" (name))
+(declare-function spyglass-channel-decode "ext:spyglass-channel" (bytes))
+(declare-function spyglass-channel-encode "ext:spyglass-channel" (message))
 (declare-function spyglass-channel-send "ext:spyglass-channel" (connection channel message))
 (declare-function spyglass-channel-request "ext:spyglass-channel"
                   (connection channel message callback &optional timeout))
@@ -681,7 +683,10 @@ told nothing of it.")
   (awaited nil :documentation "Records awaited, as (KEY THEN ELSE TIMER), KEY the owner's.
 See `drover-remote--await-record'.")
   (mirrors nil :documentation "The buffers mirroring its sessions' terminals here, by the owner's key.")
-  (reach nil :documentation "How this host last dialed it, a plist (see `drover-remote--reach')."))
+  (reach nil :documentation "How this host last dialed it, a plist (see `drover-remote--reach').")
+  (rows (make-hash-table :test #'equal)
+        :documentation "Its older and archived sessions decoded, by list held.
+See `drover-remote--held-rows'."))
 
 (cl-defstruct (drover-remote--sub (:constructor drover-remote--sub-make)
                                   (:copier nil))
@@ -690,7 +695,7 @@ See `drover-remote--await-record'.")
   (peer nil :documentation "Its name.")
   (held nil :documentation "The revision it holds once a snapshot or update was sent.")
   (dirty nil :documentation "Hash table of the keys changed since last sent.")
-  (kind nil :documentation "The batch being sent: `snap', `up', or nil.")
+  (kind nil :documentation "The batch being sent: `snap', `up', `sum' while it is compared, or nil.")
   (keys nil :documentation "Keys of the batch not sent yet.")
   (from nil :documentation "The revision the batch goes from.")
   (to nil :documentation "The revision the batch goes to.")
@@ -698,7 +703,11 @@ See `drover-remote--await-record'.")
   (sent 0 :documentation "The last message number sent.")
   (acked 0 :documentation "The last message number acknowledged.")
   (timer nil :documentation "Timer sending what is due.")
-  (stats nil :documentation "Counters and measures, a plist."))
+  (stats nil :documentation "Counters and measures, a plist.")
+  (hashed nil :documentation "Non-nil when it holds the records it takes by their fingerprints.")
+  (digests nil :documentation "The digests of what it holds, a vector, until compared.")
+  (summed nil :documentation "Sessions of the batch encoded to compare (see `drover-remote--summed').")
+  (packs nil :documentation "Messages of the batch not sent yet (see `drover-remote--differing')."))
 
 (cl-defstruct (drover-remote--state (:constructor drover-remote--state-make)
                                     (:copier nil))
@@ -1438,6 +1447,283 @@ minus this host's.  Nil when DATA names no session."
                          (and (stringp story)
                               (drover-bound-text story drover-brief-recap-lines drover-brief-session-limit))))))))
 
+;;;; Comparing what a peer holds
+;;
+;; A host keeps the records a peer sent, each with its fingerprint, and
+;; asks for what differs: it puts them in groups by a hash of their keys,
+;; and sends one digest a group.  The owner puts its own sessions in the
+;; same groups, and sends whole those whose digests differ.
+
+(defconst drover-remote--group-size 6
+  "Sessions of a list held in a group, about.
+Larger groups make the digests shorter, and send again more sessions
+beside one that changed.")
+
+(defconst drover-remote--group-least 64
+  "Groups at least a list held is put in, for one grown long since.")
+
+(defconst drover-remote--group-default 512
+  "Groups a list of which nothing is held comes in.")
+
+(defconst drover-remote--group-limit 4096
+  "Groups at most a list may be compared in.")
+
+(defconst drover-remote--digest-size 12
+  "Hexadecimal digits of a fingerprint and of a group's digest.")
+
+(defconst drover-remote--digest-none (make-string drover-remote--digest-size ?0)
+  "The digest of a group without sessions.")
+
+(defun drover-remote--sha1 (text)
+  "Return the SHA-1 of TEXT in UTF-8, in hexadecimal digits."
+  (secure-hash 'sha1 (encode-coding-string text 'utf-8 t)))
+
+(defun drover-remote--data-text (data)
+  "Return the text naming the session of DATA, a record as it travels, or nil.
+Both hosts compare its sessions under that text."
+  (when-let* (((consp data))
+              (key (plist-get data :k))
+              ((vectorp key))
+              ((length= key 2))
+              ((stringp (aref key 0)))
+              ((or (stringp (aref key 1)) (integerp (aref key 1)))))
+    (format "%s %s" (aref key 0) (aref key 1))))
+
+(defun drover-remote--place (text)
+  "Return the place of the session TEXT names, an integer under 2^28.
+Sessions in the order of their places are in the order of their groups,
+however many these are (see `drover-remote--group')."
+  (string-to-number (substring (drover-remote--sha1 text) 0 7) 16))
+
+(defun drover-remote--group (place count)
+  "Return the group of PLACE among COUNT groups."
+  (ash (* place count) -28))
+
+(defun drover-remote--fingerprint (encoded record)
+  "Return the fingerprint of ENCODED, the session RECORD as it travels.
+It tells its texts only: the faces lists show some in follow the place
+of an agent in a catalog, the session itself being the same."
+  (let ((bare encoded))
+    (cl-flet ((bare (name value)
+                (unless (member (plist-get encoded name) (list nil (drover-remote--plain value)))
+                  (when (eq bare encoded) (setq bare (copy-sequence encoded)))
+                  (setq bare (plist-put bare name (drover-remote--plain value))))))
+      (bare :provider (drover-session-provider record))
+      (bare :agent-display (drover-session-agent-display record)))
+    (substring (secure-hash 'sha1 (spyglass-channel-encode bare)) 0 drover-remote--digest-size)))
+
+(defun drover-remote--summed (encoded record)
+  "Return ENCODED, the session RECORD as it travels, as compared.
+A list (TEXT PLACE FINGERPRINT DATA), DATA being ENCODED with its
+fingerprint, as H."
+  (let ((text (drover-remote--data-text encoded))
+        (hash (drover-remote--fingerprint encoded record)))
+    (list text (drover-remote--place text) hash (append (list :h hash) encoded))))
+
+(defun drover-remote--digests (entries count)
+  "Return the digests of the COUNT groups of ENTRIES, a vector of strings.
+ENTRIES are sessions as (TEXT PLACE FINGERPRINT . REST).  The digest of
+a group changes with its sessions and their fingerprints."
+  (let ((groups (make-vector count nil)))
+    (pcase-dolist (`(,text ,place ,hash . ,_) entries)
+      (push (concat text " " hash) (aref groups (drover-remote--group place count))))
+    (dotimes (number count)
+      (aset groups number
+            (if-let* ((lines (aref groups number)))
+                (substring (drover-remote--sha1 (string-join (sort lines #'string<) "\n"))
+                           0 drover-remote--digest-size)
+              drover-remote--digest-none)))
+    groups))
+
+(defun drover-remote--read-digests (count sums)
+  "Return the digests of COUNT groups a peer sent as SUMS, a vector, or nil.
+SUMS is a string, the digests one after another; anything else, or of
+another length, tells that it holds nothing.  Nil when COUNT is not a
+number of groups: the peer does not compare what it holds."
+  (when (and (natnump count) (<= 1 count drover-remote--group-limit))
+    (let ((digests (make-vector count drover-remote--digest-none))
+          (size drover-remote--digest-size))
+      (when (and (stringp sums) (length= sums (* size count)))
+        (dotimes (number count)
+          (aset digests number (substring sums (* size number) (* size (1+ number))))))
+      digests)))
+
+(defun drover-remote--differing (entries digests)
+  "Return the groups of ENTRIES to send a peer holding DIGESTS, and their digests.
+ENTRIES are sessions as `drover-remote--summed' returns them, DIGESTS
+those of what the peer holds.  A cons (PACKS . NOW): PACKS are the
+messages the groups that differ go in, at least one, each (NUMBERS .
+RECORDS), the numbers of its groups and all their records, vectors, up
+to `drover-remote-batch' records unless a single group holds more; NOW
+is what DIGESTS become once they are taken."
+  (let* ((count (length digests))
+         (now (drover-remote--digests entries count))
+         (groups (make-vector count nil))
+         (packs nil) (numbers nil) (records nil) (size 0))
+    (pcase-dolist (`(,_ ,place ,_ ,data) entries)
+      (push data (aref groups (drover-remote--group place count))))
+    (cl-flet ((pack ()
+                (push (cons (vconcat (nreverse numbers)) (vconcat records)) packs)
+                (setq numbers nil records nil size 0)))
+      (dotimes (number count)
+        (unless (equal (aref now number) (aref digests number))
+          (let ((more (length (aref groups number))))
+            (when (and numbers (> (+ size more) drover-remote-batch)) (pack))
+            (push number numbers)
+            (setq records (nconc (aref groups number) records)
+                  size (+ size more)))))
+      (when (or numbers (null packs)) (pack)))
+    (cons (nreverse packs) now)))
+
+;;;;; What this host holds
+
+(defvar drover-remote--held (make-hash-table :test #'equal)
+  "What this host holds of the sessions its peers sent it, in memory only.
+By (PEER . LIST), PEER a name and LIST \"live\", or \"history/SOURCE\" or
+\"archived/SOURCE\" for those fetched: a hash table of the list's
+sessions, each (PLACE FINGERPRINT JSON), its record as received, by the
+text naming it (see `drover-remote--data-text').  By (PEER . clock),
+when PEER was last heard from and its clock's offset, as (TIME .
+OFFSET).  Plain data, apart from the state of the remote layer: it
+outlives a restart of the layer and drover's files loaded anew.")
+
+(defun drover-remote--held-table (name list)
+  "Return the table of the sessions of LIST held of the peer NAME, made if needed."
+  (or (gethash (cons name list) drover-remote--held)
+      (puthash (cons name list) (make-hash-table :test #'equal) drover-remote--held)))
+
+(defun drover-remote--held-forget (name &optional lists)
+  "Forget what is held of the peer NAME: all of it, or its LISTS."
+  (dolist (key (hash-table-keys drover-remote--held))
+    (when (and (equal (car key) name) (or (null lists) (member (cdr key) lists)))
+      (remhash key drover-remote--held))))
+
+(defun drover-remote--held-lists (name kind)
+  "Return the lists of KIND, \"history\" or \"archived\", held of the peer NAME."
+  (let ((lists nil))
+    (dolist (key (hash-table-keys drover-remote--held))
+      (when (and (equal (car key) name) (stringp (cdr key))
+                 (string-prefix-p (concat kind "/") (cdr key)))
+        (push (cdr key) lists)))
+    lists))
+
+(defun drover-remote--held-count (name lists)
+  "Return how many groups to compare the LISTS held of the peer NAME in.
+A power of two suiting the longest, `drover-remote--group-default' when
+nothing is held."
+  (let ((size (apply #'max 0 (mapcar (lambda (list)
+                                       (hash-table-count (drover-remote--held-table name list)))
+                                     lists))))
+    (if (zerop size)
+        drover-remote--group-default
+      (min drover-remote--group-limit
+           (max drover-remote--group-least
+                (expt 2 (ceiling (log (max 1 (/ size (float drover-remote--group-size))) 2))))))))
+
+(defun drover-remote--held-sums (name list count)
+  "Return the digests of the sessions of LIST held of the peer NAME, to send it.
+A string, those of COUNT groups one after another, or empty when none
+is held (see `drover-remote--read-digests')."
+  (let ((entries nil))
+    (maphash (lambda (text entry) (push (cons text entry) entries))
+             (drover-remote--held-table name list))
+    (if entries (string-join (drover-remote--digests entries count)) "")))
+
+(defun drover-remote--hold (table data)
+  "Keep DATA, a record received, in TABLE, one of `drover-remote--held'.
+One without a fingerprint, as a peer not comparing sends them, is held
+no more.  Return the text naming its session, or nil."
+  (when-let* ((text (drover-remote--data-text data)))
+    (let ((hash (plist-get data :h)))
+      (if (and (stringp hash) (string-match-p "\\`[0-9a-f]\\{12\\}\\'" hash))
+          (puthash text (list (drover-remote--place text) hash (spyglass-channel-encode data)) table)
+        (remhash text table)))
+    text))
+
+(defun drover-remote--hold-groups (table message)
+  "Drop from TABLE the sessions gone of the groups MESSAGE lists whole.
+They are those of these groups MESSAGE does not list."
+  (let ((count (plist-get message :of))
+        (numbers (plist-get message :groups)))
+    (when (and (natnump count) (<= 1 count drover-remote--group-limit)
+               (vectorp numbers) (length> numbers 0))
+      (let ((whole (make-bool-vector count nil))
+            (listed (make-hash-table :test #'equal)))
+        (seq-doseq (number numbers)
+          (when (and (natnump number) (< number count)) (aset whole number t)))
+        (seq-doseq (data (plist-get message :recs))
+          (when-let* ((text (drover-remote--data-text data))) (puthash text t listed)))
+        (maphash (lambda (text entry)
+                   (when (and (aref whole (drover-remote--group (car entry) count))
+                              (not (gethash text listed)))
+                     (remhash text table)))
+                 table)))))
+
+(defun drover-remote--offset (peer)
+  "Return the clock of PEER minus this host's, in seconds, as last known, or 0."
+  (let ((connection (drover-remote--peer-connection peer)))
+    (or (and connection (spyglass-connection-clock-offset connection))
+        (cdr (gethash (cons (drover-remote--peer-name peer) 'clock) drover-remote--held))
+        0)))
+
+(defun drover-remote--restore (peer)
+  "List the sessions held of PEER while none are, stale until it tells of them.
+So they show at once as the remote layer starts anew."
+  (let ((table (gethash (cons (drover-remote--peer-name peer) "live") drover-remote--held))
+        (records (drover-remote--peer-records peer))
+        (heard (car (gethash (cons (drover-remote--peer-name peer) 'clock) drover-remote--held)))
+        (offset (drover-remote--offset peer))
+        (keys nil))
+    (when (and table (> (hash-table-count table) 0) (zerop (hash-table-count records)))
+      (setf (drover-remote--peer-stale peer) (or heard (float-time)))
+      (unless (drover-remote--peer-heard peer)
+        (setf (drover-remote--peer-heard peer) heard))
+      (maphash (lambda (_text entry)
+                 (when-let* ((data (spyglass-channel-decode (nth 2 entry)))
+                             (record (drover-remote-decode-record
+                                      data (drover-remote--peer-name peer)
+                                      (drover-remote--peer-backend peer) offset)))
+                   (drover-remote--note-ops peer (drover-session-id record) data)
+                   (setf (drover-session-stale record) (drover-remote--peer-stale peer))
+                   (puthash (drover-session-id record) record records)
+                   (push (drover-session-id record) keys)))
+               table)
+      (drover-remote--event peer 'restore "listed the %d sessions held of it" (length keys))
+      (drover-remote--report peer keys))))
+
+(defun drover-remote--row (peer list data)
+  "Return the session DATA, a record of LIST received from PEER, or nil.
+What its owner allows of it is noted, and it is kept decoded, for
+`drover-remote--held-rows'."
+  (let* ((record (drover-remote-decode-record data (drover-remote--peer-name peer)
+                                              (drover-remote--peer-backend peer)
+                                              (drover-remote--offset peer)))
+         (rows (or (gethash list (drover-remote--peer-rows peer))
+                   (puthash list (make-hash-table :test #'equal) (drover-remote--peer-rows peer)))))
+    (when record
+      (drover-remote--note-ops peer (drover-session-id record) data)
+      (when (and (string-prefix-p "archived/" list) (not (drover-session-archived record)))
+        (setf (drover-session-archived record) t))
+      (puthash (drover-remote--data-text data) (cons (plist-get data :h) record) rows))
+    record))
+
+(defun drover-remote--held-rows (peer list)
+  "Return the sessions of LIST held of PEER, those decoded before as they were."
+  (let ((table (drover-remote--held-table (drover-remote--peer-name peer) list))
+        (rows (gethash list (drover-remote--peer-rows peer)))
+        (all nil))
+    (when rows
+      (dolist (text (hash-table-keys rows))
+        (unless (gethash text table) (remhash text rows))))
+    (maphash (lambda (text entry)
+               (pcase-let ((`(,hash . ,record) (and rows (gethash text rows))))
+                 (when-let* ((record (if (equal hash (nth 1 entry))
+                                         record
+                                       (drover-remote--row peer list (spyglass-channel-decode (nth 2 entry))))))
+                   (push record all))))
+             table)
+    (nreverse all)))
+
 ;;;; Serving this host's sessions
 
 (defun drover-remote--local-p (record)
@@ -1597,7 +1883,10 @@ record does not, as a session is linked to a task by hand."
   "Serve this host's sessions to PEER, subscribed on CONNECTION with MESSAGE.
 STATE is the remote layer's.  MESSAGE tells the epoch and revision it
 holds: under this epoch, with the tombstones reaching back that far, it
-gets the changes since; else a snapshot."
+gets the changes since; else a snapshot.  When MESSAGE tells the digests
+of what it holds too, its snapshot is of the groups that differ, and it
+gets one as well rather than more changes than a message takes, some of
+which it may hold, the stream having ended before their last."
   (let ((old nil))
     (maphash (lambda (other sub)
                (when (and (not (eq other connection))
@@ -1611,35 +1900,42 @@ gets the changes since; else a snapshot."
     (drover-remote--sync-all state))
   (let* ((epoch (plist-get message :epoch))
          (held (plist-get message :rev))
+         (digests (drover-remote--read-digests (plist-get message :groups) (plist-get message :sums)))
+         (dirty (make-hash-table :test #'equal))
+         (reached (and (equal epoch (drover-remote--state-epoch state))
+                       (natnump held)
+                       (>= held (drover-remote--state-floor state))
+                       (<= held (drover-remote--state-rev state))))
          (sub (drover-remote--sub-make :connection connection
                                        :peer (drover-remote--peer-name peer)
-                                       :dirty (make-hash-table :test #'equal))))
+                                       :dirty dirty
+                                       :hashed (and digests t))))
     (puthash connection sub (drover-remote--state-subs state))
-    (if (and (equal epoch (drover-remote--state-epoch state))
-             (natnump held)
-             (>= held (drover-remote--state-floor state))
-             (<= held (drover-remote--state-rev state)))
+    (when reached
+      (dolist (revs (list (drover-remote--state-revs state) (drover-remote--state-tombs state)))
+        (maphash (lambda (key rev) (when (> rev held) (puthash key t dirty))) revs)))
+    (if (and reached (or (null digests) (<= (hash-table-count dirty) drover-remote-batch)))
         (progn
           (drover-remote--stat sub :resumes)
           (drover-remote--event peer 'serve "serving it from revision %s of this host's epoch %s, to %s"
                                 held (drover-remote--state-epoch state) (drover-remote--state-rev state))
           (setf (drover-remote--sub-held sub) held)
-          (maphash (lambda (key rev) (when (> rev held) (puthash key t (drover-remote--sub-dirty sub))))
-                   (drover-remote--state-revs state))
-          (maphash (lambda (key rev) (when (> rev held) (puthash key t (drover-remote--sub-dirty sub))))
-                   (drover-remote--state-tombs state))
           ;; Resynchronized even when nothing changed meanwhile.
-          (when (zerop (hash-table-count (drover-remote--sub-dirty sub)))
+          (when (zerop (hash-table-count dirty))
             (drover-remote--start-batch state sub 'up nil)))
+      (clrhash dirty)
       (drover-remote--stat sub :snapshots)
-      (drover-remote--event peer 'serve "serving it a snapshot of %d sessions: it held %s"
+      (setf (drover-remote--sub-digests sub) digests)
+      (drover-remote--event peer 'serve "serving it %s of %d sessions: it held %s"
+                            (if digests "what differs" "a snapshot")
                             (hash-table-count (drover-remote--state-sent state))
                             (cond ((not (stringp epoch)) "nothing")
                                   ((not (equal epoch (drover-remote--state-epoch state)))
                                    (format "epoch %s, this host's being %s" (drover-bound-line epoch 16)
                                            (drover-remote--state-epoch state)))
+                                  (reached (format "revision %s, far behind" held))
                                   (t (format "revision %s, out of reach" held))))
-      (drover-remote--start-batch state sub 'snap
+      (drover-remote--start-batch state sub (if digests 'sum 'snap)
                                   (hash-table-keys (drover-remote--state-sent state))))
     (drover-remote--schedule-flush sub)))
 
@@ -1651,8 +1947,16 @@ gets the changes since; else a snapshot."
     (remhash connection (drover-remote--state-subs state))))
 
 (defun drover-remote--start-batch (state sub kind keys)
-  "Start sending SUB a batch of KIND, `snap' or `up', of the sessions KEYS.
-The batch goes to the current revision of STATE."
+  "Start sending SUB a batch of KIND, `snap', `sum' or `up', of the sessions KEYS.
+The batch goes to the current revision of STATE.  An update of several
+messages goes in the order of the groups its sessions are compared in,
+so that the stream ending leaves few of them half sent."
+  (when (and (eq kind 'up) (drover-remote--sub-hashed sub) (length> keys drover-remote-batch))
+    (setq keys (mapcar #'cdr (sort (mapcar (lambda (key)
+                                             (cons (drover-remote--place (format "%s %s" (car key) (cdr key)))
+                                                   key))
+                                           keys)
+                                   #'car-less-than-car))))
   (setf (drover-remote--sub-kind sub) kind
         (drover-remote--sub-keys sub) keys
         (drover-remote--sub-from sub) (drover-remote--sub-held sub)
@@ -1688,7 +1992,9 @@ while the peer lags is sent once."
            ((>= (- (drover-remote--sub-sent sub) (drover-remote--sub-acked sub)) drover-remote-window)
             (throw 'done nil))
            ((drover-remote--sub-kind sub)
-            (drover-remote--send-message state sub deadline)
+            (cond ((eq (drover-remote--sub-kind sub) 'sum) (drover-remote--compare state sub deadline))
+                  ((drover-remote--sub-packs sub) (drover-remote--send-pack state sub))
+                  (t (drover-remote--send-message state sub deadline)))
             (when (> (float-time) deadline)
               (drover-remote--schedule-flush sub)
               (throw 'done nil)))
@@ -1703,6 +2009,31 @@ while the peer lags is sent once."
       (drover-remote--stat-max sub (if (= collections gcs-done) :slice-max :slice-gc-max)
                                (- (float-time) start)))))
 
+(cl-defun drover-remote--compare (state sub deadline)
+  "Compare the sessions of SUB's batch with what it holds, until DEADLINE.
+Records are read from STATE as they are now.  Once all are, the batch
+is a snapshot of the groups that differ (see `drover-remote--differing')."
+  (let ((drover--archive-checking (or drover--archive-checking t)))
+    (while-let ((key (pop (drover-remote--sub-keys sub))))
+      (when-let* ((served (gethash key (drover-remote--state-sent state)))
+                  (encoded (drover-remote-encode-record key (car served) (cdr served))))
+        (push (drover-remote--summed encoded (car served)) (drover-remote--sub-summed sub)))
+      (when (> (float-time) deadline)
+        (cl-return-from drover-remote--compare nil))))
+  (setf (drover-remote--sub-packs sub)
+        (car (drover-remote--differing (drover-remote--sub-summed sub) (drover-remote--sub-digests sub)))
+        (drover-remote--sub-kind sub) 'snap
+        (drover-remote--sub-summed sub) nil))
+
+(defun drover-remote--send-pack (state sub)
+  "Send SUB the next message of its snapshot of the groups that differ.
+STATE is the remote layer's."
+  (pcase-let ((`(,numbers . ,records) (pop (drover-remote--sub-packs sub))))
+    (drover-remote--send-batch state sub records
+                               (list :first (if (drover-remote--sub-first sub) t :false)
+                                     :of (length (drover-remote--sub-digests sub)) :groups numbers)
+                               (null (drover-remote--sub-packs sub)))))
+
 (defun drover-remote--send-message (state sub deadline)
   "Send SUB the next message of its batch, until DEADLINE or a full one.
 Records are read from STATE as they are now."
@@ -1716,29 +2047,39 @@ Records are read from STATE as they are now."
       (let* ((key (pop (drover-remote--sub-keys sub)))
              (served (gethash key (drover-remote--state-sent state)))
              (encoded (and served (drover-remote-encode-record key (car served) (cdr served)))))
-        (cond (encoded (push encoded records) (cl-incf count))
+        (cond (encoded (push (if (drover-remote--sub-hashed sub)
+                                 (nth 3 (drover-remote--summed encoded (car served)))
+                               encoded)
+                             records)
+                       (cl-incf count))
               ((not served)
                (when-let* ((id (drover-remote--wire-id (cdr key))))
                  (push (vector (symbol-name (car key)) id) gone))))))
-    (let* ((last (null (drover-remote--sub-keys sub)))
-           (kind (drover-remote--sub-kind sub))
-           (n (cl-incf (drover-remote--sub-sent sub)))
-           (message (append (list :t (symbol-name kind) :n n
-                                  :epoch (drover-remote--state-epoch state)
-                                  :to (drover-remote--sub-to sub)
-                                  :recs (vconcat (nreverse records)))
-                            (if (eq kind 'snap)
-                                (list :first (if (drover-remote--sub-first sub) t :false))
-                              (list :from (drover-remote--sub-from sub)
-                                    :gone (vconcat (nreverse gone))))
-                            (list :last (if last t :false)))))
-      (setf (drover-remote--sub-first sub) nil)
-      (drover-remote--stat sub :messages)
-      (drover-remote--stat sub :records count)
-      (spyglass-channel-send (drover-remote--sub-connection sub) drover-remote-channel message)
-      (when last
-        (setf (drover-remote--sub-held sub) (drover-remote--sub-to sub)
-              (drover-remote--sub-kind sub) nil)))))
+    (drover-remote--send-batch state sub (vconcat (nreverse records))
+                               (if (eq (drover-remote--sub-kind sub) 'snap)
+                                   (list :first (if (drover-remote--sub-first sub) t :false))
+                                 (list :from (drover-remote--sub-from sub)
+                                       :gone (vconcat (nreverse gone))))
+                               (null (drover-remote--sub-keys sub)))))
+
+(defun drover-remote--send-batch (state sub records members last)
+  "Send SUB a message of its batch: RECORDS, a vector, and MEMBERS, a plist.
+LAST non-nil ends the batch.  STATE is the remote layer's."
+  (let ((message (append (list :t (symbol-name (drover-remote--sub-kind sub))
+                               :n (cl-incf (drover-remote--sub-sent sub))
+                               :epoch (drover-remote--state-epoch state)
+                               :to (drover-remote--sub-to sub)
+                               :recs records)
+                         members
+                         (list :last (if last t :false)))))
+    (setf (drover-remote--sub-first sub) nil)
+    (drover-remote--stat sub :messages)
+    (drover-remote--stat sub :records (length records))
+    (spyglass-channel-send (drover-remote--sub-connection sub) drover-remote-channel message)
+    (when last
+      (setf (drover-remote--sub-held sub) (drover-remote--sub-to sub)
+            (drover-remote--sub-digests sub) nil
+            (drover-remote--sub-kind sub) nil))))
 
 (defun drover-remote--acked (state connection message)
   "Note in STATE the acknowledgment MESSAGE of the peer on CONNECTION."
@@ -2003,9 +2344,7 @@ STATE is the remote layer's."
     (drover-remote--event peer 'sub "kept the connection %s; subscribed holding epoch %s revision %s"
                           (if (spyglass-connection-transport connection) "this host dialed" "it dialed")
                           (or (drover-remote--peer-epoch peer) "none") (or (drover-remote--peer-rev peer) "none"))
-    (drover-remote--send connection (list :t "sub"
-                                          :epoch (drover-remote--peer-epoch peer)
-                                          :rev (drover-remote--peer-rev peer)))
+    (drover-remote--send-sub peer connection)
     (drover-remote--resume peer)
     (drover-remote--reopen-mirrors peer)
     (drover-remote--oc-resume peer)
@@ -2016,6 +2355,19 @@ STATE is the remote layer's."
   ;; the Emacs of a phone holds headings.
   (require 'drover-remote-writes)
   (drover-remote-writes-deliver))
+
+(defun drover-remote--send-sub (peer connection)
+  "Subscribe to PEER's sessions on CONNECTION, telling what is held of them.
+That is the revision they are at, and their digests, for it to send what
+differs."
+  (drover-remote--restore peer)
+  (let* ((name (drover-remote--peer-name peer))
+         (count (drover-remote--held-count name '("live"))))
+    (drover-remote--send connection (list :t "sub"
+                                          :epoch (drover-remote--peer-epoch peer)
+                                          :rev (drover-remote--peer-rev peer)
+                                          :groups count
+                                          :sums (drover-remote--held-sums name "live" count)))))
 
 (defun drover-remote--follow (peer)
   "Follow what PEER tells as it changes, on the connection kept with it.
@@ -2445,26 +2797,29 @@ WHY nil: PEER greeted again, its remote layer having started anew."
     (drover-remote--stat peer :subscriptions)
     (drover-remote--event peer 'sub "subscribed again, holding epoch %s revision %s"
                           (or (drover-remote--peer-epoch peer) "none") (or (drover-remote--peer-rev peer) "none"))
-    (drover-remote--send connection (list :t "sub" :epoch (drover-remote--peer-epoch peer)
-                                          :rev (drover-remote--peer-rev peer)))))
+    (drover-remote--send-sub peer connection)))
 
 (defun drover-remote--work (peer)
   "Apply PEER's queue for a slice, `drover-remote-apply-slice' at most.
 Records are installed one at a time; a message applied whole is
 acknowledged, and its last tells the revision now held: a snapshot's
-last drops the sessions it did not list."
+last drops the sessions it did not list.  A snapshot of the groups that
+differ from what is held lists those only: its last drops the sessions
+held no more."
   (when (and (drover-remote--current) (drover-remote--peer-connection peer))
     (let* ((start (float-time))
            (collections gcs-done)
            (deadline (+ start drover-remote-apply-slice))
            (connection (drover-remote--peer-connection peer))
-           (offset (or (spyglass-connection-clock-offset connection) 0))
+           (offset (drover-remote--offset peer))
            (records (drover-remote--peer-records peer))
+           (held (drover-remote--held-table (drover-remote--peer-name peer) "live"))
            (changed nil))
       (catch 'done
         (while (drover-remote--peer-queue peer)
           (let* ((message (car (drover-remote--peer-queue peer)))
                  (snap (equal (plist-get message :t) "snap"))
+                 (compared (and snap (vectorp (plist-get message :groups))))
                  (recs (plist-get message :recs)))
             (when (zerop (drover-remote--peer-position peer))
               (cond
@@ -2472,6 +2827,7 @@ last drops the sessions it did not list."
                 (drover-remote--resubscribe peer "malformed message")
                 (throw 'done nil))
                ((and snap (eq (plist-get message :first) t))
+                (unless compared (clrhash held))
                 (setf (drover-remote--peer-snapshot peer) (make-hash-table :test #'equal)))
                (snap
                 (unless (drover-remote--peer-snapshot peer)
@@ -2489,6 +2845,7 @@ last drops the sessions it did not list."
                               data (drover-remote--peer-name peer) (drover-remote--peer-backend peer)
                               offset)))
                 (cl-incf (drover-remote--peer-position peer))
+                (drover-remote--hold held data)
                 (when record
                   (drover-remote--note-ops peer (drover-session-id record) data)
                   (when (drover-remote--peer-stale peer)
@@ -2503,8 +2860,10 @@ last drops the sessions it did not list."
             ;; The message is applied whole.
             (pop (drover-remote--peer-queue peer))
             (setf (drover-remote--peer-position peer) 0)
+            (when compared (drover-remote--hold-groups held message))
             (unless snap
               (seq-doseq (gone (or (plist-get message :gone) []))
+                (when-let* ((text (drover-remote--data-text (list :k gone)))) (remhash text held))
                 (when-let* ((key (drover-remote--key gone))
                             ((gethash key records)))
                   (remhash key records)
@@ -2514,17 +2873,24 @@ last drops the sessions it did not list."
             (drover-remote--send connection (list :t "ack" :n (plist-get message :n)))
             (when (eq (plist-get message :last) t)
               (when snap
-                (let ((listed (drover-remote--peer-snapshot peer))
-                      (gone nil))
-                  (maphash (lambda (key _) (unless (gethash key listed) (push key gone))) records)
+                (let* ((listed (drover-remote--peer-snapshot peer))
+                       (came (hash-table-count listed))
+                       (gone nil))
+                  (maphash (lambda (key _)
+                             (unless (if compared
+                                         (gethash (format "%s %s" (car key) (cdr key)) held)
+                                       (gethash key listed))
+                               (push key gone)))
+                           records)
                   (dolist (key gone)
                     (remhash key records)
                     (drover-remote--forget-ops peer key)
                     (push key changed))
                   (setf (drover-remote--peer-snapshot peer) nil)
                   (drover-remote--stat peer :snapshots)
-                  (drover-remote--event peer 'snapshot "took a snapshot of %d sessions, epoch %s%s"
+                  (drover-remote--event peer 'snapshot "took a snapshot of %d sessions, %s, epoch %s%s"
                                         (hash-table-count records)
+                                        (if compared (format "%d of them sent" came) "all sent")
                                         (drover-bound-line (format "%s" (plist-get message :epoch)) 16)
                                         (if (and (drover-remote--peer-epoch peer)
                                                  (not (equal (drover-remote--peer-epoch peer)
@@ -2538,6 +2904,8 @@ last drops the sessions it did not list."
               (drover-remote--set-stale peer nil)))))
       (drover-remote--report peer changed)
       (setf (drover-remote--peer-heard peer) (float-time))
+      (puthash (cons (drover-remote--peer-name peer) 'clock)
+               (cons (drover-remote--peer-heard peer) offset) drover-remote--held)
       (drover-remote--stat-max peer (if (= collections gcs-done) :slice-max :slice-gc-max)
                                (- (float-time) start))
       (drover-remote--stat peer :slices)
@@ -5155,33 +5523,71 @@ fetched the archived sessions (see `drover-remote--served-archived')."
                (drover-remote--state-served state))
       nil)))
 
-(defun drover-remote--serve-fetch (connection kind generation)
+(defun drover-remote--fetch-sources (kind)
+  "Return who answers a peer's fetch of KIND here, \"history\" or \"archived\".
+A list of names: \"drover\" for its own archive, \"aged\" for the
+sessions it set aside, then the backends keeping them."
+  (let ((operation (if (equal kind "history") :history :archived)))
+    (cons (if (equal kind "archived") "drover" "aged")
+          (seq-keep (lambda (backend)
+                      (and (functionp (drover-backend-property backend operation))
+                           (not (drover-backend-property backend :remote))
+                           (symbol-name backend)))
+                    (drover-backends)))))
+
+(defun drover-remote--serve-fetch (connection kind generation &optional count held)
   "Send CONNECTION's peer the sessions of KIND, \"history\" or \"archived\".
 Each backend of this host keeping them answers when it can, possibly
 more than once, and each answer goes as it comes, in messages of
 `drover-remote-batch' records, under GENERATION, the peer's; archived,
 drover's own archive answers first, as source \"drover\"; older, the
-sessions aged past `drover-history-days' here, as source \"aged\"."
-  (let ((operation (if (equal kind "history") :history :archived)))
+sessions aged past `drover-history-days' here, as source \"aged\".
+
+A peer telling COUNT compares what it holds, HELD, a vector of [SOURCE
+SUMS], in that many groups (see `drover-remote--read-digests'): each
+answer is of the groups that differ from what it holds by then."
+  (let ((operation (if (equal kind "history") :history :archived))
+        (digests (make-hash-table :test #'equal)))
+    (seq-doseq (entry (and (vectorp held) held))
+      (when (and (vectorp entry) (length= entry 2) (stringp (aref entry 0)))
+        (puthash (aref entry 0) (drover-remote--read-digests count (aref entry 1)) digests)))
     (cl-flet ((send (source sessions)
                 (let* ((drover--archive-checking (or drover--archive-checking t))
                        (records (seq-filter #'drover-remote--local-p sessions))
-                       (chunks (or (seq-partition records drover-remote-batch) (list nil)))
-                       (count (length chunks)))
-                  (when (equal kind "archived")
-                    (drover-remote--serve-archived source records))
-                  (seq-do-indexed
-                   (lambda (chunk index)
-                     (drover-remote--send
-                      connection
-                      (list :t "fetched" :kind kind :gen generation :source source
-                            :first (if (zerop index) t :false) :last (if (= index (1- count)) t :false)
-                            :recs (vconcat (delq nil (mapcar (lambda (record)
+                       (compared (or (gethash source digests) (drover-remote--read-digests count nil)))
+                       (packs
+                        (if compared
+                            (pcase-let ((`(,packs . ,now)
+                                         (drover-remote--differing
+                                          (seq-keep (lambda (record)
+                                                      (let ((record (drover--bound-record record)))
+                                                        (when-let* ((encoded (drover-remote-encode-record
+                                                                              (drover-session-key record) record)))
+                                                          (drover-remote--summed encoded record))))
+                                                    records)
+                                          compared)))
+                              (puthash source now digests)
+                              packs)
+                          (mapcar (lambda (chunk)
+                                    (cons nil
+                                          (vconcat (seq-keep (lambda (record)
                                                                (drover-remote-encode-record
                                                                 (drover-session-key record)
                                                                 (drover--bound-record record)))
-                                                             chunk))))))
-                   chunks))))
+                                                             chunk))))
+                                  (or (seq-partition records drover-remote-batch) (list nil)))))
+                       (last (1- (length packs))))
+                  (when (equal kind "archived")
+                    (drover-remote--serve-archived source records))
+                  (seq-do-indexed
+                   (lambda (pack index)
+                     (drover-remote--send
+                      connection
+                      (append (list :t "fetched" :kind kind :gen generation :source source
+                                    :first (if (zerop index) t :false) :last (if (= index last) t :false)
+                                    :recs (cdr pack))
+                              (and compared (list :of (length compared) :groups (car pack))))))
+                   packs))))
       (when (equal kind "archived")
         ;; Without what this host's lists fetched, which their backends answer.
         (let ((drover--archived nil))
@@ -5212,19 +5618,36 @@ sessions aged past `drover-history-days' here, as source \"aged\"."
 (defun drover-remote--fetch (peer kind callback)
   "Ask PEER for its sessions of KIND, \"history\" or \"archived\", for CALLBACK.
 CALLBACK, a backend's :history or :archived, is called with all of them
-received so far each time an answer of the owner's comes."
+received so far each time an answer of the owner's comes.  PEER is told
+the digests of those held, by source, for it to send what differs."
   (let* ((entry (assoc kind (drover-remote--peer-fetches peer)))
-         (generation (1+ (or (nth 1 entry) 0))))
+         (generation (1+ (or (nth 1 entry) 0)))
+         (name (drover-remote--peer-name peer))
+         (lists (drover-remote--held-lists name kind))
+         (count (drover-remote--held-count name lists)))
     (setf (alist-get kind (drover-remote--peer-fetches peer) nil nil #'equal)
           (list generation callback (make-hash-table :test #'equal)))
     ;; Not asked again as such: a peer connected anew is asked for what
     ;; lists show, all of it (see `drover-remote--resume').
-    (drover-remote--request peer (list :op "fetch" :kind kind :gen generation)
+    (drover-remote--request peer (list :op "fetch" :kind kind :gen generation :groups count
+                                       :held (vconcat
+                                              (mapcar (lambda (list)
+                                                        (vector (substring list (1+ (length kind)))
+                                                                (drover-remote--held-sums name list count)))
+                                                      lists)))
                             (let ((link (drover-link peer)))
-                              (lambda (_reply error)
-                                (when error
-                                  (drover-remote--fail (drover-linked link)
-                                                       (format "fetching %s: %s" kind error)))))
+                              (lambda (reply error)
+                                (if error
+                                    (drover-remote--fail (drover-linked link)
+                                                         (format "fetching %s: %s" kind error))
+                                  ;; What it has no backend for any more goes.
+                                  (when-let* ((sources (plist-get reply :sources))
+                                              ((vectorp sources))
+                                              (gone (seq-remove
+                                                     (lambda (list)
+                                                       (seq-contains-p sources (substring list (1+ (length kind)))))
+                                                     (drover-remote--held-lists name kind))))
+                                    (drover-remote--held-forget name gone)))))
                             nil t)))
 
 (defun drover-remote--fetched (peer message)
@@ -5232,25 +5655,26 @@ received so far each time an answer of the owner's comes."
   (pcase-let* ((kind (plist-get message :kind))
                (`(,generation ,callback ,table) (cdr (assoc kind (drover-remote--peer-fetches peer)))))
     (when (and callback (eql generation (plist-get message :gen)) (stringp (plist-get message :source)))
-      (let* ((offset (or (spyglass-connection-clock-offset (drover-remote--peer-connection peer)) 0))
-             (source (plist-get message :source))
-             (records (delq nil (mapcar (lambda (data)
-                                          (when-let* ((record (drover-remote-decode-record
-                                                               data (drover-remote--peer-name peer)
-                                                               (drover-remote--peer-backend peer)
-                                                               offset)))
-                                            (drover-remote--note-ops peer (drover-session-id record) data)
-                                            record))
-                                        (seq-take (or (plist-get message :recs) []) drover-remote-batch)))))
-        (when (equal kind "archived")
-          (dolist (record records)
-            (unless (drover-session-archived record)
-              (setf (drover-session-archived record) t))))
-        (puthash source (if (eq (plist-get message :first) t)
-                            records
-                          (append (gethash source table) records))
-                 table)
-        (when (eq (plist-get message :last) t)
+      (let* ((source (plist-get message :source))
+             (list (concat kind "/" source))
+             (compared (vectorp (plist-get message :groups)))
+             (first (eq (plist-get message :first) t))
+             (last (eq (plist-get message :last) t))
+             (recs (or (plist-get message :recs) []))
+             (held (drover-remote--held-table (drover-remote--peer-name peer) list)))
+        (when (and first (not compared))
+          (clrhash held)
+          (remhash list (drover-remote--peer-rows peer)))
+        (let ((records (seq-keep (lambda (data)
+                                   (drover-remote--hold held data)
+                                   (drover-remote--row peer list data))
+                                 (if compared recs (seq-take recs drover-remote-batch)))))
+          (cond ((not compared)
+                 (puthash source (if first records (append (gethash source table) records)) table))
+                (t (drover-remote--hold-groups held message)
+                   (when last
+                     (puthash source (drover-remote--held-rows peer list) table)))))
+        (when last
           (let ((seen (make-hash-table :test #'equal))
                 (all nil))
             (maphash (lambda (_source records)
@@ -7700,7 +8124,8 @@ off or dropping this host, it closes PEER for good, its sessions gone."
          (drover-remote--wait-grace peer))
         ("quit"
          (setf (drover-remote--peer-bye peer) (list kind why (float-time))))
-        (_ (drover-remote--close peer why))))))
+        (_ (drover-remote--close peer why)
+           (drover-remote--held-forget (drover-remote--peer-name peer)))))))
 
 (defun drover-remote--on-prefetch (message &optional kinds)
   "Fetch what the records of the sessions MESSAGE names lack, for a peer.
@@ -7817,8 +8242,11 @@ message `chg'."
          (let ((kind (plist-get message :kind)))
            (if (not (member kind '("history" "archived")))
                (funcall reply nil "unknown kind")
-             (funcall reply (list :ok t))
-             (drover-remote--serve-fetch connection kind (plist-get message :gen)))))
+             (let ((count (plist-get message :groups)))
+               (funcall reply (append (list :ok t)
+                                      (and count (list :sources (vconcat (drover-remote--fetch-sources kind))))))
+               (drover-remote--serve-fetch connection kind (plist-get message :gen)
+                                           count (plist-get message :held))))))
         ("review" (drover-remote--on-review served message reply))
         ("file" (drover-remote--on-file key message reply))
         ("preview"
@@ -8244,7 +8672,8 @@ EPHEMERAL non-nil for one accepted without configuration."
           (append (delete name (drover-remote--state-order state)) (list name)))
     ;; A viewer has no sessions to list.
     (unless (plist-get properties :viewer)
-      (drover-remote--register peer))
+      (drover-remote--register peer)
+      (drover-remote--restore peer))
     (drover-remote--adopt-mirrors peer)
     peer))
 
@@ -8261,6 +8690,7 @@ EPHEMERAL non-nil for one accepted without configuration."
         (drover-remote--peer-epoch peer) nil
         (drover-remote--peer-rev peer) nil)
   (clrhash (drover-remote--peer-ops peer))
+  (clrhash (drover-remote--peer-rows peer))
   (when (drover-remote--peer-settable peer)
     (clrhash (drover-remote--peer-settable peer)))
   (drover-remote--catalog-forget (drover-remote--peer-name peer))
@@ -8273,7 +8703,8 @@ EPHEMERAL non-nil for one accepted without configuration."
 
 (defun drover-remote--remove-peer (state peer why &optional kind)
   "Remove PEER from STATE, telling it WHY: its sessions and backend go.
-KIND is the farewell (see `drover-remote--bye'), \"dropped\" by default."
+KIND is the farewell (see `drover-remote--bye'), \"dropped\" by default.
+What is held of its sessions goes too, but on a \"restart\"."
   (dolist (candidate (drover-remote--peer-candidates peer))
     (drover-remote--bye (car candidate) (or kind "dropped") why))
   (dolist (timer (list (drover-remote--peer-grace peer) (drover-remote--peer-flusher peer)))
@@ -8282,6 +8713,8 @@ KIND is the farewell (see `drover-remote--bye'), \"dropped\" by default."
     (setf (drover-remote--peer-dialed peer) nil)
     (spyglass-disconnect dialed))
   (drover-remote--close peer why)
+  (unless (equal kind "restart")
+    (drover-remote--held-forget (drover-remote--peer-name peer)))
   (when (cdr (drover-remote--peer-prefetch peer))
     (cancel-timer (cdr (drover-remote--peer-prefetch peer))))
   (remhash (drover-remote--peer-name peer) (drover-remote--state-peers state))
@@ -8332,6 +8765,7 @@ once it is reached otherwise, and no more once it is not to be dialed."
                     ((memq (drover-remote--peer-backend peer) (drover-backends))
                      ;; Configured a viewer now: what it listed goes.
                      (drover-remote--close peer "a viewer now")
+                     (drover-remote--held-forget name)
                      (drover-unregister-backend (drover-remote--peer-backend peer)))))
           (setq peer (drover-remote--add-peer state name properties)))
         (when (eq (drover-remote--peer-state peer) 'closed)

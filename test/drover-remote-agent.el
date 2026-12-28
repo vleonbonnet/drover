@@ -669,6 +669,8 @@ directory named \"fail\"; in one named \"slow\", a second later."
                                                      (drover-remote-agent--session "old2" 0 :status 'idle))))))
    :archived (lambda (callback)
                (funcall callback (cons (drover-remote-agent--session "gone1" 0 :status 'idle
+                                                                     :since 1699990000.0 :updated 1699990000.0
+                                                                     :created 1699900000.0
                                                                      :archived 1700000000.0)
                                        (hash-table-values drover-remote-agent--archived))))))
 
