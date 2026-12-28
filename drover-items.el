@@ -2368,7 +2368,8 @@ begins with `drover-list--line-start'."
 Each label followed by its text, wrapped to the window, or, where that
 leaves fewer than 30 characters, the texts under their labels; TEXT
 takes at most LINES lines, in FACE when non-nil.  Every line begins
-with `drover-list--line-start'."
+with `drover-list--line-start'.  They are inserted at once, as each
+insertion runs the change hooks of the buffer."
   (let* ((x (plist-get metrics :title-start))
          (width (plist-get metrics :width))
          (details (mapcar (pcase-lambda (`(,label . ,rest)) (cons (drover-face label 'drover-dim) rest))
@@ -2376,10 +2377,10 @@ with `drover-list--line-start'."
          (values-x (+ x (* 2 (plist-get metrics :char))
                       (apply #'max 0 (mapcar (lambda (detail) (drover-list--pixel-width (car detail))) details))))
          (stacked (< (- width values-x) (* 30 (plist-get metrics :char))))
-         (text-x (if stacked x values-x)))
+         (text-x (if stacked x values-x))
+         (inserted nil))
     (cl-flet ((line (&rest parts)
-                (apply #'insert drover-list--line-start parts)
-                (insert "\n")))
+                (push (apply #'concat drover-list--line-start (append parts '("\n"))) inserted)))
       (pcase-dolist (`(,label ,text ,lines ,face) details)
         (let* ((room (- width text-x))
                (texts (if (eql lines 1)
@@ -2391,7 +2392,8 @@ with `drover-list--line-start'."
             (line (drover-list--align x) label (drover-list--align values-x) (or (car texts) ""))
             (setq texts (cdr texts)))
           (dolist (text texts)
-            (line (drover-list--align text-x) text)))))))
+            (line (drover-list--align text-x) text)))))
+    (insert (apply #'concat (nreverse inserted)))))
 
 (defun drover-items--note-line (text metrics &optional face)
   "Return TEXT as a line of the side list saying something, cut to METRICS.
