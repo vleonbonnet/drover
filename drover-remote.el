@@ -8559,7 +8559,9 @@ Rather than mirror its terminal: a line.")
 Nil in a buffer that mirrors none.")
 
 (defvar-local drover-remote--reopens 0
-  "Times the current mirror was opened anew since it was last live.")
+  "Times the current mirror was opened anew since it was last live.
+Counted from 0 again as its peer connects anew: see
+`drover-remote--reopen-mirrors'.")
 
 (defvar-local drover-remote--killed-there nil
   "Non-nil once the owner killed the terminal the current mirror showed.
@@ -9141,6 +9143,8 @@ one whose terminal was killed there (see
 
 (defun drover-remote--reopen-mirrors (peer)
   "Open anew the mirrors of PEER that need it, from a timer.
+Each is attempted afresh, whatever attempts failed before: PEER has a
+new connection, or its remote layer or its record here started anew.
 See `drover-remote--reopen'."
   (when (> (hash-table-count (drover-remote--peer-mirrors peer)) 0)
     (run-at-time 0.2 nil
@@ -9149,7 +9153,10 @@ See `drover-remote--reopen'."
                      (drover-with-reporting "remote mirror"
                        (let ((peer (drover-linked link)))
                          (when (eq peer (drover-remote--peer (drover-remote--peer-name peer)))
-                           (maphash (lambda (key buffer) (drover-remote--reopen peer key buffer))
+                           (maphash (lambda (key buffer)
+                                      (when (buffer-live-p buffer)
+                                        (with-current-buffer buffer (setq drover-remote--reopens 0)))
+                                      (drover-remote--reopen peer key buffer))
                                     (copy-hash-table (drover-remote--peer-mirrors peer)))))))))))
 
 (defun drover-remote--mirror-state (buffer state)
