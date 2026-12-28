@@ -2601,36 +2601,33 @@ was first shown."
                                                (and record (drover-session-key record)))))))
         (setq drover-items--width (plist-get metrics :width)
               drover-items--stale nil)
-        ;; Magit's highlights are of the sections that go.
-        (setq magit-section-pre-command-section nil
-              magit-section-highlight-overlays nil
-              magit-section-selection-overlays nil
-              magit-section-highlighted-sections nil
-              magit-section-focused-sections nil)
+        (drover-forget-sections)
         (erase-buffer)
         (setq magit-root-section nil)
-        (magit-insert-section (drover-items-root)
-          (cond
-           ((null drover-items--view-session)
-            (drover-items--insert-note 'no-session (drover-items--note-line "No session" metrics)))
-           ((and (null list) there)
-            ;; Why another host tells no list may take several lines.
-            (apply #'drover-items--insert-note 'there
-                   (mapcar (lambda (line) (drover-face line 'drover-dim))
-                           (drover-list--wrap (drover-items--there-note key record) (plist-get metrics :width) 6))))
-           ((and (null items) (drover-items--insert-drafts metrics shown)))
-           ((null items)
-            (drover-items--insert-note 'none (drover-items--note-line "No items" metrics)))
-           (t
-            (drover-items--insert-drafts metrics shown)
-            (dolist (item items)
-              (pcase-let ((`(,line . ,whole) (drover-items--line item metrics)))
-                (dolist (session (drover-items-sessions item))
-                  (push (drover-session-key session) keys))
-                (magit-insert-section (drover-items-item-section (plist-get item :id)
-                                                                 (not (memq (plist-get item :id) shown)))
-                  (drover-list--insert-heading line)
-                  (drover-items--insert-details item metrics whole)))))))
+        (let ((magit-section-inhibit-markers t))
+          (magit-insert-section (drover-items-root)
+            (cond
+             ((null drover-items--view-session)
+              (drover-items--insert-note 'no-session (drover-items--note-line "No session" metrics)))
+             ((and (null list) there)
+              ;; Why another host tells no list may take several lines.
+              (apply #'drover-items--insert-note 'there
+                     (mapcar (lambda (line) (drover-face line 'drover-dim))
+                             (drover-list--wrap (drover-items--there-note key record) (plist-get metrics :width) 6))))
+             ((and (null items) (drover-items--insert-drafts metrics shown)))
+             ((null items)
+              (drover-items--insert-note 'none (drover-items--note-line "No items" metrics)))
+             (t
+              (drover-items--insert-drafts metrics shown)
+              (dolist (item items)
+                (pcase-let ((`(,line . ,whole) (drover-items--line item metrics)))
+                  (dolist (session (drover-items-sessions item))
+                    (push (drover-session-key session) keys))
+                  (magit-insert-section (drover-items-item-section (plist-get item :id)
+                                                                   (not (memq (plist-get item :id) shown)))
+                    (drover-list--insert-heading line)
+                    (drover-items--insert-details item metrics whole))))))))
+        (drover-list--use-markers)
         ;; Magit hides the bodies of the sections made hidden once told to.
         (magit-section-show magit-root-section)
         (setq drover-items--drawn
@@ -2853,6 +2850,7 @@ host meanwhile: what that host told last shows until it answers."
   (clrhash drover-items--sought)
   ;; Another list: what showed its details, and where point was, are not its own.
   (let ((inhibit-read-only t))
+    (drover-forget-sections)
     (erase-buffer)
     (setq magit-root-section nil))
   (when (drover-session-host session)

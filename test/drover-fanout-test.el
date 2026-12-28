@@ -440,7 +440,7 @@ CHOICES are offered as those chosen last, and started as they are."
         (should (string-match-p "FAIL test_login" (car (plist-get (plist-get first :checks) :lines))))
         ;; The comparison shows it all.
         (with-current-buffer buffer
-          (drover-attempts--draw)
+          (drover-test-forgets-sections #'drover-attempts--draw)
           (let ((text (buffer-substring-no-properties (point-min) (point-max))))
             (should (string-match-p "Attempts at Fix the login" text))
             (should (string-match-p "#2 Fake · Prov: Beta" text))

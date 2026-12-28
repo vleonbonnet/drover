@@ -193,6 +193,7 @@ LABEL is cut to its room; FACE, if any, is its face."
   (let ((inhibit-read-only t)
         (line (line-number-at-pos))
         (column (current-column)))
+    (drover-forget-sections)
     (erase-buffer)
     (drover-usage--insert)
     (goto-char (point-min))

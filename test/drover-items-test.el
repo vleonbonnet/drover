@@ -1089,6 +1089,14 @@ characters, one column wide in every Emacs."
     (let ((drover-items--view-key (drover-items--key (drover-find 'fake "s1"))))
       (drover-items--set-goes (drover-items--find (drover-items--list drover-items--view-key) number) goes))))
 
+(ert-deftest drover-items-test-drawn-anew-leaves-no-markers ()
+  "Drawing the side list again and again keeps no marker of the drawings before."
+  (drover-items-test-with-view
+    (with-current-buffer (drover-items-test-view)
+      (drover-test-forgets-sections #'drover-items--draw)
+      ;; Nor does showing the list of a session.
+      (drover-test-forgets-sections (lambda () (drover-items--show-session (drover-find 'fake "s1")))))))
+
 (ert-deftest drover-items-test-side-toggle ()
   "The side list shows and hides with one command, on the side opposite to the sidebar's."
   (drover-items-test-with-view

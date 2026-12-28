@@ -2302,6 +2302,7 @@ see `drover-remote-fanout-compare'."
          (fanout (drover-attempts--fanout))
          (here (when-let* ((section (magit-current-section)))
                  (cons (magit-section-ident section) (- (point) (oref section start))))))
+    (drover-forget-sections)
     (erase-buffer)
     (setq magit-root-section nil)
     (magit-insert-section (drover-attempts)

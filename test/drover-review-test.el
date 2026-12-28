@@ -550,8 +550,9 @@ how, and says how to tell it otherwise."
           (should (equal (drover-review-note key) "Run the tests too.")))
         ;; Drawn anew, they show where they were; on a scope without
         ;; their lines, at the end.
-        (drover-review--draw)
-        (drover-review-test-drawn)
+        (drover-test-forgets-sections (lambda ()
+                                        (drover-review--draw)
+                                        (drover-review-test-drawn)))
         (should (= (length (drover-review-test-shown)) 2))
         (should (string-match-p "Note on the whole review: Run the tests too." (buffer-string)))
         (drover-review-whole-session)
