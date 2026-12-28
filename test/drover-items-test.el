@@ -38,6 +38,9 @@
 (require 'drover-keys)
 (require 'drover-attention)
 (require 'drover-prompt)
+(require 'drover-remote-fanout)
+(require 'drover-review)
+(require 'drover-wrap-up)
 
 ;;;; Fixtures
 
@@ -2219,6 +2222,37 @@ and the side list stays."
                 (should (eq (window-buffer main) (if auto-bury before drover-handoff-test-buffer)))
                 (should (eq (window-buffer (drover-items--side-window)) side))))
           (kill-buffer before))))))
+
+(ert-deftest drover-items-test-wrap-up-buries ()
+  "Z from the side list buries the session's buffer, and the side list stays."
+  (drover-items-test-with-view
+    (let* ((drover-bury-handed-off t)
+           (drover-wrap-up--table (drover-wrap-up--table-make :loaded t))
+           (main (selected-window))
+           (before (get-buffer-create "*before wrapping up*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer before)
+            (switch-to-buffer drover-handoff-test-buffer)
+            (let ((side (drover-items-test-view)))
+              (cl-letf (((symbol-function 'drover-wrap-up--begin) #'ignore))
+                (drover-wrap-up (drover-session-at-point)))
+              (should (drover-handoff-test-wait (lambda () (eq (window-buffer main) before)) 2))
+              (should (eq (window-buffer (drover-items--side-window)) side))))
+        (kill-buffer before)))))
+
+(ert-deftest drover-items-test-views-show-no-session ()
+  "A view about a session beside its conversation does not count as showing it."
+  (drover-items-test-with-view
+    (let ((session (drover-find 'fake "s1")))
+      (should (drover-window-shows-session-p (selected-window) session))
+      (dolist (mode '(drover-items-mode drover-attempts-mode drover-remote-attempts-mode drover-review-mode))
+        (with-temp-buffer
+          (funcall mode)
+          (setq-local drover-session-at-point-function (lambda () session))
+          (set-window-buffer nil (current-buffer))
+          (should (equal (drover-session-key (drover-session-at-point)) (drover-session-key session)))
+          (should-not (drover-window-shows-session-p (selected-window) session)))))))
 
 (ert-deftest drover-items-test-work-through-keeps-waiting ()
   "t buries nothing while the session or a subagent of it waits for the user.
