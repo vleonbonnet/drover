@@ -4304,6 +4304,159 @@ They are newest first, as (TYPE MESSAGE LEVEL)."
           (should (equal (drover-git-branch repo) "third")))
       (delete-directory root t))))
 
+(defmacro drover-test-with-far-repository (&rest body)
+  "Run BODY with `repo' a repository on another volume, as its name tells.
+`write' writes a file under it, and `reads' lists the directories this
+Emacs looked at itself, which `slow' delays.  The volume is a directory
+of the fixture's, `volume', told by its name as /Volumes/Share is."
+  (declare (indent 0) (debug t))
+  `(let* ((root (file-name-as-directory (file-truename (make-temp-file "drover-far" t))))
+          (volume (expand-file-name "volume/" root))
+          (repo (expand-file-name "r\u00e9po/" volume))
+          (drover--git-heads (make-hash-table :test #'equal))
+          (drover--default-branches (make-hash-table :test #'equal))
+          (drover--git-far-due nil)
+          (drover--git-far-timer nil)
+          (drover--git-far-reading nil)
+          (reads nil)
+          (slow 0)
+          (tell (symbol-function 'drover--volume))
+          (look (symbol-function 'drover--git-directory)))
+     (unwind-protect
+         (cl-letf (((symbol-function 'drover--volume)
+                    (lambda (file) (if (string-prefix-p volume (file-name-as-directory file)) volume (funcall tell file))))
+                   ((symbol-function 'drover--git-directory)
+                    (lambda (directory)
+                      (push directory reads)
+                      (sleep-for slow)
+                      (funcall look directory))))
+           (cl-flet ((write (file content)
+                       (let ((file (expand-file-name file repo)))
+                         (make-directory (file-name-directory file) t)
+                         (with-temp-file file (insert content)))))
+             (write ".git/HEAD" "ref: refs/heads/one\n")
+             (write ".git/refs/remotes/origin/HEAD" "ref: refs/remotes/origin/develop\n")
+             ,@body))
+       (when (timerp drover--git-far-timer)
+         (cancel-timer drover--git-far-timer))
+       (delete-directory root t))))
+
+(defun drover-test-far-wait (predicate)
+  "Run timers and processes until PREDICATE returns non-nil, and return it."
+  (let ((deadline (+ (float-time) 20)) (value nil))
+    (while (and (not (setq value (funcall predicate))) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    value))
+
+(ert-deftest drover-test-git-branch-far ()
+  "A directory on another volume is read by another Emacs; this one never waits for it."
+  (drover-test-with-backend nil
+    (drover-test-with-far-repository
+      (let* ((link (expand-file-name "link" root))
+             (branch-of (lambda (id) (drover-session-branch (drover-index-session (cons 'far id)))))
+             (ran 0)
+             (record (lambda (id directory)
+                       (drover-session-create :backend 'far :id id :title id :directory directory
+                                              :branch (drover-git-branch directory)))))
+        (make-symbolic-link volume link)
+        (let ((linked (expand-file-name "link/r\u00e9po/" root)))
+          (drover-test-register-simple
+           'far (lambda () (list (funcall record "1" repo) (funcall record "2" linked)))
+           :session (lambda (id) (funcall record id (if (equal id "1") repo linked)))
+           :reports-changes t)
+          (setq drover--archived (list (cons 'far (list (drover-session-create
+                                                         :backend 'far :id "3" :title "3" :directory repo)))))
+          (should-not (funcall branch-of "1"))
+          (should-not (drover-git-default-branch repo))
+          (drover-changed-now)
+          (add-hook 'drover-changed-hook (lambda () (cl-incf ran)))
+          ;; Told changed once read, through a link to the volume too.
+          (should (drover-test-far-wait (lambda () (> ran 0))))
+          (should (equal (funcall branch-of "1") "one"))
+          (should (equal (funcall branch-of "2") "one"))
+          (should (equal (drover-session-branch (cadr (assq 'far drover--archived))) "one"))
+          (should (equal (drover-git-default-branch repo) "develop"))
+          (should (equal (drover-git-directory-cached repo) (expand-file-name ".git/" repo)))
+          ;; Kept until a refresh, which shows what is known meanwhile.
+          (write ".git/HEAD" "ref: refs/heads/two\n")
+          (setq ran 0)
+          (should (equal (drover-git-branch repo) "one"))
+          (should-not drover--git-far-due)
+          (drover-index-refresh)
+          (should (equal (funcall branch-of "1") "one"))
+          (should (drover-test-far-wait (lambda () (> ran 0))))
+          (should (equal (funcall branch-of "1") "two"))
+          (should (equal (funcall branch-of "2") "two"))
+          ;; Unchanged, it tells nothing.
+          (setq ran 0)
+          (drover-index-refresh)
+          (should drover--git-far-due)
+          (should (drover-test-far-wait (lambda () (not (or drover--git-far-due drover--git-far-reading)))))
+          (drover-changed-now)
+          (should (= ran 0))
+          ;; None of it looked at there from this Emacs, but for a command that waits.
+          (should-not reads)
+          (should (equal (drover-git-default-branch repo t) "develop"))
+          (should reads))))))
+
+(ert-deftest drover-test-git-branch-far-once-slow ()
+  "A directory whose look was slow is read in the background from then on."
+  (drover-test-with-far-repository
+    (let ((near (expand-file-name "near/" root))
+          (drover--git-slow 0.05))
+      (rename-file (directory-file-name repo) (directory-file-name near))
+      (setq slow 0.1)
+      (should (equal (drover-git-branch near) "one"))
+      (should (equal (length reads) 1))
+      (should (drover-test-far-wait (lambda () (equal (drover-git-default-branch near) "develop"))))
+      (setq reads nil)
+      (with-temp-file (expand-file-name ".git/HEAD" near) (insert "ref: refs/heads/two\n"))
+      (drover-git-look-again)
+      (should (equal (drover-git-branch near) "one"))
+      (should (drover-test-far-wait (lambda () (equal (drover-git-branch near) "two"))))
+      (should-not reads))))
+
+(ert-deftest drover-test-git-branch-far-failing ()
+  "A read that fails keeps what was read before, is told once, and is asked again."
+  (drover-test-with-far-repository
+    (let ((results nil) (told nil))
+      (cl-letf (((symbol-function 'drover-command-run)
+                 (lambda (_name _command callback &rest _) (push callback results)))
+                ((symbol-function 'drover-report-failure)
+                 (lambda (_context err &rest _) (push (cadr err) told))))
+        (cl-flet ((answer (result)
+                    (should (drover-test-far-wait (lambda () results)))
+                    (funcall (pop results) result)))
+          (should-not (drover-git-branch repo))
+          (answer (list :exit 0 :output (concat "junk (\n" (prin1-to-string (list repo :branch "one")) "\n")))
+          (should (equal (drover-git-branch repo) "one"))
+          (drover-git-look-again)
+          (should (equal (drover-git-branch repo) "one"))
+          (answer '(:failure "no answer in 60 seconds"))
+          (should (equal told '("no answer in 60 seconds")))
+          (should (equal (drover-git-branch repo) "one"))
+          (drover-git-look-again)
+          (drover-git-branch repo)
+          (answer (list :exit 0 :output (prin1-to-string (list repo :branch "two"))))
+          (should (equal (drover-git-branch repo) "two")))))))
+
+(ert-deftest drover-test-other-volume ()
+  "A share, another drive or a mounted volume is told by its name."
+  (cl-letf (((symbol-function 'file-symlink-p) #'ignore))
+    (dolist (name '("//nas/share/a/" "/Volumes/Share/a" "/mnt/nas/a" "/media/usb/" "/run/media/val/usb/a" "/net/h/a"))
+      (should (drover--other-volume-p name)))
+    (dolist (name '("/" "/home/val/a/" "/Volumes/" "/mnt" "~/" "/mntx/a/b"))
+      (should-not (drover--other-volume-p name))))
+  (should (equal (drover--volume "Z:/a/b") "z:"))
+  (should (equal (drover--volume "//nas/share/a") "//nas/share"))
+  ;; A home on such a volume is no other volume.
+  (cl-letf (((symbol-function 'drover--volume)
+             (let ((tell (symbol-function 'drover--volume)))
+               (lambda (file) (if (string-prefix-p (expand-file-name "~/") (file-name-as-directory file)) "/mnt/home"
+                                (funcall tell file))))))
+    (should-not (drover--other-volume-p "~/src/"))
+    (should (drover--other-volume-p "/mnt/nas/a/"))))
+
 (ert-deftest drover-test-index-refresh-reported-backend ()
   "A refresh asks a backend reporting its changes only for the sessions whose branch changed."
   (drover-test-with-backend nil

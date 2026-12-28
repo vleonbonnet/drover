@@ -72,7 +72,7 @@
 (require 'drover-goal)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 53))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 54))
   (load "drover-core" nil t))
 
 (declare-function drover-usage-session-totals "drover-usage" (session))
@@ -1031,7 +1031,7 @@ As `drover-fanout--plan' makes it of a task working here; MESSAGE is the
 peer's request, HOW how the repository works."
   (let* ((checkout (plist-get place :checkout))
          (entry (plist-get place :entry))
-         (target (or (plist-get how :target) (drover-git-default-branch checkout) "main")))
+         (target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")))
     (list :existing t :id (plist-get place :id) :title (drover-bound-line (plist-get place :title))
           :jira (drover-task--remote-string (plist-get message :jira) 40)
           :kind 'worktree :repo (car entry) :entry entry :checkout checkout

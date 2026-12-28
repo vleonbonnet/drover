@@ -58,6 +58,10 @@
 ;; Nor read what sessions changed, but in the tests of `drover-changes'.
 (setq drover-changes-prefetch-function nil)
 
+;; A directory looked at slowly, the processors busy with other tests, is
+;; not read in the background for it, but in the tests of that.
+(setq drover--git-slow 3600)
+
 (defun drover-test-temporary-file (prefix &optional directory)
   "Return a new temporary file named from PREFIX, a directory if DIRECTORY.
 It is deleted as this Emacs exits, as it does once its tests ran,

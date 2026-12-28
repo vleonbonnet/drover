@@ -67,7 +67,7 @@
 (require 'drover-repo)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 44))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 54))
   (load "drover-core" nil t))
 
 (declare-function drover-prompt-to-markdown "drover-prompt" (text))
@@ -1395,7 +1395,7 @@ from which base are asked too."
           (user-error "No checkout of %s on this host: see `drover-task-repositories'" (car entry)))
         (let* ((how (and checkout (drover-task-how marker info checkout)))
                (target (or (plist-get how :target)
-                           (and checkout (drover-git-default-branch checkout))
+                           (and checkout (drover-git-default-branch checkout t))
                            "main"))
                (base (if (and ask (eq kind 'worktree))
                          (let ((choice (completing-read
@@ -1683,7 +1683,7 @@ them, never as this host's file names."
     (list :id (plist-get info :id) :title (plist-get info :title) :jira (plist-get info :jira)
           :slug (drover-task-slug (plist-get info :title) (plist-get info :jira))
           :target (or (plist-get (drover-task--overrides (plist-get info :overrides)) :target)
-                      (and checkout (file-directory-p checkout) (drover-git-default-branch checkout))
+                      (and checkout (file-directory-p checkout) (drover-git-default-branch checkout t))
                       "main")
           :overrides (plist-get info :overrides)
           :kind (if (plist-get attempt :worktree) 'worktree
@@ -1946,7 +1946,7 @@ folder's or another host's, is given as it is, with its target."
                     (format "How %s works was not accepted yet: the user accepts it once, starting a task of it with `drover-task-start' in Emacs, which shows what drover read of its instructions"
                             (plist-get plan :repo))
                   (let ((how (drover-task--how facts (drover-task--overrides (plist-get info :overrides)))))
-                    (append (list :target (or (plist-get how :target) (drover-git-default-branch checkout) "main")
+                    (append (list :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
                                   :finish (plist-get how :finish) :placement (plist-get how :placement)
                                   :setup (plist-get how :setup) :checks (plist-get how :checks)
                                   :teardown (plist-get how :teardown))
@@ -3306,7 +3306,7 @@ heading overrides it.  Its session starts in no window."
           :body (and (stringp (plist-get message :body))
                      (drover-bound-text (plist-get message :body) 400 drover-task-org-body-limit))
           :slug (plist-get place :slug) :kind mode :repo (car entry) :entry entry :checkout checkout
-          :target (or (plist-get how :target) (drover-git-default-branch checkout) "main")
+          :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
           :branch-prefix (or (plist-get (cdr entry) :branch-prefix) "")
           :base-choice (plist-get place :base) :carry (eq (plist-get message :carry) t)
           :directory (and (eq mode 'in-place) checkout) :hidden t
@@ -3434,7 +3434,7 @@ changes are told back unless the peer said to discard them."
 				       (plan (list :id id :title (or (drover-task--remote-string (plist-get message :title) 300) id)
 						   :jira (drover-task--remote-string (plist-get message :jira) 40)
 						   :repo (car entry) :entry entry :checkout checkout
-						   :target (or (plist-get how :target) (drover-git-default-branch checkout) "main")
+						   :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
 						   :checks (plist-get how :checks) :teardown (plist-get how :teardown)
 						   :worktree worktree :directory worktree :branch branch
 						   :pr (drover-task--remote-string (plist-get message :pr) 300)

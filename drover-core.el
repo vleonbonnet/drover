@@ -75,8 +75,9 @@
 (require 'seq)
 (require 'subr-x)
 (require 'opencode-look)
+(require 'drover-git)
 
-(defconst drover-core-generation 53
+(defconst drover-core-generation 54
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -6446,87 +6447,90 @@ it changed; so does a refresh of the sessions (see
 
 (defvar drover--git-heads (make-hash-table :test #'equal)
   "Directories mapped to what `drover-git-branch' read of them.
-Each value is a vector [BRANCH HEAD STATUS LOOK TIME DIRECTORY]: the
-branch, the file name of the HEAD of the worktree, nil outside Git, the
-status of that file when read (see `drover--git-head-status'), the look
-and the time the status was last compared (see `drover--git-look'), nil
-before it was read, and the directory, expanded.  A directory is found
-by that name, and by the absolute name it was asked by, which share the
-vector.")
+Each value is a vector [BRANCH HEAD STATUS LOOK TIME DIRECTORY FAR
+DEFAULT]: the branch, the file name of the HEAD of the worktree, nil
+outside Git, the status of that file when read (see
+`drover--git-head-status'), the look and the time the status was last
+compared (see `drover--git-look'), nil before it was read, and the
+directory, expanded.  FAR is non-nil for a directory read in the
+background (see `drover--git-read-far'), and DEFAULT is then the default
+branch of its repository.  A directory is found by that name, and by the
+absolute name it was asked by, which share the vector.")
 
 (defvar drover--git-look 0
   "How many times `drover-git-look-again' asked for HEAD files to be looked at.")
 
 ;; Read from the file system: views ask as they draw, and must never
-;; wait for a Git process.
+;; wait for a Git process.  Nor for a network share: a look at a file
+;; there takes from a millisecond to seconds, over a VPN or once the
+;; share slept, and Emacs does nothing else meanwhile.  A directory on
+;; another volume, or whose look once was slow, is far: a batch Emacs
+;; reads it, and what was read last shows until it answers.
 
-(defun drover--native-file-name (file)
-  "Return FILE as Emacs names it on this system.
-On Windows, MSYS's /c/... is c:/..., as MSYS2's Git writes the files
-naming a linked worktree's Git directory."
-  (if (and (eq system-type 'windows-nt)
-           (string-match "\\`/\\([a-zA-Z]\\)\\(/\\|\\'\\)" file))
-      (concat (match-string 1 file) ":/" (substring file (match-end 0)))
-    file))
+(defvar drover--git-slow 0.2
+  "Seconds of a look at a directory's HEAD past which the directory is far.
+Those Emacs collected garbage for do not count.")
 
-(defun drover--git-directory (directory)
-  "Return the Git directory of the worktree of DIRECTORY, or nil outside Git."
-  (when-let* ((root (locate-dominating-file directory ".git"))
-              (dotgit (expand-file-name ".git" root)))
-    (if (file-directory-p dotgit)
-        dotgit
-      ;; A linked worktree's .git file names its Git directory.
-      (with-temp-buffer
-        (insert-file-contents dotgit)
-        (when (re-search-forward "^gitdir: *\\(.+?\\) *$" nil t)
-          (expand-file-name (drover--native-file-name (match-string 1)) root))))))
+(defconst drover--git-far-limit 100
+  "Directories one batch Emacs reads at most, the others after them.")
 
-(defun drover--git-head (directory)
-  "Return the file name of the HEAD of the worktree of DIRECTORY, or nil.
-Nil outside Git."
-  (when-let* ((gitdir (drover--git-directory directory)))
-    (expand-file-name "HEAD" gitdir)))
+(defvar drover--git-far-due nil
+  "The entries of `drover--git-heads' to read far away, latest asked first.")
 
-(defun drover--read-git-head (head)
-  "Return the branch HEAD, a file, names, or a short commit when detached, or nil."
-  (when (file-readable-p head)
-    (with-temp-buffer
-      (insert-file-contents head)
-      (cond ((looking-at "ref: refs/heads/\\(.+?\\) *$") (match-string 1))
-            ((looking-at "[0-9a-f]\\{7\\}") (match-string 0))))))
+(defvar drover--git-far-timer nil
+  "The timer starting to read `drover--git-far-due', or nil.")
 
-(defun drover--git-head-status (head)
-  "Return what tells whether HEAD, a file, changed: its time, size and inode.
-Nil when it cannot be read.  Git writes HEAD anew through a lock file
-renamed over it, so a checkout changes at least its inode."
-  (when-let* ((attributes (file-attributes head)))
-    (list (file-attribute-modification-time attributes)
-          (file-attribute-size attributes)
-          (file-attribute-inode-number attributes))))
+(defvar drover--git-far-reading nil
+  "Non-nil while a batch Emacs reads far directories.")
 
-(defun drover--read-git-default-branch (directory)
-  "Return the default branch of the repository of DIRECTORY, or nil when unknown.
-It is the branch the HEAD of the remote origin names, else that of
-another remote, as cloning or `git remote set-head' records it in the
-common Git directory, which linked worktrees share."
-  (when-let* ((gitdir (drover--git-directory directory))
-              (common (let ((file (expand-file-name "commondir" gitdir)))
-                        (if (file-readable-p file)
-                            (with-temp-buffer
-                              (insert-file-contents file)
-                              (expand-file-name (drover--native-file-name (string-trim (buffer-string)))
-                                                gitdir))
-                          gitdir)))
-              (remotes (expand-file-name "refs/remotes" common))
-              ((file-directory-p remotes)))
-    (seq-some (lambda (remote)
-                (let ((head (expand-file-name "HEAD" (expand-file-name remote remotes))))
-                  (when (file-readable-p head)
-                    (with-temp-buffer
-                      (insert-file-contents head)
-                      (and (looking-at "ref: refs/remotes/[^/\n]+/\\(.+?\\) *$")
-                           (match-string 1))))))
-              (cons "origin" (remove "origin" (directory-files remotes nil "\\`[^.]"))))))
+(defun drover--volume (file)
+  "Return the volume FILE is on, as its name alone tells, or nil.
+A share by its UNC name, a drive, or a directory where systems mount
+volumes, such as /Volumes/Share."
+  (cond ((string-match "\\`//[^/]+/[^/]+" file) (match-string 0 file))
+        ((string-match "\\`[a-zA-Z]:" file) (downcase (match-string 0 file)))
+        ((string-match "\\`/\\(?:Volumes\\|mnt\\|media\\|net\\|run/media/[^/]+\\)/[^/]+" file)
+         (match-string 0 file))))
+
+(defun drover--other-volume-p (directory)
+  "Return non-nil when DIRECTORY is on another volume than the home directory.
+As its name tells, or that of a link on the way to it (see
+`drover--volume'): nothing on that volume is looked at."
+  (let* ((home (drover--volume (expand-file-name "~/")))
+         (file (file-name-as-directory (expand-file-name directory)))
+         (other-p (lambda (name)
+                    (when-let* ((volume (drover--volume name)))
+                      (not (equal volume home)))))
+         (root (lambda (name) (if (string-match "\\`\\(?:[a-zA-Z]:\\)?/" name) (match-end 0) (length name))))
+         (start (funcall root file))
+         (links 0)
+         (other (funcall other-p file))
+         (slash nil))
+    (while (and (not other) (setq slash (string-search "/" file start)))
+      (let* ((name (substring file 0 slash))
+             (target (and (< links 20) (ignore-errors (file-symlink-p name)))))
+        (if (not target)
+            (setq start (1+ slash))
+          (setq file (file-name-as-directory
+                      (expand-file-name (substring file (1+ slash))
+                                        (expand-file-name target (file-name-directory name))))
+                start (funcall root file)
+                other (funcall other-p file)
+                links (1+ links)))))
+    other))
+
+(defun drover--git-entry (directory)
+  "Return the entry of DIRECTORY in `drover--git-heads', made when missing."
+  (or (gethash directory drover--git-heads)
+      (let* ((normal (file-name-as-directory (expand-file-name directory)))
+             (entry (or (gethash normal drover--git-heads)
+                        (puthash normal (vector nil nil nil nil nil normal (drover--other-volume-p normal) nil)
+                                 drover--git-heads))))
+        ;; Asked again by the same name, as backends do, it is found
+        ;; without expanding it.
+        (when (file-name-absolute-p directory)
+          (puthash directory entry drover--git-heads))
+        entry)))
 
 (defun drover--git-cached (table directory reader)
   "Return what READER reads of DIRECTORY, kept in TABLE for a while.
@@ -6550,19 +6554,25 @@ current, at the cost of a file status per directory, however many
 sessions run there."
   (cl-incf drover--git-look))
 
-(defun drover--git-read-branch (entry now)
-  "Read the branch of the directory of ENTRY, of `drover--git-heads', at NOW.
-ENTRY takes what was read, in place, and is returned."
-  (let* ((directory (aref entry 5))
-         (head (and (file-directory-p directory)
-                    (ignore-errors (drover--git-head directory))))
-         (status (and head (drover--git-head-status head))))
-    (aset entry 0 (and status (ignore-errors (drover--read-git-head head))))
-    (aset entry 1 head)
-    (aset entry 2 status)
-    (aset entry 3 drover--git-look)
-    (aset entry 4 now)
-    entry))
+(defun drover--git-look-at (entry now)
+  "Look at the directory of ENTRY, of `drover--git-heads', at NOW.
+Its HEAD is read when its status changed, or when none was found: the
+worktree is then found anew.  ENTRY takes what was read, in place, and
+is far from then on when the look was slow (see `drover--git-slow'), and
+read in the background at once, for the default branch too."
+  (let ((collecting gc-elapsed))
+    (unless (and (aref entry 1)
+                 (equal (drover--git-head-status (aref entry 1)) (aref entry 2)))
+      (let* ((directory (aref entry 5))
+             (head (and (file-directory-p directory)
+                        (ignore-errors (drover--git-head directory))))
+             (status (and head (drover--git-head-status head))))
+        (aset entry 0 (and status (ignore-errors (drover--read-git-head head))))
+        (aset entry 1 head)
+        (aset entry 2 status)))
+    (when (> (- (float-time) now (- gc-elapsed collecting)) drover--git-slow)
+      (aset entry 6 t)
+      (drover--git-far-ask entry))))
 
 (defun drover-git-branch (directory)
   "Return the Git branch of DIRECTORY, or a short commit when detached, or nil.
@@ -6570,31 +6580,125 @@ It is read from HEAD without running Git, so backends may call it for
 every session they list: what was read of a directory is trusted for
 `drover-branch-ttl' seconds and until the next refresh of the sessions,
 as `drover-git-look-again' tells; then HEAD's file status is compared,
-and the file read again only when it changed.  Nil outside Git and for
-a missing directory."
+and the file read again only when it changed.  A directory on a network
+share is never waited for: what was read of it last is returned, nil at
+first, and the sessions there are told changed once a background read
+finds another branch (see `drover--git-read-far').  Nil outside Git and
+for a missing directory."
   (when directory
-    (let ((entry (gethash directory drover--git-heads))
+    (let ((entry (drover--git-entry directory))
           (now (float-time)))
-      (unless entry
-        (let ((normal (file-name-as-directory (expand-file-name directory))))
-          (setq entry (or (gethash normal drover--git-heads)
-                          (puthash normal (vector nil nil nil nil nil normal) drover--git-heads)))
-          ;; Asked again by the same name, as backends do, it is found
-          ;; without expanding it.
-          (when (file-name-absolute-p directory)
-            (puthash directory entry drover--git-heads))))
-      (cond ((null (aref entry 4))
-             (aref (drover--git-read-branch entry now) 0))
-            ((and (eql (aref entry 3) drover--git-look)
-                  (< (- now (aref entry 4)) drover-branch-ttl))
-             (aref entry 0))
-            ((and (aref entry 1)
-                  (equal (drover--git-head-status (aref entry 1)) (aref entry 2)))
-             (aset entry 3 drover--git-look)
-             (aset entry 4 now)
-             (aref entry 0))
-            ;; HEAD changed, or none was found: the worktree is found anew.
-            (t (aref (drover--git-read-branch entry now) 0))))))
+      (unless (and (aref entry 4)
+                   (eql (aref entry 3) drover--git-look)
+                   (< (- now (aref entry 4)) drover-branch-ttl))
+        (if (aref entry 6)
+            (drover--git-far-ask entry)
+          (drover--git-look-at entry now))
+        (aset entry 3 drover--git-look)
+        (aset entry 4 now))
+      (aref entry 0))))
+
+;;;;; Directories far away
+
+(autoload 'drover-command-run "drover-command")
+
+(defun drover--git-far-ask (entry)
+  "Have the directory of ENTRY, far, read in the background, with others asked now."
+  (unless (memq entry drover--git-far-due)
+    (push entry drover--git-far-due))
+  (unless (or drover--git-far-reading (timerp drover--git-far-timer))
+    (setq drover--git-far-timer (run-at-time 0 nil #'drover--git-read-far))))
+
+(defun drover--git-read-far ()
+  "Read the directories `drover--git-far-due' in a batch Emacs, one at a time.
+Emacs waits neither for it to start nor for the share.  One that fails,
+or does not answer in time, leaves what was read before."
+  (drover-with-reporting "Git branches"
+    (setq drover--git-far-timer nil)
+    (when (and drover--git-far-due (not drover--git-far-reading))
+      (let* ((due (nreverse drover--git-far-due))
+             (entries (seq-take due drover--git-far-limit)))
+        (setq drover--git-far-due (nreverse (seq-drop due drover--git-far-limit))
+              drover--git-far-reading t)
+        (condition-case err
+            (drover-command-run
+             "Git branches"
+             (list (expand-file-name invocation-name invocation-directory) "-Q" "--batch"
+                   "-l" (file-name-sans-extension (locate-library "drover-git"))
+                   "-f" "drover-git-batch"
+                   (drover-git-batch-argument (mapcar (lambda (entry) (aref entry 5)) entries)))
+             (lambda (result) (drover--git-far-read entries result)))
+          (error (setq drover--git-far-reading nil)
+                 (signal (car err) (cdr err))))))))
+
+(defun drover--git-far-read (entries result)
+  "Take in RESULT, of the batch Emacs that read the directories of ENTRIES.
+RESULT is as `drover-command-run' tells it.  The sessions of those whose
+branches changed are told changed."
+  (setq drover--git-far-reading nil)
+  (unwind-protect
+      (if (not (eql (plist-get result :exit) 0))
+          (drover-report-failure "Git branches"
+                                 (list 'error (or (plist-get result :failure)
+                                                  (drover-bound-line (plist-get result :errors))
+                                                  (format "exit %s" (plist-get result :exit)))))
+        (let ((read (drover-git-batch-results (plist-get result :output)))
+              (changed nil))
+          (dolist (entry entries)
+            (when-let* ((found (assoc (aref entry 5) read)))
+              (let ((facts (cdr found)))
+                (unless (and (equal (aref entry 0) (plist-get facts :branch))
+                             (equal (aref entry 1) (plist-get facts :head))
+                             (equal (aref entry 7) (plist-get facts :default)))
+                  (push entry changed))
+                (aset entry 0 (plist-get facts :branch))
+                (aset entry 1 (plist-get facts :head))
+                (aset entry 2 (plist-get facts :status))
+                (aset entry 7 (plist-get facts :default)))))
+          (when changed
+            (drover--git-far-changed changed))))
+    (when (and drover--git-far-due (not (timerp drover--git-far-timer)))
+      (setq drover--git-far-timer (run-at-time 0 nil #'drover--git-read-far)))))
+
+(defun drover--git-far-changed (entries)
+  "Tell changed the sessions of this host in the directories of ENTRIES.
+The live ones are asked of their backends again; the older and archived
+ones fetched are given their branches here, their backends reading them
+only as they are fetched."
+  (let ((entry-of (lambda (record)
+                    (and (drover-session-p record)
+                         (null (drover-session-host record))
+                         (drover-session-directory record)
+                         (car (memq (drover--git-entry (drover-session-directory record)) entries)))))
+        (refetched nil)
+        (keys nil))
+    (cl-flet ((again (fetched)
+                (mapcar (pcase-lambda (`(,backend . ,records))
+                          (cons backend
+                                (mapcar (lambda (record)
+                                          (let ((entry (funcall entry-of record)))
+                                            (if (or (null entry)
+                                                    (equal (aref entry 0) (drover-session-branch record)))
+                                                record
+                                              (cl-pushnew backend refetched)
+                                              (let ((copy (drover-copy-record record)))
+                                                (setf (drover-session-branch copy) (aref entry 0))
+                                                (drover--bound-record copy)))))
+                                        records)))
+                        fetched)))
+      (setq drover--history (again drover--history)
+            drover--archived (again drover--archived)))
+    (when refetched
+      (drover--fetched-changed))
+    (when (drover--index-current)
+      (maphash (lambda (key record)
+                 (when (funcall entry-of record)
+                   (push key keys)))
+               (drover--index-records drover--index)))
+    (dolist (key keys)
+      (drover-backend-changed (car key) (cdr key)))
+    (dolist (backend refetched)
+      (drover-backend-changed backend))))
 
 (defvar drover--default-branches (make-hash-table :test #'equal)
   "Directories mapped to (BRANCH . TIME), as `drover-git-default-branch' read them.")
@@ -6610,13 +6714,20 @@ which a directory on a network share makes slow."
                 (head (aref entry 1)))
       (file-name-directory head))))
 
-(defun drover-git-default-branch (directory)
+(defun drover-git-default-branch (directory &optional wait)
   "Return the default branch of the repository of DIRECTORY, or nil when unknown.
 It is the branch the HEAD of a remote names, origin's first, read
 without running Git and kept `drover-branch-ttl' seconds, so that views
-may ask for it as they draw.  Nil outside Git, for a missing directory,
-and for a repository whose remotes record no HEAD."
-  (drover--git-cached drover--default-branches directory #'drover--read-git-default-branch))
+may ask for it as they draw.  A directory on a network share is read in
+the background, as `drover-git-branch' reads it, but with WAIT, for a
+command that acts on what it tells.  Nil outside Git, for a missing
+directory, and for a repository whose remotes record no HEAD."
+  (when directory
+    (let ((entry (and (not wait) (drover--git-entry directory))))
+      (if (and entry (aref entry 6))
+          (progn (drover-git-branch directory)
+                 (aref entry 7))
+        (drover--git-cached drover--default-branches directory #'drover--read-git-default-branch)))))
 
 (defcustom drover-default-branches '("main" "master")
   "Branches taken for the default one of a repository whose own is unknown.
