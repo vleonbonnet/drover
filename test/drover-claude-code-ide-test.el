@@ -2037,58 +2037,6 @@ the whole quote as its arguments."
       (should (equal drover-claude-code-ide-test-warnings
                      '("*claude* agents is not ready for /effort; keeping its current effort"))))))
 
-(ert-deftest drover-claude-code-ide-test-model-switched ()
-  "A model is typed as /model once the interface reads input; the prompt follows."
-  (drover-claude-code-ide-test-with
-    (drover-claude-code-ide-test-typing
-      (let ((terminal (drover-claude-code-ide-test-terminal "*claude* model")))
-        (drover-claude-code-ide-test-ready terminal)
-        (let ((then (drover-claude-code-ide-test-apply
-                     terminal (list :model (drover-claude-code-ide-test-model "opus")))))
-          (should (equal (drover-claude-code-ide-test-called 'ghostel-send-string) '(("/model opus"))))
-          (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key) '(("return"))))
-          (should (= (funcall then) 0))
-          (should-not (drover-claude-code-ide--takes-input-p terminal))
-          (should (equal (mapcar #'car (drover-claude-code-ide-test-pending))
-                         (list drover-claude-code-ide--model-delay)))
-          (drover-claude-code-ide-test-fire)
-          (should (= (funcall then) 1))
-          (should (drover-claude-code-ide--takes-input-p terminal))
-          (should-not drover-claude-code-ide-test-warnings))
-        ;; THEN runs even when the terminal died meanwhile.
-        (let ((then (drover-claude-code-ide-test-apply
-                     terminal (list :model (drover-claude-code-ide-test-model "sonnet")))))
-          (kill-buffer terminal)
-          (drover-claude-code-ide-test-fire)
-          (should (= (funcall then) 1)))))))
-
-(ert-deftest drover-claude-code-ide-test-model-not-applied ()
-  "A terminal not ready, or a model Claude Code cannot run, keeps its model."
-  (drover-claude-code-ide-test-with
-    (drover-claude-code-ide-test-typing
-      (let ((terminal (drover-claude-code-ide-test-terminal "*claude* busy")))
-        (should (= (funcall (drover-claude-code-ide-test-apply
-                             terminal (list :model (drover-claude-code-ide-test-model "opus"))))
-                   1))
-        (should (equal drover-claude-code-ide-test-warnings
-                       '("Could not set the model of *claude* busy: *claude* busy is not ready for /model")))
-        (setq drover-claude-code-ide-test-warnings nil)
-        (drover-claude-code-ide-test-ready terminal)
-        (should (= (funcall (drover-claude-code-ide-test-apply
-                             terminal (list :model (drover-claude-code-ide-test-model "gpt-5" 'opencode))))
-                   1))
-        (should (equal drover-claude-code-ide-test-warnings
-                       '("Could not set the model of *claude* busy: *claude* busy cannot run gpt-5")))
-        (should-not drover-claude-code-ide-test-calls)
-        (setq drover-claude-code-ide-test-warnings nil)
-        (cl-letf (((symbol-function 'ghostel-send-string) (lambda (_) (error "Gone"))))
-          (should (= (funcall (drover-claude-code-ide-test-apply
-                               terminal (list :model (drover-claude-code-ide-test-model "opus"))))
-                     1)))
-        (should (equal drover-claude-code-ide-test-warnings
-                       '("Could not set the model of *claude* busy: Gone")))
-        (should-not (drover-claude-code-ide-test-pending))))))
-
 ;;;; Permission modes
 
 (defun drover-claude-code-ide-test-footer (buffer footer &optional draft)
@@ -2218,7 +2166,7 @@ are recorded, as `drover-claude-code-ide-test-typing' does."
                            '("*claude* stuck showed no other mode after Shift+Tab; it runs default mode, not plan")))))))))
 
 (ert-deftest drover-claude-code-ide-test-mode-then-model ()
-  "The mode switches first, then /model is typed, then the prompt may follow."
+  "The mode switches first, then /model is typed; the prompt waits meanwhile."
   (drover-claude-code-ide-test-with
     (let ((terminal (drover-claude-code-ide-test-terminal "*claude* both"))
           (drover-claude-code-agent-modes '(("plan" "plan"))))
@@ -2229,13 +2177,9 @@ are recorded, as `drover-claude-code-ide-test-typing' does."
           (drover-claude-code-ide-test-fire)
           (drover-claude-code-ide-test-fire)
           (should (= presses 2))
-          (should (equal (drover-claude-code-ide-test-called 'ghostel-send-string) '(("/model opus"))))
+          (should (equal (drover-claude-code-ide-test-called 'ghostel-send-string) '(("/model"))))
           (should (= (funcall then) 0))
-          (should-not (drover-claude-code-ide--takes-input-p terminal))
-          (drover-claude-code-ide-test-fire)
-          (should (= (funcall then) 1))
-          (should (drover-claude-code-ide--takes-input-p terminal))
-          (should-not drover-claude-code-ide-test-warnings))))))
+          (should-not (drover-claude-code-ide--takes-input-p terminal)))))))
 
 (ert-deftest drover-claude-code-ide-test-mode-terminal-died ()
   "A terminal dying while it switches lets the prompt go on, which reports it."
@@ -2350,13 +2294,24 @@ change; :asking, the effort it asks about; :told, what it last printed."
 INITIAL is its state (see `drover-claude-code-ide-test-effort-key'),
 kept in `state', and the keys and strings it was sent in `keys'."
   (declare (indent 2) (debug t))
+  `(drover-claude-code-ide-test-following ,buffer ,initial
+       (drover-claude-code-ide-test-effort-key drover-claude-code-ide-test-effort-draw)
+     ,@body))
+
+(defmacro drover-claude-code-ide-test-following (buffer initial functions &rest body)
+  "Run BODY with terminal BUFFER answering keys as FUNCTIONS tell.
+FUNCTIONS are (KEY DRAW): KEY returns the state a key leads to, given
+the state and the key, DRAW draws one, given BUFFER and the state.  The
+state, INITIAL first, is kept in `state', and the keys and strings sent
+in `keys'."
+  (declare (indent 3) (debug t))
   `(let ((state ,initial)
          (keys nil))
-     (drover-claude-code-ide-test-effort-draw ,buffer state)
+     (,(cadr functions) ,buffer state)
      (cl-flet ((take (key)
                  (setq keys (append keys (list key))
-                       state (drover-claude-code-ide-test-effort-key state key))
-                 (drover-claude-code-ide-test-effort-draw ,buffer state)))
+                       state (,(car functions) state key))
+                 (,(cadr functions) ,buffer state)))
        (drover-claude-code-ide-test-typing
          (cl-letf (((symbol-function 'ghostel-send-key) (lambda (key &optional _mods) (take key)))
                    ((symbol-function 'ghostel-send-string) #'take))
@@ -2386,7 +2341,7 @@ kept in `state', and the keys and strings it was sent in `keys'."
       (should (equal (plist-get (drover-claude-code-ide--effort-slider terminal) :at) "max"))
       ;; One left in the scrollback is no slider.
       (with-current-buffer terminal
-        (insert (make-string drover-claude-code-ide--effort-lines ?\n)))
+        (insert (make-string drover-claude-code-ide--dialog-lines ?\n)))
       (should-not (drover-claude-code-ide--effort-slider terminal)))))
 
 (ert-deftest drover-claude-code-ide-test-effort-switched ()
@@ -2427,21 +2382,6 @@ kept in `state', and the keys and strings it was sent in `keys'."
             (should (equal (plist-get state :runs) "max"))
             (should-not drover-claude-code-ide-test-warnings)))))))
 
-(ert-deftest drover-claude-code-ide-test-model-then-effort ()
-  "A model switches first, then its effort, though the last turn ran at that effort."
-  (drover-claude-code-ide-test-with
-    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* model effort")))
-      (cl-letf (((symbol-function 'drover-claude-code-ide--options)
-                 (lambda (_session) '(:model nil :variant high))))
-        (drover-claude-code-ide-test-sliding terminal '(:runs "medium")
-          (let ((then (drover-claude-code-ide-test-apply
-                       terminal (list :model (drover-claude-code-ide-test-model "opus") :variant 'high))))
-            (drover-claude-code-ide-test-settle)
-            (should (= (funcall then) 1))
-            (should (equal keys '("/model opus" "return" "/effort" "return" "right" "s")))
-            (should (equal (plist-get state :runs) "high"))
-            (should-not drover-claude-code-ide-test-warnings)))))))
-
 (ert-deftest drover-claude-code-ide-test-effort-confirmed ()
   "The question a cached conversation raises is answered for the effort chosen."
   (drover-claude-code-ide-test-with
@@ -2475,9 +2415,10 @@ kept in `state', and the keys and strings it was sent in `keys'."
            (lambda () (error "Sent")) (lambda (message) (setq failure message)))
           (drover-claude-code-ide-test-settle 6)
           (should-not failure)
-          (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--effort-timeout))
+          (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-timeout))
           (drover-claude-code-ide-test-fire)
           (should (equal failure "*claude* asked still asks whether to change its effort"))
+          (drover-claude-code-ide-test-settle 3)
           (should (equal keys '("/effort" "return" "left" "s" "escape")))
           (should (equal (plist-get state :runs) "high")))))))
 
@@ -2516,7 +2457,7 @@ kept in `state', and the keys and strings it was sent in `keys'."
                                                            (lambda (message) (setq failure message)))
                     (drover-claude-code-ide-test-settle 6)
                     (should-not failure)
-                    (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--effort-timeout))
+                    (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-timeout))
                     (drover-claude-code-ide-test-fire)
                     (should-not (buffer-local-value 'drover-claude-code-ide--submitting terminal))
                     failure))
@@ -2530,10 +2471,17 @@ kept in `state', and the keys and strings it was sent in `keys'."
               (should (drover-claude-code-ide-test-pending))
               (if shows
                   (drover-claude-code-ide-test-effort-draw terminal '(:at "high"))
-                (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--effort-timeout)))
+                (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-timeout)))
               (drover-claude-code-ide-test-fire)
               (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key)
                              (if shows '(("return") ("escape")) '(("return")))))
+              ;; Escape is pressed once on a slider slow to go.
+              (when shows
+                (drover-claude-code-ide-test-fire)
+                (drover-claude-code-ide-test-effort-draw terminal nil)
+                (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-close-time))
+                (drover-claude-code-ide-test-fire)
+                (should (length= (drover-claude-code-ide-test-called 'ghostel-send-key) 2)))
               (should-not (drover-claude-code-ide-test-pending))))
           (cl-letf (((symbol-function 'drover-claude-code-ide-test-effort-key)
                      (let ((key-state (symbol-function 'drover-claude-code-ide-test-effort-key)))
@@ -2544,6 +2492,8 @@ kept in `state', and the keys and strings it was sent in `keys'."
                              next))))))
             (drover-claude-code-ide-test-sliding terminal '(:runs "medium")
               (should (equal (late-p) "*claude* silent did not say it set effort low"))
+              (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-timeout))
+              (drover-claude-code-ide-test-fire)
               (should-not (drover-claude-code-ide-test-pending)))))))))
 
 (ert-deftest drover-claude-code-ide-test-effort-keeps-draft ()
@@ -2592,6 +2542,370 @@ kept in `state', and the keys and strings it was sent in `keys'."
                                                        (drover-claude-code-ide--settable session))
                              :failure)))))
 
+;;;; Models of a running session
+
+(defconst drover-claude-code-ide-test-catalog
+  "{\"catalog\": {\"surface\": \"cc\", \"config\": {\"models\": [
+     {\"id\": \"claude-opus-5-6\", \"name\": \"Opus 5.6\", \"short_name\": \"Opus\", \"section\": \"main\",
+      \"runtime\": {\"max_input_tokens\": 1000000}},
+     {\"id\": \"claude-sonnet-5-6\", \"name\": \"Sonnet 5.6\", \"short_name\": \"Sonnet\", \"section\": \"main\"},
+     {\"id\": \"claude-opus-5\", \"name\": \"Opus 5\", \"short_name\": \"Opus\", \"section\": \"overflow\"},
+     {\"id\": \"claude-opus-4-6\", \"name\": \"Opus 4.6\", \"short_name\": \"Opus\", \"section\": \"overflow\",
+      \"runtime\": {\"max_input_tokens\": 200000}},
+     {\"id\": \"claude-sonnet-4-6\", \"name\": \"Sonnet 4.6\", \"short_name\": \"Sonnet\", \"section\": \"deprecated\"}]}}}"
+  "The catalog the CLI caches, which names models as its picker does.")
+
+(defconst drover-claude-code-ide-test-rows
+  '("Default (recommended)" "Opus 5.6" "Fable 5.2" "Sonnet 5.6" "Haiku 5.5"
+    more "Opus 5.5" "Haiku 4.5" "Sonnet 5" "Opus 5" "Opus 4.6")
+  "The rows of the picker `drover-claude-code-ide-test-picker' draws.
+`more' folds those after it.")
+
+(defun drover-claude-code-ide-test-shown-rows (state)
+  "Return the rows of the model picker in STATE, those folded left out."
+  (if (plist-get state :unfolded) drover-claude-code-ide-test-rows
+    (append (seq-take-while #'stringp drover-claude-code-ide-test-rows) '(more))))
+
+(defun drover-claude-code-ide-test-picker (state)
+  "Return the model picker Claude Code 2.1.358 shows in STATE.
+STATE is a plist: :at, the row marked; :runs, the model it runs;
+:unfolded, whether more models show; :room, how many rows show at once,
+all by default; :narrow, whether it has 44 columns; :mark, \">\" as in
+Ghostel by default."
+  (let* ((rows (drover-claude-code-ide-test-shown-rows state))
+         (at (seq-position rows (plist-get state :at)))
+         (room (or (plist-get state :room) (length rows)))
+         (first (max 0 (- at (1- room))))
+         (after (max 0 (- (length rows) first room)))
+         (narrow (plist-get state :narrow))
+         (more (eq (plist-get state :at) 'more))
+         (number 0))
+    (concat
+     "────────────────────────────────────────────\n  Select model\n"
+     (if narrow "  Your pick is the default for new\n  sessions. For other models, use --model.\n\n"
+       "  Your pick is the default for new sessions. For other models, use --model.\n\n")
+     (if (> first 0) (format "    ↑ %d more\n" first) "")
+     (mapconcat
+      (lambda (row)
+        (let ((mark (if (equal row (plist-get state :at)) (or (plist-get state :mark) ">") " ")))
+          (if (eq row 'more)
+              (format "  %s %s   More models\n" mark (if (plist-get state :unfolded) "▾" "▸"))
+            (let ((name (concat row (and (equal row (plist-get state :runs)) " √")))
+                  (index (1+ (seq-position (remq 'more rows) row))))
+              (setq number index)
+              (if narrow
+                  (format "  %s %-3s %-22sFor complex\n%30swork and\n%30s5. tasks\n" mark (format "%d." number)
+                          (string-remove-suffix " (recommended)" name) "" "")
+                (format "  %s %-3s %-23sFor complex work and everyday tasks\n" mark (format "%d." number) name))))))
+      (seq-take (seq-drop rows first) room) "")
+     (if (> after 0) (format "    ↓ %d more\n" after) "")
+     (if more "" "\n  ◐ Medium effort (default) ←/→ to adjust\n")
+     "\n  Use /fast to turn on fast mode (Opus\n  5.5).\n\n"
+     (pcase (list more narrow)
+       ('(t t) (format "  enter to %s · esc to cancel\n" (if (plist-get state :unfolded) "collapse" "expand")))
+       (`(t ,_) (format "  ↑/↓ to navigate · enter to %s · esc to cancel\n"
+                        (if (plist-get state :unfolded) "collapse" "expand")))
+       ('(nil t) "  s to use this session only · enter to\n  save · esc to cancel\n")
+       (_ "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\n")))))
+
+(defun drover-claude-code-ide-test-model-asks (model &optional reason)
+  "Return what Claude Code 2.1.358 asks before MODEL costs a cached conversation.
+REASON is why it asks, that by default."
+  (concat "────────────────────────────────────────────\n"
+          "  Switch model?\n  Your next response will be slower and\n  use more tokens\n\n"
+          (or reason (concat "  This conversation is cached for the\n  current model. Switching to " model "\n"
+                             "  means the full history gets re-read.\n"))
+          "\n  > 1. Yes, switch to " model "\n    2. No, go back\n\n  enter to confirm · esc to cancel\n"))
+
+(defun drover-claude-code-ide-test-model-key (state key)
+  "Return the STATE KEY leads Claude Code to, from STATE.
+STATE is a plist, as `drover-claude-code-ide-test-picker' takes it, :at
+nil while no picker shows; :asks, non-nil when it asks before a change,
+a string why; :asking, the model it asks about; :told, what it last
+printed; :saved, the default saved for new sessions.  Any other key goes
+to `drover-claude-code-ide-test-effort-key', of the state :effort."
+  (let* ((state (copy-sequence state))
+         (at (plist-get state :at))
+         (asking (plist-get state :asking))
+         (runs (plist-get state :runs))
+         (rows (drover-claude-code-ide-test-shown-rows state)))
+    (cl-flet ((put (&rest properties)
+                (while properties
+                  (setq state (plist-put state (pop properties) (pop properties)))))
+              (told (model) (format "Set model to %s for this\n     session only with high effort" model))
+              (beside (step)
+                (nth (mod (+ (seq-position rows at) step) (length rows)) rows)))
+      (cond
+       (asking (pcase key
+                 ("return" (put :asking nil :runs asking :told (told asking)))
+                 ;; It goes back to the picker.
+                 ("escape" (put :asking nil :at runs))))
+       ((and (not at) (equal key "/model")) (put :typed t))
+       ((and (plist-get state :typed) (equal key "return")) (put :typed nil :at runs :unfolded nil))
+       ((not at) (put :effort (drover-claude-code-ide-test-effort-key (plist-get state :effort) key)))
+       ((equal key "up") (put :at (beside -1)))
+       ((equal key "down") (put :at (beside 1)))
+       ((equal key "escape") (put :at nil :told (format "Kept model as %s" runs)))
+       ((and (eq at 'more) (equal key "return")) (put :unfolded (not (plist-get state :unfolded))))
+       ((eq at 'more))
+       ((equal key "s")
+        (if (and (plist-get state :asks) (not (equal at runs)))
+            (put :at nil :asking at)
+          (put :at nil :runs at :told (told at))))
+       ((equal key "return") (put :at nil :runs at :saved at :told (format "Set model to %s and saved" at)))))
+    state))
+
+(defun drover-claude-code-ide-test-model-draw (buffer state)
+  "Draw in terminal BUFFER what Claude Code shows in STATE."
+  (if (plist-get (plist-get state :effort) :at)
+      (drover-claude-code-ide-test-effort-draw buffer (plist-get state :effort))
+    (with-current-buffer buffer
+      (erase-buffer)
+      (insert "> 1. Sonnet 5.6, or\n\n❯ /model\n")
+      (dolist (told (list (plist-get state :told) (plist-get (plist-get state :effort) :told)))
+        (when told
+          (insert "  ⎿  " told "\n\n")))
+      (cond ((plist-get state :asking)
+             (insert (drover-claude-code-ide-test-model-asks
+                      (plist-get state :asking) (let ((asks (plist-get state :asks))) (and (stringp asks) asks)))))
+            ((plist-get state :at)
+             (insert (drover-claude-code-ide-test-picker state)))
+            (t (insert "────\n>" (string #xa0) "\n────\n  ? for shortcuts\n"))))))
+
+(defmacro drover-claude-code-ide-test-picking (buffer initial &rest body)
+  "Run BODY with terminal BUFFER answering keys as Claude Code's /model does.
+INITIAL is its state (see `drover-claude-code-ide-test-model-key'), kept
+in `state', and the keys and strings it was sent in `keys'.  The CLI
+caches `drover-claude-code-ide-test-catalog'."
+  (declare (indent 2) (debug t))
+  `(drover-test-with-homes
+     (drover-test-write (expand-file-name "cache/model-catalog/org-cc.json" drover-claude-code-home)
+                        drover-claude-code-ide-test-catalog)
+     (drover-claude-code-ide-test-following ,buffer ,initial
+         (drover-claude-code-ide-test-model-key drover-claude-code-ide-test-model-draw)
+       ,@body)))
+
+(ert-deftest drover-claude-code-ide-test-model-picker-read ()
+  "The picker tells its rows, the one marked, and what its key does there."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* picker")))
+      (drover-claude-code-ide-test-model-draw terminal nil)
+      (should-not (drover-claude-code-ide--model-picker terminal))
+      (dolist (look '(nil (:mark "❯") (:narrow t)))
+        (drover-claude-code-ide-test-model-draw terminal (append '(:at "Haiku 5.5" :runs "Haiku 5.5") look))
+        (should (equal (drover-claude-code-ide--model-picker terminal)
+                       (list :rows (list (cons "1" (if (plist-get look :narrow) "Default" "Default (recommended)"))
+                                         '("2" . "Opus 5.6") '("3" . "Fable 5.2") '("4" . "Sonnet 5.6")
+                                         '("5" . "Haiku 5.5") '(more))
+                             :at "5" :key "s")))
+        (drover-claude-code-ide-test-model-draw terminal (append '(:at more :runs "Haiku 5.5") look))
+        (let ((picker (drover-claude-code-ide--model-picker terminal)))
+          (should (eq (plist-get picker :at) 'more))
+          (should (eq (plist-get picker :key) 'return))))
+      ;; Unfolded, Return folds them again.
+      (drover-claude-code-ide-test-model-draw terminal '(:at more :runs "Haiku 5.5" :unfolded t))
+      (let ((picker (drover-claude-code-ide--model-picker terminal)))
+        (should (length= (plist-get picker :rows) (length drover-claude-code-ide-test-rows)))
+        (should-not (plist-get picker :key)))
+      ;; One left in the scrollback is no picker.
+      (with-current-buffer terminal
+        (goto-char (point-max))
+        (insert (make-string drover-claude-code-ide--dialog-lines ?\n)))
+      (should-not (drover-claude-code-ide--model-picker terminal)))))
+
+(ert-deftest drover-claude-code-ide-test-model-drawn-hidden ()
+  "What /model shows in a terminal no window shows is drawn before it is read."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* hidden model")))
+      (cl-letf (((symbol-function 'ghostel--commit-frame)
+                 (lambda (buffer)
+                   (with-current-buffer buffer
+                     (setq-local ghostel--pending-redraw nil))
+                   (drover-claude-code-ide-test-model-draw buffer '(:at more :runs "Haiku 5.5")))))
+        (with-current-buffer terminal
+          (setq-local ghostel--pending-redraw t))
+        (should (eq (plist-get (drover-claude-code-ide--model-picker terminal) :at) 'more))))))
+
+(ert-deftest drover-claude-code-ide-test-model-switched ()
+  "A model is chosen in the picker for this session only; prompts wait meanwhile."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* model")))
+      (pcase-dolist (`(,id ,look ,runs . ,expected)
+                     '(("claude-sonnet-5-6" nil "Sonnet 5.6" "up" "s")
+                       ("sonnet" (:narrow t) "Sonnet 5.6" "up" "s")
+                       ("claude-opus-5-6[1m]" (:mark "❯") "Opus 5.6" "up" "up" "up" "s")
+                       ;; Folded, so unfolded first; a name another begins with is not taken for it.
+                       ("claude-opus-5" nil "Opus 5" "down" "return" "down" "down" "down" "down" "s")
+                       ;; Out of sight in a terminal with little room.
+                       ("claude-opus-4-6" (:room 4 :narrow t) "Opus 4.6"
+                        "down" "return" "down" "down" "down" "down" "down" "s")
+                       ("claude-opus-5-6" (:room 3) "Opus 5.6"
+                        "down" "return" "down" "down" "down" "down" "down" "down" "down" "s")))
+        (drover-claude-code-ide-test-picking terminal (append '(:runs "Haiku 5.5") look)
+          (let ((then (drover-claude-code-ide-test-apply
+                       terminal (list :model (drover-claude-code-ide-test-model id)))))
+            (should (= (funcall then) 0))
+            (should-not (drover-claude-code-ide--takes-input-p terminal))
+            (drover-claude-code-ide-test-settle)
+            (should (= (funcall then) 1))
+            (should (equal keys (append '("/model" "return") expected)))
+            (should (equal (plist-get state :runs) runs))
+            (should-not (plist-get state :saved))
+            (should (drover-claude-code-ide--takes-input-p terminal))
+            (should-not drover-claude-code-ide-test-warnings)))))))
+
+(ert-deftest drover-claude-code-ide-test-model-then-effort ()
+  "A model switches first, then its effort, though the last turn ran at that effort."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* model effort")))
+      (cl-letf (((symbol-function 'drover-claude-code-ide--options)
+                 (lambda (_session) '(:model nil :variant high))))
+        (drover-claude-code-ide-test-picking terminal '(:runs "Haiku 5.5" :effort (:runs "medium"))
+          (let ((then (drover-claude-code-ide-test-apply
+                       terminal (list :model (drover-claude-code-ide-test-model "sonnet") :variant 'high))))
+            (drover-claude-code-ide-test-settle)
+            (should (= (funcall then) 1))
+            (should (equal keys '("/model" "return" "up" "s" "/effort" "return" "right" "s")))
+            (should (equal (plist-get (plist-get state :effort) :runs) "high"))
+            (should-not drover-claude-code-ide-test-warnings))
+          ;; Switched alone, the model may run at another effort than the one drover set.
+          (drover-claude-code-ide-test-apply terminal (list :model (drover-claude-code-ide-test-model "opus")))
+          (drover-claude-code-ide-test-settle)
+          (setq keys nil)
+          (drover-claude-code-ide-test-apply terminal '(:variant high))
+          (drover-claude-code-ide-test-settle)
+          (should (equal keys '("/effort" "return" "s"))))))))
+
+(ert-deftest drover-claude-code-ide-test-model-confirmed ()
+  "The question a cached conversation raises is answered for the model chosen."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* cached model")))
+      (drover-claude-code-ide-test-picking terminal '(:runs "Haiku 5.5" :asks t)
+        (let ((then (drover-claude-code-ide-test-apply
+                     terminal (list :model (drover-claude-code-ide-test-model "sonnet")))))
+          (drover-claude-code-ide-test-settle)
+          (should (= (funcall then) 1))
+          (should (equal keys '("/model" "return" "up" "s" "return")))
+          (should (equal (plist-get state :runs) "Sonnet 5.6"))
+          (should-not (plist-get state :saved))
+          (should-not drover-claude-code-ide-test-warnings))))))
+
+(ert-deftest drover-claude-code-ide-test-model-question-unknown ()
+  "A question of another reason is not answered: it and the picker under it are closed."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* hooked"))
+          (drover-claude-code-ide-test-clock 100.0)
+          (failure nil))
+      (cl-letf (((symbol-function 'float-time) (lambda (&rest _) drover-claude-code-ide-test-clock)))
+        (drover-claude-code-ide-test-picking terminal
+            '(:runs "Haiku 5.5" :asks "  A PreModelSwitch hook asked you to confirm.\n")
+          (drover-claude-code-ide--apply-options
+           (drover-claude-code-ide-test-session terminal)
+           (list :model (drover-claude-code-ide-test-model "sonnet"))
+           (lambda () (error "Sent")) (lambda (message) (setq failure message)))
+          (drover-claude-code-ide-test-settle 6)
+          (should-not failure)
+          (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-timeout))
+          (drover-claude-code-ide-test-fire)
+          (should (equal failure "*claude* hooked still asks whether to switch to Sonnet 5.6"))
+          (drover-claude-code-ide-test-settle 3)
+          (should (equal keys '("/model" "return" "up" "s" "escape" "escape")))
+          (should (equal (plist-get state :runs) "Haiku 5.5"))
+          (should-not (plist-get state :saved))
+          (should (drover-claude-code-ide--takes-input-p terminal))
+          (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-close-time))
+          (drover-claude-code-ide-test-fire)
+          (should-not (drover-claude-code-ide-test-pending)))))))
+
+(ert-deftest drover-claude-code-ide-test-model-not-offered ()
+  "A model the picker does not offer closes it, and stops the prompt."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* plan"))
+          (failure nil))
+      (dolist (look '(nil (:room 4)))
+        (drover-claude-code-ide-test-picking terminal (append '(:runs "Haiku 5.5") look)
+          (drover-claude-code-ide--apply-options
+           (drover-claude-code-ide-test-session terminal)
+           (list :model (drover-claude-code-ide-test-model "claude-sonnet-4-6"))
+           (lambda () (error "Sent")) (lambda (message) (setq failure message)))
+          (drover-claude-code-ide-test-settle)
+          (should (equal failure "*claude* plan offers no Sonnet 4.6 for a running session"))
+          (should (equal (last keys) '("escape")))
+          (should (equal (plist-get state :runs) "Haiku 5.5"))
+          (should-not (plist-get state :saved)))))))
+
+(ert-deftest drover-claude-code-ide-test-model-untold ()
+  "No picker, or no word that the model was switched, is reported once its time is up."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* mute"))
+          (drover-claude-code-ide-test-clock 100.0)
+          (failure nil))
+      (cl-letf (((symbol-function 'float-time) (lambda (&rest _) drover-claude-code-ide-test-clock)))
+        (cl-flet ((late-p ()
+                    (setq failure nil)
+                    (drover-claude-code-ide--apply-options
+                     (drover-claude-code-ide-test-session terminal)
+                     (list :model (drover-claude-code-ide-test-model "sonnet"))
+                     (lambda () (error "Sent")) (lambda (message) (setq failure message)))
+                    (drover-claude-code-ide-test-settle 6)
+                    (should-not failure)
+                    (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--dialog-timeout))
+                    (drover-claude-code-ide-test-fire)
+                    (should-not (buffer-local-value 'drover-claude-code-ide--submitting terminal))
+                    failure))
+          (drover-claude-code-ide-test-typing
+            (drover-claude-code-ide-test-model-draw terminal nil)
+            (should (equal (late-p) "*claude* mute showed no model picker after /model")))
+          ;; An earlier switch to it, further up, is not taken for this one.
+          (cl-letf* ((key-state (symbol-function 'drover-claude-code-ide-test-model-key))
+                     ((symbol-function 'drover-claude-code-ide-test-model-key)
+                      (lambda (state key)
+                        (let ((next (funcall key-state state key)))
+                          (if (equal key "s")
+                              (plist-put next :told (concat "Set model to Sonnet 5.6 for this session only\n\n"
+                                                            "Set model to Haiku 5.5 for this session only"))
+                            next)))))
+            (drover-claude-code-ide-test-picking terminal '(:runs "Haiku 5.5")
+              (should (equal (late-p) "*claude* mute did not say it switched to Sonnet 5.6")))))))))
+
+(ert-deftest drover-claude-code-ide-test-model-not-applied ()
+  "A terminal not ready, or a model Claude Code cannot run, keeps its model."
+  (drover-claude-code-ide-test-with
+    (drover-claude-code-ide-test-typing
+      (let ((terminal (drover-claude-code-ide-test-terminal "*claude* busy")))
+        (cl-flet ((warned (model &rest engines)
+                    (setq drover-claude-code-ide-test-warnings nil)
+                    (should (= (funcall (drover-claude-code-ide-test-apply
+                                         terminal (list :model (apply #'drover-claude-code-ide-test-model
+                                                                      model engines))))
+                               1))
+                    drover-claude-code-ide-test-warnings))
+          (should (equal (warned "opus")
+                         '("*claude* busy is not ready for /model; keeping its current model")))
+          (drover-claude-code-ide-test-ready terminal)
+          (should (equal (warned "gpt-5" 'opencode)
+                         '("*claude* busy cannot run gpt-5; keeping its current model")))
+          (should-not drover-claude-code-ide-test-calls)
+          (cl-letf (((symbol-function 'ghostel-send-string) (lambda (_) (error "Gone"))))
+            (should (equal (warned "opus")
+                           '("/model failed in *claude* busy: Gone; keeping its current model"))))
+          (should (drover-claude-code-ide--takes-input-p terminal)))))))
+
+(ert-deftest drover-claude-code-ide-test-model-terminal-died ()
+  "A terminal dying while it switches stops the prompt."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* died"))
+          (failure nil))
+      (drover-claude-code-ide-test-picking terminal '(:runs "Haiku 5.5")
+        (drover-claude-code-ide--apply-options
+         (drover-claude-code-ide-test-session terminal)
+         (list :model (drover-claude-code-ide-test-model "sonnet"))
+         (lambda () (error "Sent")) (lambda (message) (setq failure message)))
+        (kill-buffer terminal)
+        (drover-claude-code-ide-test-fire)
+        (should (equal failure "*claude* died is gone"))
+        (should-not (drover-claude-code-ide-test-pending))))))
+
 (ert-deftest drover-claude-code-ide-test-press-arrows ()
   "The arrow keys reach each terminal as it takes them."
   (drover-claude-code-ide-test-with
@@ -2599,12 +2913,12 @@ kept in `state', and the keys and strings it was sent in `keys'."
       (dolist (mode '(ghostel-mode vterm-mode eat-mode))
         (with-current-buffer (drover-claude-code-ide-test-terminal "*claude* arrows" :mode mode)
           (setq-local eat-terminal 'eat-terminal)
-          (drover-claude-code-ide--press 'left)
-          (drover-claude-code-ide--press 'right)))
-      (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key) '(("left") ("right"))))
-      (should (equal (drover-claude-code-ide-test-called 'vterm-send-key) '(("<left>") ("<right>"))))
+          (mapc #'drover-claude-code-ide--press '(left right up down))))
+      (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key) '(("left") ("right") ("up") ("down"))))
+      (should (equal (drover-claude-code-ide-test-called 'vterm-send-key)
+                     '(("<left>") ("<right>") ("<up>") ("<down>"))))
       (should (equal (drover-claude-code-ide-test-called 'eat-term-send-string)
-                     '((eat-terminal "\e[D") (eat-terminal "\e[C")))))))
+                     '((eat-terminal "\e[D") (eat-terminal "\e[C") (eat-terminal "\e[A") (eat-terminal "\e[B")))))))
 
 (ert-deftest drover-claude-code-ide-test-press-backtab ()
   "Shift+Tab reaches each terminal as it takes it."
@@ -3015,6 +3329,23 @@ gave the buffer stays."
   (should-not (boundp 'vterm-exit-functions)))
 
 ;;;; Prompts sent later
+
+(ert-deftest drover-claude-code-ide-test-input-empty-carets ()
+  "An input box is empty after each caret Claude Code draws, a no-break space after it."
+  (drover-claude-code-ide-test-isolated
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* carets")))
+      (with-current-buffer terminal
+        (cl-letf (((symbol-function 'ghostel-cursor-point)
+                   (lambda () (save-excursion (goto-char (point-min)) (forward-line 1) (line-end-position)))))
+          (dolist (caret (list (string ?> #xa0) (string ?❯ #xa0) "❯"))
+            (erase-buffer)
+            (insert "───\n" caret "\n───\nfooter\n")
+            (should (drover-claude-code-ide-input-empty-p terminal))
+            (goto-char (point-min))
+            (forward-line 1)
+            (end-of-line)
+            (insert "a draft")
+            (should (equal (drover-claude-code-ide-unsent-input terminal) "a draft"))))))))
 
 (ert-deftest drover-claude-code-ide-test-input-empty ()
   "The live cursor in an empty input box takes a prompt; old screens and drafts do not.

@@ -59,9 +59,9 @@
 ;;
 ;; The prompt starts sessions with the flags its options stand for,
 ;; switches a running session's permission mode with Shift+Tab, reading
-;; the mode its footer shows, its model by typing /model, and its effort
-;; on the slider /effort shows, for this session only, and pastes
-;; prompts once the interface reads input.  The backend also tells the
+;; the mode its footer shows, its model in the picker /model shows, and
+;; its effort on the slider /effort shows, both for this session only, and
+;; pastes prompts once the interface reads input.  The backend also tells the
 ;; `claude-code' engine the start flags and directory claude-code-ide
 ;; uses (`drover-claude-code-start-flags-function',
 ;; `drover-claude-code-project-directory-function'), and learns the
@@ -185,11 +185,11 @@ known as Claude's once claude-code-ide no longer tracks it."
 (defvar drover-claude-code-ide-input-regexp
   ;; The no-break space is spelled by code point: a literal one would not
   ;; survive `whitespace-cleanup'.
-  (concat "^\\(?:❯\\|>" (string #xa0) "\\)")
+  (concat "^\\(?:❯" (string #xa0) "?\\|>" (string #xa0) "\\)")
   "Regexp matching the input caret of Claude Code's interface at a line start.
-The CLI draws \">\" and a no-break space, older ones \"❯\"; requiring
-the no-break space keeps Markdown quotes of the transcript from
-matching.")
+The CLI draws \">\" or \"❯\", as the terminal has it, and a no-break
+space, which older ones left out after \"❯\"; requiring it after \">\"
+keeps Markdown quotes of the transcript from matching.")
 
 (defconst drover-claude-code-ide--ready-timeout 30
   "Seconds a prompt waits for a terminal to read input before it is given up.")
@@ -200,9 +200,6 @@ matching.")
 (defconst drover-claude-code-ide--submit-delay 0.1
   "Seconds between pasting a prompt and submitting it.
 The interface takes a return arriving with the paste as part of it.")
-
-(defconst drover-claude-code-ide--model-delay 0.3
-  "Seconds the interface is given to switch models before the prompt follows.")
 
 (defconst drover-claude-code-ide--mode-indicators
   '(("plan mode" . "plan") ("accept edits" . "acceptEdits") ("auto mode" . "auto")
@@ -229,8 +226,41 @@ Group 1 is the words of the mode.")
 (defconst drover-claude-code-ide--mode-timeout 1.5
   "Seconds the footer is given to show another permission mode after Shift+Tab.")
 
-(defconst drover-claude-code-ide--effort-lines 40
-  "Lines at the end of a terminal in which the effort slider is looked for.")
+(defconst drover-claude-code-ide--dialog-lines 40
+  "Lines at the end of a terminal in which what a command shows is looked for.")
+
+(defconst drover-claude-code-ide--dialog-interval 0.1
+  "Seconds between two looks at what a command shows.")
+
+(defconst drover-claude-code-ide--dialog-timeout 10
+  "Seconds Claude Code is given to show what a key pressed in a dialog leads to.
+One just started, or on a busy host, took over 3 to show its slider.")
+
+(defconst drover-claude-code-ide--dialog-close-time 1
+  "Seconds a dialog given up is looked at after Escape, for one under it.
+Escape leads from the question about a model back to the model picker.")
+
+(defconst drover-claude-code-ide--picker-lines 120
+  "Lines of the model picker, at most, above the line of its keys.
+A narrow terminal gives each model up to four.")
+
+(defconst drover-claude-code-ide--picker-row-regexp
+  ;; What a model is for, wrapped in a narrow terminal, stands further right.
+  (concat "^ \\{0,3\\}\\([❯>]\\)?[ " (string #xa0) "]\\{0,3\\}"
+          "\\(?:\\([0-9]+\\)\\.[ \t]+\\([^ \t\n]+\\(?: [^ \t\n]+\\)*\\)"
+          "\\|[^[:alnum:][:space:]]+[ \t]+More models[ \t]*$\\)")
+  "Regexp matching a row of the model picker.
+Group 1 is the mark of the row chosen, group 2 the number of a model and
+group 3 its name, and what marks the model the session runs; a row
+without number folds more models.")
+
+(defconst drover-claude-code-ide--picker-key-regexp
+  (concat "\\(?:^\\|[ \t]\\)\\(?:\\([[:graph:]]\\)[ \t\n]+to[ \t\n]+use[ \t\n]+this[ \t\n]+session[ \t\n]+only"
+          "\\|enter[ \t\n]+to[ \t\n]+expand\\)")
+  "Regexp matching what the model picker's keys do to the row chosen.
+Group 1 is the key switching this session alone, \"s\" unless bound
+otherwise, as \"enter\" saves the model as the default of new sessions;
+without group 1, \"enter\" unfolds more models.")
 
 (defconst drover-claude-code-ide--effort-key-regexp
   "\\_<\\(s\\|enter\\)[ \t\n]+to[ \t\n]+use[ \t\n]+this[ \t\n]+session[ \t\n]+only"
@@ -250,18 +280,11 @@ another is.")
   "Regexp matching what Claude Code asks before an effort costs the prompt cache.
 It asks when the model keeps no cache across efforts.")
 
-(defconst drover-claude-code-ide--effort-yes-regexp
+(defconst drover-claude-code-ide--yes-regexp
   ;; The mark is ">" or "❯", as the terminal has it.
-  (concat "^[ \t]*[❯>][ " (string #xa0) "]*1\\.[ \t]+Yes,[ \t\n]+switch[ \t\n]+to[ \t\n]+\\([a-z]+\\)")
-  "Regexp matching its answer yes, while it is the one selected.
-Group 1 is the effort it switches to.")
-
-(defconst drover-claude-code-ide--effort-interval 0.1
-  "Seconds between two looks at the effort slider.")
-
-(defconst drover-claude-code-ide--effort-timeout 10
-  "Seconds Claude Code is given to show what a key pressed for an effort leads to.
-One just started, or on a busy host, took over 3 to show its slider.")
+  (concat "^[ \t]*[❯>][ " (string #xa0) "]*1\\.[ \t]+Yes,[ \t\n]+switch[ \t\n]+to[ \t\n]+")
+  "Regexp matching the answer yes of a question about the cache, while selected.
+What it switches to follows.")
 
 (defconst drover-claude-code-ide--rename-delay 1
   "Seconds after /rename at which the conversation's transcript is looked at.
@@ -314,7 +337,12 @@ than at its next look at the transcripts.")
 
 (defvar-local drover-claude-code-ide--effort nil
   "The effort drover last set in this terminal, a symbol, or nil.
-Its transcript tells it from the next answer only.")
+Its transcript tells it from the next answer only.  It is `unknown' once
+drover switched the model, which may run at another effort.")
+
+(defvar-local drover-claude-code-ide--closing nil
+  "Timer closing what a command given up shows in this terminal, or nil.
+See `drover-claude-code-ide--close-dialog'.")
 
 (defun drover-claude-code-ide--terminal-p (buffer)
   "Return non-nil when BUFFER is live and in a terminal mode.
@@ -1082,20 +1110,23 @@ Claude's."
 
 (defun drover-claude-code-ide--press (key)
   "Press KEY in the current terminal.
-KEY is `return', `escape', `left', `right' or `backtab' (Shift+Tab)."
+KEY is `return', `escape', `left', `right', `up', `down' or `backtab'
+\(Shift+Tab)."
   (cond ((derived-mode-p 'ghostel-mode)
          (if (eq key 'backtab) (ghostel-send-key "tab" "shift") (ghostel-send-key (symbol-name key))))
         ((derived-mode-p 'vterm-mode)
          (drover-claude-code-ide--leave-copy-mode)
          (pcase key
            ('return (vterm-send-return))
-           ((or 'backtab 'left 'right) (vterm-send-key (format "<%s>" key)))
+           ((or 'backtab 'left 'right 'up 'down) (vterm-send-key (format "<%s>" key)))
            (_ (vterm-send-escape))))
         (t (drover-claude-code-ide--type (pcase key
                                            ('return "\r")
                                            ('backtab "\e[Z")
                                            ('left "\e[D")
                                            ('right "\e[C")
+                                           ('up "\e[A")
+                                           ('down "\e[B")
                                            (_ "\e"))))))
 
 (defun drover-claude-code-ide--paste (text)
@@ -1699,7 +1730,7 @@ that sets it for this session only (see
     (save-excursion
       (goto-char (point-max))
       (let* ((case-fold-search nil)
-             (start (save-excursion (forward-line (- drover-claude-code-ide--effort-lines)) (point)))
+             (start (save-excursion (forward-line (- drover-claude-code-ide--dialog-lines)) (point)))
              (key (and (re-search-backward drover-claude-code-ide--effort-key-regexp start t)
                        (if (equal (match-string 1) "s") 's 'return))))
         (when (and key (re-search-backward "^  Effort[ \t]*$" start t))
@@ -1743,11 +1774,11 @@ it set EFFORT."
     (save-excursion
       (goto-char (point-max))
       (let ((case-fold-search nil)
-            (start (save-excursion (forward-line (- drover-claude-code-ide--effort-lines)) (point))))
+            (start (save-excursion (forward-line (- drover-claude-code-ide--dialog-lines)) (point))))
         (cond
          ((save-excursion (re-search-backward drover-claude-code-ide--effort-asks-regexp start t))
           (goto-char (match-end 0))
-          (cons 'asks (and (re-search-forward drover-claude-code-ide--effort-yes-regexp nil t)
+          (cons 'asks (and (re-search-forward (concat drover-claude-code-ide--yes-regexp "\\([a-z]+\\)") nil t)
                            (match-string-no-properties 1))))
          ((re-search-backward "Set[ \t\n]+effort[ \t\n]+level[ \t\n]+to[ \t\n]+\\([a-z]+\\)" start t)
           (cons 'set (match-string-no-properties 1))))))))
@@ -1759,17 +1790,237 @@ Typing \"/effort EFFORT\" would save it as the default of new sessions:
 `drover-claude-code-ide--effort-slider'), moved with the arrow keys, a
 press at a time once its mark followed the one before, then given the
 key that sets the effort for this session only.  A question about the
-cache lost, asked for the effort chosen, is answered yes.  Prompts wait
-meanwhile.  ELSE gets a message instead when the slider does not offer
-EFFORT, or Claude Code shows nothing of what a key should lead to for
-`drover-claude-code-ide--effort-timeout' seconds; a slider or question
-still showing is closed then, and a slider showing later as it shows."
-  (let* ((name (buffer-name buffer))
-         (pressed nil)
-         (chosen nil)
-         (deadline nil)
-         (timer nil)
-         (finished nil))
+cache lost, asked for the effort chosen, is answered yes.  ELSE gets a
+message instead when the slider does not offer EFFORT, or Claude Code
+does not follow (see `drover-claude-code-ide--follow-command')."
+  (let ((name (buffer-name buffer))
+        (pressed nil)
+        (chosen nil))
+    (cl-labels
+        ((follow (slider press finish late)
+           (let* ((levels (plist-get slider :levels))
+                  (order (or levels (mapcar #'symbol-name drover-claude-code-effort-levels)))
+                  (at (plist-get slider :at)))
+             (cond
+              ((and levels (not (member effort levels)))
+               (funcall finish "%s offers no effort %s, only %s" name effort (string-join levels ", ")))
+              ((or chosen (equal at pressed))
+               (when late
+                 (funcall finish "%s kept its effort slider at %s instead of setting %s" name at effort)))
+              ((equal at effort)
+               (setq chosen t)
+               (funcall press (if (eq (plist-get slider :key) 's) "s" 'return)))
+              (t
+               (setq pressed at)
+               (funcall press (if (< (or (seq-position order at) 0) (or (seq-position order effort) 0))
+                                  'right
+                                'left))))))
+         (look (press finish late)
+           (let ((slider (drover-claude-code-ide--effort-slider buffer))
+                 (told (and chosen (drover-claude-code-ide--effort-told buffer))))
+             (cond
+              (slider (follow slider press finish late))
+              ((equal told (cons 'set effort)) (funcall finish))
+              ((and (equal told (cons 'asks effort)) (not (eq chosen 'answered)))
+               (setq chosen 'answered)
+               (funcall press 'return))
+              ((not late))
+              ((eq (car told) 'asks) (funcall finish "%s still asks whether to change its effort" name))
+              (chosen (funcall finish "%s did not say it set effort %s" name effort))
+              (t (funcall finish "%s showed no effort slider after /effort" name)))))
+         (shown ()
+           (or (drover-claude-code-ide--effort-slider buffer)
+               (let ((told (drover-claude-code-ide--effort-told buffer)))
+                 (and (eq (car told) 'asks) told)))))
+      (drover-claude-code-ide--follow-command
+       buffer "/effort" #'look #'shown
+       (lambda ()
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (setq-local drover-claude-code-ide--effort (intern effort))))
+         (funcall next))
+       else))))
+
+;;;; Models of a running session
+
+(defun drover-claude-code-ide--model-picker (buffer)
+  "Return what the model picker terminal BUFFER shows tells, or nil without one.
+Claude Code shows it for /model: the models numbered, a mark before one,
+\"More models\" before those it folds, then the keys it takes.  It shows
+those the terminal has room for, the others once the mark comes near.
+The value is a plist: :rows, the rows shown, in order, each (NUMBER
+. NAME), or (more) for the one folding others; :at, the NUMBER marked,
+or `more', nil when none is; :key, a string, the key switching this
+session alone to the model marked, `return' when the row marked unfolds
+more models, or nil (see `drover-claude-code-ide--picker-key-regexp')."
+  (drover-claude-code-ide--render buffer)
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-max))
+      (let* ((case-fold-search nil)
+             (start (save-excursion (forward-line (- drover-claude-code-ide--dialog-lines)) (point)))
+             (end (and (re-search-backward "\\_<esc[ \t\n]+to[ \t\n]+cancel" start t) (point))))
+        (when (and end
+                   (re-search-backward
+                    "^[ \t]*Select model[ \t]*$"
+                    (save-excursion (forward-line (- drover-claude-code-ide--picker-lines)) (point)) t))
+          (let ((rows nil)
+                (at nil))
+            (while (re-search-forward drover-claude-code-ide--picker-row-regexp end t)
+              (let ((number (if (match-beginning 2) (match-string-no-properties 2) 'more))
+                    (name (match-string-no-properties 3)))
+                (when (match-beginning 1)
+                  (setq at number))
+                ;; The model the session runs has a check mark after its name.
+                (push (cons number (and name (replace-regexp-in-string " [^[:alnum:])]+\\'" "" name)))
+                      rows)))
+            (when rows
+              (list :rows (nreverse rows) :at at
+                    :key (when (re-search-forward drover-claude-code-ide--picker-key-regexp end t)
+                           (or (match-string-no-properties 1) 'return))))))))))
+
+(defun drover-claude-code-ide--model-told (buffer model)
+  "Return what terminal BUFFER last told of switching to MODEL, a name, or nil.
+It is `set' once Claude Code said it switched to MODEL for this session
+only; `asks' while it asks whether to, as the conversation is cached for
+the model it runs, with the answer yes selected; `asks-other' while it
+asks anything else, such as what a PreModelSwitch hook has it ask."
+  (drover-claude-code-ide--render buffer)
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-max))
+      (let ((case-fold-search nil)
+            (start (save-excursion (forward-line (- drover-claude-code-ide--dialog-lines)) (point)))
+            (named (mapconcat #'regexp-quote (split-string model) "[ \t\n]+")))
+        (cond
+         ((save-excursion (re-search-backward "^[ \t]*Switch model\\?[ \t]*$" start t))
+          (goto-char (match-end 0))
+          (if (and (save-excursion
+                     (re-search-forward "conversation[ \t\n]+is[ \t\n]+cached[ \t\n]+for" nil t))
+                   (re-search-forward
+                    (concat drover-claude-code-ide--yes-regexp named "[ \t]*$") nil t))
+              'asks
+            'asks-other))
+         ((and (re-search-backward "Set[ \t\n]+model[ \t\n]+to[ \t\n]+" start t)
+               (progn (goto-char (match-end 0))
+                      (looking-at-p
+                       (concat named "[ \t\n]+for[ \t\n]+this[ \t\n]+session[ \t\n]+only"))))
+          'set))))))
+
+(defun drover-claude-code-ide--model-name (id)
+  "Return the name Claude Code's model picker gives the model ID, or an alias.
+A model the catalog its CLI caches does not list goes by its identifier."
+  (let* ((catalog (drover-claude-code-catalog))
+         (id (drover-claude-code--resolve-model id catalog))
+         (base (drover-claude-code--base-id id))
+         (entry (drover-claude-code--catalog-model catalog base))
+         (window (map-nested-elt entry '(runtime max_input_tokens))))
+    (concat (or (alist-get 'name entry) base)
+            ;; The suffix changes nothing for a model with such a window anyway.
+            (and (string-suffix-p "[1m]" id)
+                 (not (and (numberp window) (>= window 1000000)))
+                 " (1M context)"))))
+
+(defun drover-claude-code-ide--switch-model (buffer model next else)
+  "Switch the session of terminal BUFFER to MODEL, then call NEXT once.
+MODEL is its name in Claude Code's picker.  Typing \"/model MODEL\"
+would save it as the default of new sessions: /model alone shows the
+picker (see `drover-claude-code-ide--model-picker'), where the mark is
+moved with the arrow keys, a press at a time once it followed the one
+before, and MODEL given the key that switches this session only.  Return
+is pressed on the row that unfolds more models alone, as elsewhere it
+saves the default.  A question about the cache lost, asked for MODEL, is
+answered yes; another, such as a hook's, is not.  ELSE gets a message
+instead when the picker does not offer MODEL, or Claude Code does not
+follow (see `drover-claude-code-ide--follow-command')."
+  (let ((name (buffer-name buffer))
+        (pressed nil)
+        (visited nil)
+        (chosen nil))
+    (cl-labels
+        ((follow (picker press finish late)
+           (let* ((rows (plist-get picker :rows))
+                  (at (plist-get picker :at))
+                  (key (plist-get picker :key))
+                  (target (car (rassoc model rows))))
+             (cond
+              ((or chosen (null at) (equal (cons at key) pressed)
+                   (and (equal at target) (not (stringp key))))
+               (when late
+                 (funcall finish "%s kept its model picker at %s instead of switching to %s"
+                          name (or (alist-get at rows nil nil #'equal) "no model") model)))
+              ((equal at target)
+               (setq chosen t)
+               (funcall press key))
+              ((and (not target) (member at visited))
+               (funcall finish "%s offers no %s for a running session" name model))
+              (t
+               (setq pressed (cons at key))
+               (funcall press
+                        (cond
+                         (target (if (< (seq-position rows at #'drover-claude-code-ide--row-p)
+                                        (seq-position rows target #'drover-claude-code-ide--row-p))
+                                     'down
+                                   'up))
+                         ((and (eq at 'more) (eq key 'return)) 'return)
+                         ;; The mark goes round: back at a row, all were seen.
+                         (t (push at visited) 'down)))))))
+         (look (press finish late)
+           (let ((picker (drover-claude-code-ide--model-picker buffer))
+                 (told (and chosen (drover-claude-code-ide--model-told buffer model))))
+             (cond
+              (picker (follow picker press finish late))
+              ((eq told 'set) (funcall finish))
+              ((and (eq told 'asks) (not (eq chosen 'answered)))
+               (setq chosen 'answered)
+               (funcall press 'return))
+              ((not late))
+              ((memq told '(asks asks-other))
+               (funcall finish "%s still asks whether to switch to %s" name model))
+              (chosen (funcall finish "%s did not say it switched to %s" name model))
+              (t (funcall finish "%s showed no model picker after /model" name)))))
+         (shown ()
+           (or (drover-claude-code-ide--model-picker buffer)
+               (car (memq (drover-claude-code-ide--model-told buffer model) '(asks asks-other))))))
+      (drover-claude-code-ide--follow-command
+       buffer "/model" #'look #'shown
+       (lambda ()
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (setq-local drover-claude-code-ide--effort 'unknown)))
+         (funcall next))
+       else))))
+
+(defun drover-claude-code-ide--row-p (row number)
+  "Return non-nil when ROW of the model picker has NUMBER."
+  (equal (car row) number))
+
+;;;; Commands showing a dialog
+
+(defun drover-claude-code-ide--command-blocker (buffer name command)
+  "Return why COMMAND cannot be typed in terminal BUFFER, named NAME, or nil.
+It would be typed after a draft in the input box."
+  (let* ((box (and buffer (drover-claude-code-ide--input-box buffer)))
+         (blocker (and (plist-get box :cursor) (drover-claude-code-ide--box-blocker box))))
+    (cond
+     (blocker (format "%s is not ready for %s: %s" name command blocker))
+     ((not (and buffer (drover-claude-code-ide--takes-input-p buffer)))
+      (format "%s is not ready for %s" name command)))))
+
+(defun drover-claude-code-ide--follow-command (buffer command look shown next else)
+  "Type COMMAND in terminal BUFFER, answer what it shows, then call NEXT once.
+LOOK reads the terminal every `drover-claude-code-ide--dialog-interval'
+seconds.  It is called with PRESS, which presses a key, a symbol, or
+types a string; with FINISH, which ends this; and with non-nil once
+`drover-claude-code-ide--dialog-timeout' seconds passed since the last
+key.  FINISH called with a format string and its arguments ends it as a
+failure: ELSE gets the message instead of NEXT being called, and what
+SHOWN, called without argument, then finds showing is closed (see
+`drover-claude-code-ide--close-dialog').  Prompts wait meanwhile."
+  (let ((name (buffer-name buffer))
+        (deadline nil)
+        (timer nil)
+        (finished nil))
     (cl-labels
         ((finish (&optional format-string &rest arguments)
            (unless finished
@@ -1777,88 +2028,72 @@ still showing is closed then, and a slider showing later as it shows."
              (when timer (cancel-timer timer))
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
-                 (setq-local drover-claude-code-ide--submitting nil)
-                 (unless format-string
-                   (setq-local drover-claude-code-ide--effort (intern effort)))))
+                 (setq-local drover-claude-code-ide--submitting nil)))
              (if format-string
-                 (funcall else (apply #'drover-format-message format-string arguments))
-               (funcall next))))
+                 (progn
+                   (drover-claude-code-ide--close-dialog buffer shown)
+                   (funcall else (apply #'drover-format-message format-string arguments)))
+               (condition-case err
+                   (funcall next)
+                 (error (drover-warn "Could not send the prompt after %s: %s; it is in the kill ring"
+                                     command (drover-error-message err)))))))
          (press (key)
-           (setq deadline (+ (float-time) drover-claude-code-ide--effort-timeout))
+           (setq deadline (+ (float-time) drover-claude-code-ide--dialog-timeout))
            (with-current-buffer buffer
-             (if (eq key 's) (drover-claude-code-ide--type "s") (drover-claude-code-ide--press key))))
-         (follow (slider)
-           (let* ((levels (plist-get slider :levels))
-                  (order (or levels (mapcar #'symbol-name drover-claude-code-effort-levels)))
-                  (at (plist-get slider :at))
-                  (late (> (float-time) deadline)))
-             (cond
-              ((and levels (not (member effort levels)))
-               (press 'escape)
-               (finish "%s offers no effort %s, only %s" name effort (string-join levels ", ")))
-              ((and late (or chosen (equal at pressed)))
-               (press 'escape)
-               (finish "%s kept its effort slider at %s instead of setting %s" name at effort))
-              ((or chosen (equal at pressed)))
-              ((equal at effort)
-               (setq chosen t)
-               (press (plist-get slider :key)))
-              (t
-               (setq pressed at)
-               (press (if (< (or (seq-position order at) 0) (or (seq-position order effort) 0)) 'right 'left))))))
-         (look ()
-           (let ((slider (drover-claude-code-ide--effort-slider buffer))
-                 (told (and chosen (drover-claude-code-ide--effort-told buffer))))
-             (cond
-              (slider (follow slider))
-              ((equal told (cons 'set effort)) (finish))
-              ((and (equal told (cons 'asks effort)) (not (eq chosen 'answered)))
-               (setq chosen 'answered)
-               (press 'return))
-              ((<= (float-time) deadline))
-              ((eq (car told) 'asks)
-               (press 'escape)
-               (finish "%s still asks whether to change its effort" name))
-              (chosen (finish "%s did not say it set effort %s" name effort))
-              (t
-               (finish "%s showed no effort slider after /effort" name)
-               (drover-claude-code-ide--close-late-slider buffer)))))
+             (if (stringp key) (drover-claude-code-ide--type key) (drover-claude-code-ide--press key))))
          (guarded (function)
            (if (not (buffer-live-p buffer))
                (finish "%s is gone" name)
              (condition-case err
                  (funcall function)
-               (error (finish "Could not set the effort of %s: %s" name (drover-error-message err)))))))
+               (error
+                (if finished
+                    (signal (car err) (cdr err))
+                  (finish "%s failed in %s: %s" command name (drover-error-message err))))))))
       (with-current-buffer buffer
+        ;; Else what COMMAND shows would be closed for the one before it.
+        (when drover-claude-code-ide--closing
+          (cancel-timer drover-claude-code-ide--closing))
         ;; The prompt must not reach the interface before it switched.
         (setq-local drover-claude-code-ide--submitting t))
       (guarded (lambda ()
-                 (with-current-buffer buffer
-                   (drover-claude-code-ide--type "/effort"))
+                 (press command)
                  (press 'return)
-                 (setq timer (run-at-time drover-claude-code-ide--effort-interval
-                                          drover-claude-code-ide--effort-interval
-                                          (lambda ()
-                                            (drover-with-reporting "Claude terminal effort"
-                                              (unless finished (guarded #'look)))))))))))
+                 (setq timer (run-at-time
+                              drover-claude-code-ide--dialog-interval drover-claude-code-ide--dialog-interval
+                              (lambda ()
+                                (drover-with-reporting "Claude terminal command"
+                                  (unless finished
+                                    (guarded (lambda ()
+                                               (funcall look #'press #'finish
+                                                        (> (float-time) deadline))))))))))))))
 
-(defun drover-claude-code-ide--close-late-slider (buffer)
-  "Close the effort slider of terminal BUFFER should it show after it was given up.
-Left open, it would take the keys of the next prompt.  It is looked for
-as long again as it was waited for."
-  (let ((deadline (+ (float-time) drover-claude-code-ide--effort-timeout))
+(defun drover-claude-code-ide--close-dialog (buffer shown)
+  "Press Escape in terminal BUFFER on the dialog given up, should one show.
+SHOWN, called without argument, returns what shows, nil for nothing.
+Left open, a dialog would take the keys of the next prompt.  One not
+showing yet is waited for as long again as it was; after Escape, one
+under it is.  Escape is pressed once on each: twice in the input box, it
+does something else."
+  (let ((deadline (+ (float-time) drover-claude-code-ide--dialog-timeout))
+        (closed nil)
         (timer nil))
-    (setq timer (run-at-time
-                 drover-claude-code-ide--effort-interval drover-claude-code-ide--effort-interval
-                 (lambda ()
-                   (drover-with-reporting "Claude terminal effort"
-                     (let ((slider (and (buffer-live-p buffer)
-                                        (drover-claude-code-ide--effort-slider buffer))))
-                       (when (or slider (not (buffer-live-p buffer)) (> (float-time) deadline))
-                         (cancel-timer timer))
-                       (when slider
-                         (with-current-buffer buffer
-                           (drover-claude-code-ide--press 'escape))))))))))
+    (cl-flet ((look ()
+                (let ((showing (and (buffer-live-p buffer) (funcall shown))))
+                  (when (or (not (buffer-live-p buffer)) (> (float-time) deadline))
+                    (when timer (cancel-timer timer)))
+                  (when (and showing (not (equal showing closed)))
+                    (setq closed showing
+                          deadline (+ (float-time) drover-claude-code-ide--dialog-close-time))
+                    (with-current-buffer buffer
+                      (drover-claude-code-ide--press 'escape))))))
+      (when (buffer-live-p buffer)
+        (setq timer (run-at-time
+                     drover-claude-code-ide--dialog-interval drover-claude-code-ide--dialog-interval
+                     (lambda () (drover-with-reporting "Claude terminal command" (look)))))
+        (with-current-buffer buffer
+          (setq-local drover-claude-code-ide--closing timer))
+        (drover-with-reporting "Claude terminal command" (look))))))
 
 ;;;; Options of a running session
 
@@ -1866,8 +2101,9 @@ as long again as it was waited for."
   "Apply explicit OPTIONS to the running SESSION, then call THEN once.
 An agent `drover-claude-code-agent-modes' runs as a permission mode
 switches the session to that mode with Shift+Tab (see
-`drover-claude-code-ide--switch-mode'), then a model is switched by
-typing /model, then an effort is chosen on the slider of /effort (see
+`drover-claude-code-ide--switch-mode'), then a model is chosen in the
+picker of /model (see `drover-claude-code-ide--switch-model'), then an
+effort on the slider of /effort (see
 `drover-claude-code-ide--switch-effort'), each once the interface reads
 input.  Any other agent, which Claude Code takes at start only, is
 reported instead.  ELSE, when given, gets why an option does not apply
@@ -1908,22 +2144,19 @@ tells an effort set from the next answer only."
 (defun drover-claude-code-ide--effort-step (buffer name model variant next &optional else)
   "Switch terminal BUFFER, named NAME, to the effort of VARIANT, then call NEXT.
 MODEL, when known, tells the effort VARIANT stands for.  An effort
-Claude Code has not, a terminal not reading input or holding a draft,
-which /effort would be typed after, or a switch that failed calls ELSE
-with why; without ELSE, it is reported and NEXT runs."
+Claude Code has not, a terminal that cannot take /effort, or a switch
+that failed calls ELSE with why; without ELSE, it is reported and NEXT
+runs."
   (let* ((else (or else (lambda (message)
                           (drover-warn "%s; keeping its current effort" message)
                           (funcall next))))
          (levels (mapcar #'symbol-name drover-claude-code-effort-levels))
          (effort (seq-find (lambda (candidate) (member candidate levels))
                            (drover-model-effort-candidates model variant)))
-         (box (and buffer (drover-claude-code-ide--input-box buffer)))
-         (blocker (and (plist-get box :cursor) (drover-claude-code-ide--box-blocker box))))
+         (blocker (drover-claude-code-ide--command-blocker buffer name "/effort")))
     (cond
      ((not effort) (funcall else (format "Claude Code has no effort %s" variant)))
-     (blocker (funcall else (format "%s is not ready for /effort: %s" name blocker)))
-     ((not (and buffer (drover-claude-code-ide--takes-input-p buffer)))
-      (funcall else (format "%s is not ready for /effort" name)))
+     (blocker (funcall else blocker))
      (t (drover-claude-code-ide--switch-effort buffer effort next else)))))
 
 (defun drover-claude-code-ide--mode-step (buffer name mode next &optional else)
@@ -1938,47 +2171,23 @@ keeps its mode, which is reported, or passed to ELSE when given."
       (funcall next)))
    (t (drover-claude-code-ide--switch-mode buffer mode next else))))
 
-(defun drover-claude-code-ide--model-step (buffer name model then &optional else)
-  "Switch terminal BUFFER, named NAME, to MODEL by typing /model, then call THEN.
-Without MODEL, THEN is called at once; a model Claude Code cannot run,
-or a terminal not reading input, calls ELSE with a failure string.
-Without ELSE, a failure is reported and THEN runs as before."
-  (let ((pending nil))
-    (condition-case err
-        (when model
-          (let ((id (drover-model-id-for model 'claude-code 'claude-code-ide)))
-            (cond
-             ((null id)
-              (error "%s cannot run %s" name (drover-model-label model)))
-             ((not (and buffer (drover-claude-code-ide--takes-input-p buffer)))
-              (error "%s is not ready for /model" name))
-             (t
-              (with-current-buffer buffer
-                (drover-claude-code-ide--type (concat "/model " id))
-                (drover-claude-code-ide--press 'return)
-                ;; The prompt must not reach the interface before it switched.
-                (setq-local drover-claude-code-ide--submitting t))
-              (setq pending t)
-              (run-at-time drover-claude-code-ide--model-delay nil
-                           #'drover-claude-code-ide--model-switched buffer then)))))
-      (error
-       (if else
-           (progn (setq pending t) (funcall else (drover-error-message err)))
-         (drover-warn "Could not set the model of %s: %s" name (drover-error-message err)))))
-    (unless pending
-      (funcall then))))
-
-(defun drover-claude-code-ide--model-switched (buffer then)
-  "Let terminal BUFFER take input again after /model, then call THEN.
-THEN is called even when BUFFER died meanwhile; what it signals is
-reported."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq-local drover-claude-code-ide--submitting nil)))
-  (condition-case err
-      (funcall then)
-    (error (drover-warn "Could not send the prompt after /model: %s; it is in the kill ring"
-                        (drover-error-message err)))))
+(defun drover-claude-code-ide--model-step (buffer name model next &optional else)
+  "Switch terminal BUFFER, named NAME, to MODEL, then call NEXT.
+Without MODEL, NEXT is called at once.  A model Claude Code cannot run,
+a terminal that cannot take /model, or a switch that failed calls ELSE
+with why; without ELSE, it is reported and NEXT runs."
+  (if (null model)
+      (funcall next)
+    (let ((else (or else (lambda (message)
+                           (drover-warn "%s; keeping its current model" message)
+                           (funcall next))))
+          (id (drover-model-id-for model 'claude-code 'claude-code-ide))
+          (blocker (drover-claude-code-ide--command-blocker buffer name "/model")))
+      (cond
+       ((not id) (funcall else (format "%s cannot run %s" name (drover-model-label model))))
+       (blocker (funcall else blocker))
+       (t (drover-claude-code-ide--switch-model
+           buffer (drover-claude-code-ide--model-name id) next else))))))
 
 (defun drover-claude-code-ide--options (session)
   "Return what SESSION runs, as (:model MODEL :variant VARIANT), or nil.

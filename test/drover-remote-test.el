@@ -1158,6 +1158,46 @@ the budget, its numbers and the thresholds told, and tells nothing."
          (should-not (plist-get (nth 2 applied) :model))
          (should-not (plist-get (nth 2 applied) :variant)))))))
 
+(ert-deftest drover-remote-test-options-of-the-last-turn ()
+  "The backend's word that a model applies is enough, though the last turn ran another."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake)
+    (drover-remote-test-owning (list (drover-test-session "a" :engine 'fake :status 'idle))
+      (setf (alist-get 'fake drover--backends)
+            (append (list :options (lambda (_session)
+                                     (list :model (drover-test-model "m0" :provider-id "p" :name "M0"))))
+                    (alist-get 'fake drover--backends)))
+      (drover-remote--tell-model 'fake (drover-test-model "m1" :provider-id "p" :name "M1"))
+      (let ((outcome nil))
+        (drover-remote--perform "options" '(:model ("p" . "m1")) (drover-index-session '(fake . "a"))
+                                (lambda (ok &optional message) (setq outcome (list ok message))))
+        (should (equal outcome '(t nil)))))))
+
+(ert-deftest drover-remote-test-send-options-refused ()
+  "A prompt whose options do not apply is not sent, and its sender told why."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake)
+    (drover-remote-test-owning (list (drover-test-session "a" :engine 'fake :status 'idle))
+      (let ((record (drover-index-session '(fake . "a")))
+            (refusal "It offers no M1 for a running session")
+            (sent nil)
+            (outcome nil))
+        (setf (alist-get 'fake drover--backends)
+              (append (list :submit (lambda (_session text then &rest _) (push text sent) (funcall then))
+                            :apply-options (lambda (_session _options then &optional else)
+                                             (if refusal (funcall else refusal) (funcall then))))
+                      (alist-get 'fake drover--backends)))
+        (cl-flet ((send ()
+                    (setq outcome nil)
+                    (drover-remote--perform "send" '(:text "Go on" :agent "plan") record
+                                            (lambda (ok &optional message &rest _) (setq outcome (list ok message))))
+                    outcome))
+          (should (equal (send) (list nil refusal)))
+          (should-not sent)
+          (setq refusal nil)
+          (should (equal (send) '(t nil)))
+          (should (equal sent '("Go on"))))))))
+
 (ert-deftest drover-remote-test-wrap-up-performed ()
   "The owner offers to wrap up the sessions it may, does it for a peer, and tells it how it ended."
   (drover-test-with-engines
