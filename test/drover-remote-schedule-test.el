@@ -208,6 +208,32 @@ defined here, and nothing is known yet of the agent's queue."
                                           10)))
           (should (string-match-p "no known shape" error)))))))
 
+(ert-deftest drover-remote-schedule-test-work-through-there ()
+  "A peer has a session work through its items: its owner sends its own prompts, and tells them."
+  (drover-remote-schedule-test-with
+    (let* ((peer (drover-remote--peer "agent"))
+           (session (drover-remote-test-session "s1"))
+           (outcome nil))
+      (should (member "work-through" (gethash (drover-session-id session) (drover-remote--peer-ops peer))))
+      (drover-remote--act "agent" "work-through" session nil
+                          (lambda (_queued data) (setq outcome (list t data)))
+                          (lambda (why) (setq outcome (list nil why))))
+      (should (drover-remote-test-wait (lambda () outcome) 20))
+      (should (equal outcome '(t ["/threads" "/turns"])))
+      ;; Kept there, in order, who asked told; its session works, so neither went.
+      (should-not (drover-schedule--jobs))
+      (drover-remote-schedule-follow peer 'once)
+      (let* ((views (drover-remote-schedule-test-views (lambda (view) (plist-get view :follows))))
+             (threads (seq-find (lambda (view) (equal (plist-get view :prompt) "/threads")) views))
+             (turns (seq-find (lambda (view) (equal (plist-get view :prompt) "/turns")) views)))
+        (should (length= views 2))
+        (should (equal (drover-schedule-view-when turns) "after the turn /threads starts"))
+        (should (equal (plist-get threads :by) "viewer"))
+        (should-not (drover-remote-schedule-test-sent "s1"))
+        (drover-remote-test-command "change" :ids ["s1"] :status "idle" :now t)
+        (should (drover-remote-test-wait (lambda () (drover-remote-schedule-test-sent "s1")) 30))
+        (should (equal (drover-remote-schedule-test-sent "s1") '("/threads")))))))
+
 (ert-deftest drover-remote-schedule-test-shared-event ()
   "A prompt sent there offers to wait for what it names; the shared event, seen here, releases it there."
   (drover-remote-schedule-test-with

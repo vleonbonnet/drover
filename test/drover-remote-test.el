@@ -1047,6 +1047,41 @@ the budget, its numbers and the thresholds told, and tells nothing."
           (drover-remote-tell-peer "nobody" "Wrapped up Session a")
           (should-not sent))))))
 
+(ert-deftest drover-remote-test-work-through-offered ()
+  "The owner has the sessions taking prompts work through their items, but archived ones, or tells why not."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake :directory #'ignore)
+    (drover-remote-test-owning (list (drover-test-session "a" :engine 'fake :engine-id "conv-a" :status 'idle)
+                                     (drover-test-session "u" :status 'idle))
+      (drover-remote-test--peer state "phone")
+      (cl-flet ((offered-p (session)
+                  (member "work-through" (append (drover-remote--record-ops session) nil)))
+                (perform (session)
+                  (let ((outcome nil)
+                        (drover-remote--acting-peer "phone"))
+                    (drover-remote--perform "work-through" nil session
+                                            (lambda (ok &optional message _waits data) (setq outcome (list ok message data))))
+                    outcome)))
+        (let ((session (drover-index-session '(fake . "a")))
+              (chains nil))
+          ;; No front end takes its prompts here.
+          (should-not (offered-p session))
+          (setf (alist-get 'fake drover--backends)
+                (append (list :submit #'ignore) (alist-get 'fake drover--backends)))
+          (should (offered-p session))
+          (should-not (offered-p (drover-test-session "z" :engine 'fake :engine-id "conv-z" :archived t)))
+          (require 'drover-items)
+          (let ((drover-items-work-through-prompts '("/list" "/work")))
+            (cl-letf (((symbol-function 'drover-schedule-add-chain)
+                       (lambda (target prompts &rest _)
+                         (push (list (plist-get target :by) (plist-get target :hidden) prompts) chains)
+                         (mapcar (lambda (prompt) (list :prompt prompt)) prompts))))
+              (should (equal (perform session) '(t nil ["/list" "/work"])))
+              (should (equal chains '(("phone" t ("/list" "/work")))))
+              (should (equal (perform (drover-index-session '(fake . "u")))
+                             '(nil "Its conversation is not known yet" nil)))
+              (should (length= chains 1)))))))))
+
 (ert-deftest drover-remote-test-wrap-up-asked ()
   "A peer's session is wrapped up by its owner, when the owner offers to."
   (let ((peer (drover-remote--peer-make :name "core" :caps '("actions" "wrap-up") :state 'open :granted 'act

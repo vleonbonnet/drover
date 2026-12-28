@@ -29,6 +29,9 @@
 ;; once the cleanup's turn ended for a terminal or a shell, which would
 ;; end it.
 ;;
+;; From the key on, the session shows working: the user is done with it,
+;; though its prompt is not sent yet.
+;;
 ;; The prompt (`drover-wrap-up-prompt') goes through the queue of
 ;; scheduled prompts, which never touches a draft, after the session's
 ;; own turn when one runs, with the engine's build agent, the plan agent
@@ -65,7 +68,7 @@
 (require 'drover-task-git)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 47))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 53))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-tell-peer "drover-remote" (name text))
@@ -256,7 +259,8 @@ restores archived sessions starting a turn leaves this one archived."
   "Set PROPERTIES of ENTRY, a plist of keys and values, and save the wrap-ups."
   (cl-loop for (key value) on properties by #'cddr
            do (setf (plist-get entry key) value))
-  (drover-wrap-up--save))
+  (drover-wrap-up--save)
+  (drover-wrap-up--show entry))
 
 (defun drover-wrap-up--add (entry)
   "Add ENTRY to the wrap-ups under way, save them and follow them."
@@ -264,7 +268,8 @@ restores archived sessions starting a turn leaves this one archived."
     (setf (drover-wrap-up--table-entries table)
           (append (drover-wrap-up--table-entries table) (list entry)))
     (drover-wrap-up--save)
-    (drover-wrap-up--follow)))
+    (drover-wrap-up--follow)
+    (drover-wrap-up--show entry)))
 
 (defun drover-wrap-up--drop (entry)
   "Remove ENTRY from the wrap-ups under way, save them, and follow those left."
@@ -272,7 +277,8 @@ restores archived sessions starting a turn leaves this one archived."
     (setf (drover-wrap-up--table-entries table)
           (delq entry (drover-wrap-up--table-entries table)))
     (drover-wrap-up--save)
-    (drover-wrap-up--follow)))
+    (drover-wrap-up--follow)
+    (drover-wrap-up--show entry)))
 
 (defun drover-wrap-up--follow ()
   "Follow the sessions and prompts of the wrap-ups under way, if any."
@@ -300,6 +306,92 @@ The first argument is ENTRY's session, named with this host, such as
       (drover-remote-tell-peer peer (apply #'format format-string
                                            (format "%s on %s" (plist-get entry :title) drover-host)
                                            arguments)))))
+
+;;;; Shown working
+
+;; Between the key and the archive, the session waits for nothing of the
+;; user's, yet its turn may have ended, or end before its prompt goes:
+;; resuming a closed conversation takes seconds.  Shown done, it would
+;; count as needing the user, and `drover-next' would visit it again.
+;; Its record shows it working instead; what waits for its turn, the
+;; wrap-up first, reads the turn (see `drover-session-turn-status').
+
+(defconst drover-wrap-up--detail "Wrapping up"
+  "The detail of a session shown working while it is wrapped up.")
+
+(defvar drover-wrap-up--closing (make-hash-table :test #'equal)
+  "When the user asked to close each conversation shown working, a float time.
+Keyed as `drover--conversation-key' names conversations.  Those of this
+host are its wrap-ups under way not archived yet; those of other hosts,
+the ones whose owners did not tell them working since.")
+
+(defvar drover-wrap-up--copies (make-hash-table :test #'eq :weakness 'key)
+  "The copies of records shown working, by record, each (SINCE . COPY).")
+
+(defun drover-wrap-up--set-closing (conversation since)
+  "Show CONVERSATION, a key, working since SINCE, or, SINCE nil, as it is.
+Its sessions are taken in again when that changes what they show."
+  (unless (equal since (gethash conversation drover-wrap-up--closing))
+    (if since
+        (puthash conversation since drover-wrap-up--closing)
+      (remhash conversation drover-wrap-up--closing))
+    (drover-take-in-again (or (gethash conversation (drover--index-engines (drover-index)))
+                              (list conversation)))))
+
+(defun drover-wrap-up--show (entry)
+  "Show the session of ENTRY working until it is archived, ENTRY under way."
+  (drover-wrap-up--set-closing (cons (plist-get entry :engine) (plist-get entry :engine-id))
+                               (and (drover-wrap-up--current-p entry)
+                                    (not (plist-get entry :archived))
+                                    (plist-get entry :started))))
+
+(defun drover-wrap-up--show-asked (session)
+  "Show SESSION, of another host, working as its owner is asked to wrap it up.
+Until its owner tells it working or archived, or for
+`drover--asked-choice-wait' seconds.  One in a turn shows so already.
+Return a function showing it as it is again, for a refusal."
+  (if (drover-session-active-p session)
+      #'ignore
+    (let* ((conversation (drover--conversation-key session))
+           (since (float-time))
+           (over (lambda ()
+                   (when (eql since (gethash conversation drover-wrap-up--closing))
+                     (drover-wrap-up--set-closing conversation nil)))))
+      (drover-wrap-up--set-closing conversation since)
+      (run-at-time drover--asked-choice-wait nil
+                   (lambda () (drover-with-reporting "wrap-up shown" (funcall over))))
+      over)))
+
+(defun drover-wrap-up--shown (record)
+  "Return RECORD, or a copy showing it working while its session is closed.
+One that works, waits for the user or runs a command past its timeout
+tells so itself; of another host, its owner's word then stands.  A copy
+is made once per record.  For `drover-wrap-up-function'."
+  (let* ((conversation (and (> (hash-table-count drover-wrap-up--closing) 0)
+                            (drover--conversation-key record)))
+         (since (and conversation (gethash conversation drover-wrap-up--closing))))
+    (cond
+     ((null since) record)
+     ((or (drover-session-archived record)
+          (drover-session-overdue record)
+          (not (memq (drover-session-status record) '(done idle failed))))
+      (when (drover-session-host record)
+        (remhash conversation drover-wrap-up--closing))
+      record)
+     (t
+      (let ((made (gethash record drover-wrap-up--copies)))
+        (if (eql (car made) since)
+            (cdr made)
+          (let ((copy (drover-copy-record record)))
+            (setf (drover-session-turn copy) (drover-session-turn-status record)
+                  (drover-session-status copy) 'working
+                  (drover-session-since copy) since
+                  (drover-session-detail copy) drover-wrap-up--detail
+                  (drover-session-brief copy) nil)
+            (puthash record (cons since copy) drover-wrap-up--copies)
+            copy)))))))
+
+(setq drover-wrap-up-function #'drover-wrap-up--shown)
 
 ;;;; Beginning
 
@@ -951,8 +1043,17 @@ acted from another view of SESSION."
       (drover-wrap-up--begin session nil)
       (accepted))
      ((drover-supports-p session :wrap-up)
-      (drover--call-confirming session :wrap-up #'accepted
-                               (lambda (message) (funcall settle nil message))))
+      (let ((refused (drover-wrap-up--show-asked session))
+            (asked nil))
+        (unwind-protect
+            (progn
+              (drover--call-confirming session :wrap-up #'accepted
+                                       (lambda (message)
+                                         (funcall refused)
+                                         (funcall settle nil message)))
+              (setq asked t))
+          (unless asked
+            (funcall refused)))))
      (t (user-error "%s cannot be wrapped up: its host does not wrap up its sessions for this one"
                     (drover-session-display-title session))))))
 
@@ -1024,6 +1125,7 @@ session running elsewhere is followed to its end."
                             title))
            (drover-wrap-up--set entry :state 'watching :lost nil))))))
   (drover-wrap-up--follow)
+  (mapc #'drover-wrap-up--show (drover-wrap-up--entries))
   (drover-wrap-up--changed))
 
 (defun drover-wrap-up-unload-function ()
@@ -1033,6 +1135,8 @@ session running elsewhere is followed to its end."
   (when (and (drover-layout-current-p drover-wrap-up--table 'drover-wrap-up--table)
              (timerp (drover-wrap-up--table-timer drover-wrap-up--table)))
     (cancel-timer (drover-wrap-up--table-timer drover-wrap-up--table)))
+  (clrhash drover-wrap-up--closing)
+  (setq drover-wrap-up-function nil)
   nil)
 
 (provide 'drover-wrap-up)

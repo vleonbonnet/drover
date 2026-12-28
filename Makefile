@@ -71,7 +71,7 @@ SELECTOR ?=
 # Names of tests, for test-promote.
 NAMES ?=
 
-.PHONY: all compile compile-standalone test-compile test-native test test-all test-alone test-promote test-one lint clean bench bench-bulk bench-search bench-toggle bench-idle bench-remote bench-review bench-usage real-data
+.PHONY: all compile compile-standalone test-compile test-native test test-all test-alone test-promote test-one lint clean bench bench-bulk bench-search bench-toggle bench-idle bench-remote bench-review bench-usage real-data readme-menu
 
 all: compile test
 
@@ -260,6 +260,11 @@ test-one: $(if $(NATIVE),test-native,test-compile)
 	@if [ -z "$(FILE)" ]; then echo "test-one needs FILE, a test file"; exit 2; fi
 	$(NOPIPE) $(TEST_ENV) BATCH_TESTS_FILE="$(FILE)" $(NICE) $(BATCH) -l $(FILE) -l test/batch-tests.el -f batch-tests-run \
 	  < /dev/null
+
+# The menu's example in README, as the menu is drawn now: what to run
+# when drover-keys-test-readme-menu fails.
+readme-menu:
+	$(BATCH) -l test/drover-keys-test.el -f drover-keys-test-readme-write
 
 # Times the list over thousands of sessions, as compiled: not part of
 # test.  opencode.el, whose look the list draws with, is compiled too,

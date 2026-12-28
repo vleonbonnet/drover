@@ -123,27 +123,28 @@ or, with =use-package=, =:bind ("C-'" . drover-dispatch)=. The keys come in four
 
 Settings show their value beside the key that changes it, as Magit's menus show theirs: what the prompt or the session runs, the sort, the grouping, each filter, the subagents, older and archived sessions shown, follow mode and the columns. A value chosen is highlighted, one inherited from the defaults dimmed; changing a setting leaves the menu open, its value redrawn.
 
-The menu has no fixed shape: its groups fill columns of balanced height as wide as its window, one after the other as text fills a newspaper's columns, and in rows of such columns when the window is narrow, so that it takes as few lines as the width allows: across 240 columns, nine to twelve; across 160, fifteen to seventeen; across 100, about twenty-five, in rows. A group may show in two or three columns side by side, or in one, as the room asks. While the menu stays open, its groups keep their place as long as they fit, as values change or you move in the list. In drover's prompt, the list in sight, 160 columns wide, it reads:
+The menu has no fixed shape: its groups fill columns of balanced height as wide as its window, one after the other as text fills a newspaper's columns, and in rows of such columns when the window is narrow, so that it takes as few lines as the width allows: across 240 columns, ten to fourteen; across 160, ten to nineteen; across 100, twenty-eight in one of drover's lists, in rows. A group may show in two or three columns side by side, or in one, as the room asks. While the menu stays open, its groups keep their place as long as they fit, as values change or you move in the list. In a session's buffer, the list in sight, 160 columns wide, it reads:
 
 #+begin_example
-Sessions        Task                       Input                 Session                             Field       Filter     Column     Columns
-j Next          n Start or continue        RET Send              o Other window   + New session      subagents  =u [all|active|none]   -b branch
-B Bury quiet    F Finish                   S-<return> Schedule   u Parent         g Refresh          older      =O [hidden|shown]      -x context
-b Select        I Link session             i Attach              c Subagent       r Rename           archived   =z [hidden|shown]      -+ changes
-l List          & Attempts                 k Clear               v Peek           x Delete           project    =p drover  -p shown    -c created
-L Side list     W Worktrees                / Slash command       R Review         z Archive          status     =s any                 -k cache
-p Project                                  @ Mention             A Answer         Z Wrap up          agent      =a any     -a shown    -s summary
-S Search       Prompt runs                 y Copy block          K Interrupt      G Goal             model      =m any     -m shown    -$ cost
-$ Usage         a Agent plan                                     s Mark seen      ! Notify off       provider   =v any     -v shown    -g goal
-m Model Opus 5.5          Conversation           w Auto-bury on                      harness    =H any     -H shown    -# attempt
-Prompt           e Effort max               t Revert here        View                                 host                  -h shown
-" Prompt        d Directory ~/src/drover   T Cancel revert       =o sort urgency                     updated    =d any     -d shown
-N Task prompt                              C Compact             =r order [asc|desc]                 text       =f any
-E Edit pending 1                           f Fork                =g group status                                =c clear
-' Show prompt                              H Clone               -f follow [off|on]
-# Scheduled                                . Last answer
- * Items 4
- O Open link
+Sessions         Session settings           Input                 Session                            Field       Filter     Column     Columns
+ j Next           w Auto-bury on             RET Send              o Other window     + New session   subagents  =u [all|active|none]   -b branch
+ B Bury quiet     ! Notify off               S-<return> Schedule   u Parent           g Refresh       older      =O [hidden|shown]      -x context
+ b Select         J Jobs busy off            i Attach              c Subagent         r Rename        archived   =z [hidden|shown]      -+ changes
+ l List           M Stall watch on           k Clear               v Peek             x Delete        project    =p drover  -p shown    -c created
+ L Side list                                 / Slash command       R Review           z Archive       status     =s any                 -k cache
+ p Project       Task                        @ Mention             A Answer           Z Wrap up       agent      =a any     -a shown    -s summary
+ S Search         n Start or continue        y Copy block          <tab> Build + go   D Dismiss       model      =m any     -m shown    -$ cost
+ $ Usage          F Finish                                         K Interrupt        G Goal          provider   =v any     -v shown    -g goal
+                  I Link session            Conversation           s Mark seen        h Hand off      harness    =H any     -H shown    -# attempt
+Prompt            & Attempts                 U Revert here                                            host                  -h shown
+ " Prompt         W Worktrees                Y Cancel revert      View                                updated    =d any     -d shown   List
+ N Task prompt                               C Compact             =o sort urgency                    text       =f any                 1…9 0 Open by number
+ E Edit pending  Session runs                f Fork                =r order [asc|desc]                           =c clear
+ ' Show prompt    a Agent build              H Clone               =g group status
+ # Scheduled      m Model Opus 5.5           . Last answer         -f follow [off|on]
+                  P Provider Anthropic       * Items 4
+                  e Effort max               t Threads+Turns
+                  d Directory ~/src/drover   O Open link
 #+end_example
 
 The settings of a field share a row of the Field table, aligned: its filter, an option, then whether the list shows its column, a switch, on the same letter, such as ~=m~ and =-m= for the model, the value beside each key; the subagents, older and archived sessions shown head it, as they keep sessions out as the filter does, and ~=c~ under the filters clears them. Where room is short, the table's two halves stack, aligned alike.
@@ -571,7 +572,9 @@ An OpenCode session's buffer closes once the service confirmed the archive; the 
 
 ** Wrapping sessions up
 
-With auto-bury on, =Z= returns the window to its previous buffer as soon as Drover accepts the wrap-up. This also works while cleanup waits for a running turn. For a remote session, the owner must accept first.
+With auto-bury on, =Z= returns the window to its previous buffer as soon as Drover accepts the wrap-up. This also works while cleanup waits for a running turn. For a remote session, the owner must accept first. From the side list of items, a comparison of attempts or a review, =Z= buries the session's buffer and leaves that view in place.
+
+The session shows as working as soon as you press =Z=, with the detail =Wrapping up=, until it is archived. The mode-line count and =drover-next= leave it out during that time, even when its prompt takes seconds to go, as when a closed conversation resumes. If the wrap-up fails or needs you, the session shows its own status again.
 
 A session you are done with leaves things behind: worktrees it added, folders of notes it wrote while investigating, a second clone of a repository. =Z= (=drover-wrap-up=) tells its agent that you are closing it, so that it cleans up after itself, then archives it and closes its buffer, as =z= would. The prompt (=drover-wrap-up-prompt=) asks it to remove the worktrees it added, the directories it made outside existing repositories and the duplicate clones, and new files that belong to no repository nor existing Org file; to keep work committed or meant to be, edits to existing files and notes added to Org files; to leave alone the temporary folder its harness made for it and the system's temporary directories; and to delete nothing it is not sure it created. It goes as a scheduled prompt goes, out of every window, never over a draft, once the session's running turn, if any, ended, and with the engine's build agent (=drover-wrap-up-agent=), since a plan agent asks before deleting anything. =drover-wrap-up-removal-advice= adds how agents remove files on your machine, when it differs from what they would do, such as a recursive =rm= your rules deny.
 
@@ -1015,6 +1018,8 @@ A list waits for no review.  It did at first: an agent asked for one with the ar
 =t= (=drover-items-work-through=) has a session list its items, then work through them, one item a turn.  It works in the side list, in a list of sessions, and through the menu, as =t Threads+Turns= in its Conversation group.  It sends =/threads=, then =/turns= once the turn of =/threads= ended, so that the side list shows the items between the two.  Set =drover-items-work-through-prompts= to send other prompts.  A prompt that begins with a command of the session runs that command, as one typed does.
 
 The two prompts are scheduled prompts (see [[*Scheduled prompts][Scheduled prompts]]): the queue lists them, they survive a restart of Emacs, and they go out of every window.  The first goes once the session's running turn ended, at once when no turn runs.  A session of another host has its host keep and send them.
+
+The drover app has it too: tap Threads+Turns on a session's card, or in its Items tab. The session's host then sends its own =drover-items-work-through-prompts=, whatever the phone does next, and the app names them.
 
 Once the prompts are queued, here or by the session's host, the session has its turn, as a prompt you send gives it: auto-bury puts its buffer away (see [[*Session keys][Session keys]]), and the side list stays.  A session that waits for your answer, or whose subagent does, keeps its buffer: the prompts wait behind the request, which stays in sight.
 
