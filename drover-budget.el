@@ -623,10 +623,12 @@ budget is its owner's to tell."
   (drover-budget-mode -1)
   nil)
 
-;; Reloaded with the mode on, start its timer anew.
+(provide 'drover-budget)
+
+;; Reloaded with the mode on, start its timer anew.  Provided first: the
+;; mode loads `drover-remote-budget', which requires this file.
 (when (bound-and-true-p drover-budget-mode)
   (drover-with-reporting "budget"
     (drover-budget-mode 1)))
 
-(provide 'drover-budget)
 ;;; drover-budget.el ends here

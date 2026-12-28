@@ -223,5 +223,26 @@ MAX defaults to 5000, RESET to a day from now, READ to now."
       (drover-command-stop)
       (delete-directory home t))))
 
+(defvar drover-remote-mode)
+
+(ert-deftest drover-budget-test-loaded-anew ()
+  "The file loaded anew with its mode on starts the mode again, peers' budgets too.
+Those are followed by a file requiring this one."
+  (drover-budget-test-with
+    (let ((drover-remote-mode t)
+          (before features)
+          (failures nil))
+      (cl-letf (((symbol-function 'drover-report-failure) (lambda (&rest failure) (push failure failures))))
+        ;; Binding `features' does not reach `require'.
+        (unwind-protect
+            (progn
+              (setq features (seq-difference features '(drover-budget drover-remote-budget)))
+              (require 'drover-budget)
+              (should (featurep 'drover-remote-budget)))
+          (setq features (seq-union before features))))
+      (should-not failures)
+      (should (timerp drover-budget--timer))
+      (cancel-timer drover-budget--timer))))
+
 (provide 'drover-budget-test)
 ;;; drover-budget-test.el ends here
