@@ -538,6 +538,57 @@ Said once.
         (should (equal (plist-get info :category) "work"))
         (should (equal (plist-get info :orig-id) "0B1E5E9C-0000-4000-8000-000000000042"))))))
 
+(ert-deftest drover-task-test-heading-lookup-reads-once ()
+  "A buffer is read once for all the IDs looked for in it, found or not, until it changes."
+  (drover-task-test-with-org drover-task-test-ejira
+    (with-current-buffer (find-buffer-visiting file)
+      (let ((reads 0)
+            (search (symbol-function 're-search-forward)))
+        (cl-letf (((symbol-function 're-search-forward)
+                   (lambda (regexp &rest arguments)
+                     (when (string-match-p "ID" regexp)
+                       (cl-incf reads))
+                     (apply search regexp arguments))))
+          (dotimes (n 20)
+            (should-not (drover-task-org--position (format "NOWHERE-%d" n))))
+          (should (drover-task-org--position "RNDSEC-42"))
+          ;; One look for each property line, and one that finds no more.
+          (should (<= reads 4)))))))
+
+(ert-deftest drover-task-test-heading-position-as-org ()
+  "A heading is found where `org-find-property' finds it, as its buffer changes."
+  (drover-task-test-with-org
+      (concat drover-task-test-ejira
+              "* Not in a drawer\n:ID: LOOSE\n"
+              "#+begin_example\n:ID: RNDSEC-9\n#+end_example\n"
+              "* Later, in one\n:PROPERTIES:\n:ID:   LOOSE  \n:END:\n"
+              "* Twice\n:PROPERTIES:\n:id: rndsec-42\n:END:\n"
+              "* Replaced\n:PROPERTIES:\n:ORIG_ID: SWAP\n:END:\n"
+              "* Current\n:PROPERTIES:\n:ID: SWAP\n:END:\n")
+    (with-current-buffer (find-buffer-visiting file)
+      (cl-flet ((check ()
+                  (dolist (id '("RNDSEC-1" "RNDSEC-42" "rndsec-42" "0b1e5e9c-0000-4000-8000-000000000042"
+                                "LOOSE" "RNDSEC-9" "SWAP" "NEW" "NOWHERE"))
+                    (should (equal (list id (drover-task-org--position id))
+                                   (list id (org-with-wide-buffer
+                                             (or (org-find-property "ID" id)
+                                                 (org-find-property "ORIG_ID" id)))))))))
+        (check)
+        (should (drover-task-org--position "LOOSE"))
+        (should-not (drover-task-org--position "RNDSEC-9"))
+        (goto-char (point-min))
+        (insert "* New\n:PROPERTIES:\n:ID: NEW\n:END:\n")
+        (check)
+        (should (eql (drover-task-org--position "NEW") (point-min)))
+        ;; Narrowed elsewhere, it is found all the same.
+        (narrow-to-region (point) (point-max))
+        (check)
+        (widen)
+        (delete-region (point-min) (point))
+        (check)
+        (should-not (drover-task-org--position "NEW"))
+        (set-buffer-modified-p nil)))))
+
 (ert-deftest drover-task-test-heading-found-by-ripgrep ()
   "A heading of an unvisited file the ID locations do not name is found by ripgrep."
   (skip-unless (executable-find "rg"))
