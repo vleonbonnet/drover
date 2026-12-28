@@ -81,6 +81,23 @@ MAX defaults to 5000, RESET to a day from now, READ to now."
   "Return what the entry `drover-budget' of the global status shows, or nil."
   (global-status-entry 'drover-budget))
 
+(ert-deftest drover-budget-test-over ()
+  "A budget is over its cap from the cap to the end of its period, this host's or a peer's."
+  (drover-budget-test-with
+    (let ((reset (+ (float-time) 86400)))
+      (should-not (drover-budget-over "gateway"))
+      (drover-budget-test-read 4999 5000 reset)
+      (should-not (drover-budget-over "gateway"))
+      (drover-budget-test-read 5002.31 5000 reset)
+      (should (equal (drover-budget-over "gateway") (list :spend 5002.31 :max 5000 :reset reset)))
+      (should-not (drover-budget-over "other"))
+      (puthash "peer" (list (cons '(:name "other" :label "Other" :host "peer")
+                                  (list :spend 10 :max 10 :reset reset :read (float-time))))
+               drover-budget--peers)
+      (should (equal (drover-budget-over "other") (list :spend 10 :max 10 :reset reset)))
+      (drover-budget-test-read 5002.31 5000 (- (float-time) 1))
+      (should-not (drover-budget-over "gateway")))))
+
 (ert-deftest drover-budget-test-thresholds-once-per-period ()
   "Each threshold is told once a period, the highest passed, and the cap says until when."
   (drover-budget-test-with
