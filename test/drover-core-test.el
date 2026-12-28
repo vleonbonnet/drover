@@ -5320,7 +5320,7 @@ OPTION-KEYS), and one submitted calls its :then."
       (should-not (drover-notices-pending (drover--conversation-key there)))
       ;; Given by its host alone, which the remote layer asks.
       (let ((told nil))
-        (let ((features (remq 'drover-remote features)))
+        (dlet ((features (remq 'drover-remote features)))
           (drover-notice-give there "Fact." (lambda (why) (push why told))))
         (should (string-match-p "`drover-remote-mode' is off" (car told)))
         (should-not (drover-notices-pending (drover--conversation-key there)))
