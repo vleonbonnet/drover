@@ -65,7 +65,7 @@
 (require 'drover-command)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 17))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 53))
   (load "drover-core" nil t))
 
 (declare-function drover-prompt-edit-for "drover-prompt" (session text))
@@ -931,6 +931,7 @@ the review as a patch.
   :group 'drover
   (setq-local revert-buffer-function #'drover-review--revert)
   (setq-local drover-session-at-point-function #'drover-review--current-session)
+  (setq-local drover-beside-session-p t)
   (setq-local header-line-format '(:eval (drover-review--header-line)))
   (setq drover-review--placed (make-hash-table)))
 

@@ -76,7 +76,7 @@
 (require 'subr-x)
 (require 'opencode-look)
 
-(defconst drover-core-generation 52
+(defconst drover-core-generation 53
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -971,6 +971,26 @@ whose owner watches it, or when the function fails."
                (and (drover-session-p watched) watched))))
       record))
 
+(defvar drover-wrap-up-function nil
+  "Function showing a record working while its session is wrapped up, or nil.
+Called with each record drover takes in, those of other hosts too, after
+all else that changes what a record tells, it returns the record itself,
+or a copy whose status is `working', the status of its turn kept beside
+\(see `drover-session-turn-status'), as `drover-wrap-up' keeps them.  It
+is called for every record listed, thousands at once: it must cost a
+lookup, and return the same copy for the same record and state, so that
+records compare alike.")
+
+(defun drover--with-wrap-up (record)
+  "Return RECORD as `drover-wrap-up-function' shows it.
+RECORD itself without the function, or when the function fails."
+  (or (and drover-wrap-up-function
+           (drover-session-p record)
+           (drover-with-reporting "wrap-up shown"
+             (let ((shown (funcall drover-wrap-up-function record)))
+               (and (drover-session-p shown) shown))))
+      record))
+
 (defun drover--whole-record (record)
   "Return RECORD, or a copy of it with the slots it lacks, nil.
 A record a backend made with an older drover, still running as this one
@@ -1015,8 +1035,9 @@ now (see `drover--whole-record'), its model named short (see
 it a brief (see `drover--briefed'), `drover-changes-function' what it
 changed (see `drover--with-changes'), the user chose otherwise of its
 notifications (see `drover--with-notify') or of its work left running
-\(see `drover--with-background-work'), or the watch of stalls tells of
-it (see `drover--with-stall')."
+\(see `drover--with-background-work'), the watch of stalls tells of it
+\(see `drover--with-stall'), or it is being wrapped up (see
+`drover--with-wrap-up')."
   (if (not (drover-session-p record))
       record
     (let* ((whole (drover--whole-record record))
@@ -1083,10 +1104,11 @@ it (see `drover--with-stall')."
                                 (plist-put (copy-sequence request) :summary (drover-bound-text summary))
                               request)))
                         requests))))
-      (drover--with-stall
-       (drover--with-crash
-        (drover--with-background-work
-         (drover--with-notify (drover--with-changes (drover--briefed (or copy record))))))))))
+      (drover--with-wrap-up
+       (drover--with-stall
+        (drover--with-crash
+         (drover--with-background-work
+          (drover--with-notify (drover--with-changes (drover--briefed (or copy record)))))))))))
 
 (defun drover-session-key (session)
   "Return the key of SESSION, unique across backends."
@@ -6659,17 +6681,25 @@ Drover's views are lists, and so are the buffers where
 `drover-session-keys-mode' is on, the lists of other front ends."
   (or drover-view-p (bound-and-true-p drover-session-keys-mode)))
 
+(defvar-local drover-beside-session-p nil
+  "Non-nil in a view about sessions that shows no conversation of theirs.
+Such as the side list of a session's items, a comparison of attempts or
+a review of changes.  The view tells a session at point, for commands to
+act on, but does not show it (see `drover-window-shows-session-p').")
+
 (defun drover-window-shows-session-p (window session)
   "Return non-nil when WINDOW shows SESSION.
 WINDOW shows SESSION's buffer (see `drover-session-buffer'), or a buffer
 telling SESSION as its own (see `drover-session-at-point-function'),
 such as the view of a session of another host, or its conversation in
 another front end.  The session at point of a list is merely its row,
-and does not count."
+and does not count, nor does that of a view about the session beside its
+conversation (see `drover-beside-session-p')."
   (let ((buffer (window-buffer window)))
     (or (eq buffer (drover-session-buffer session))
         (when-let* ((shown (with-current-buffer buffer
                              (and (not (drover-session-list-p))
+                                  (not drover-beside-session-p)
                                   (drover-session-at-point t)))))
           (or (equal (drover-session-key shown) (drover-session-key session))
               (when-let* ((engine (drover-session-engine-key session)))

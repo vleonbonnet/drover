@@ -28,6 +28,7 @@
 ;;; Code:
 
 (require 'drover-test-helpers)
+(require 'drover-attention)
 (require 'drover-wrap-up)
 
 (defvar drover-wrap-up-test-submitted nil
@@ -86,6 +87,8 @@ confirming it.  The wrap-ups, the queue and the state are fresh."
          (let* ((root (file-name-as-directory (file-truename (make-temp-file "drover-wrap-up-test" t))))
                 (drover-wrap-up-test-directory (expand-file-name "project/" root))
                 (drover-wrap-up--table (drover-wrap-up--table-make :loaded t))
+                ;; Unloading the wrap-ups after BODY clears it.
+                (drover-wrap-up-function drover-wrap-up-function)
                 (drover-schedule--queue (drover-schedule--queue-make :loaded t))
                 (drover-schedule--triggers nil)
                 (drover-schedule-former-files nil)
@@ -474,6 +477,155 @@ PROPERTIES are those of its record as the turn ends."
               (should (eq (window-buffer) view))
               (funcall then)
               (should (drover-wrap-up-test-wait (lambda () (eq (window-buffer) previous)))))))))))
+
+;;;; Shown working
+
+(defun drover-wrap-up-test-shown (&optional key)
+  "Return how the session KEY, the fixture's by default, shows: (STATUS TURN NEXT).
+STATUS is the status listed, TURN its turn's, NEXT non-nil when
+`drover-next' would visit it; nil once it is not listed."
+  (when-let* ((record (drover-index-session (or key '(fake . "s1")))))
+    (list (drover-session-status record) (drover-session-turn-status record)
+          (and (seq-some (lambda (session) (equal (drover-session-key session) (drover-session-key record)))
+                         (drover-attention--round-sessions))
+               t))))
+
+(ert-deftest drover-wrap-up-test-busy-at-once ()
+  "From Z until it is archived, a session shows working, out of `drover-next'.
+Its turn stays ended for what waits for it, its prompt first."
+  (dolist (kind '(terminal service))
+    (dolist (status '(done idle failed))
+      (drover-wrap-up-test-with kind
+        (let ((found nil)
+              (confirm nil))
+          (drover-test-register-engine 'wrapfake
+                                       :directory (lambda (&rest _) drover-wrap-up-test-directory)
+                                       :changes (lambda (_id _scope _directory callback) (setq found callback)))
+          (when (eq kind 'service)
+            (let ((archive (plist-get (alist-get 'fake drover--backends) :archive)))
+              (setf (plist-get (alist-get 'fake drover--backends) :archive)
+                    (lambda (session then else)
+                      (setq confirm (lambda () (funcall archive session then else)))))))
+          (drover-wrap-up-test-session :status status :since 1.0 :updated 1.0)
+          (should (equal (drover-wrap-up-test-shown) (list status status t)))
+          (drover-wrap-up (drover-index-session '(fake . "s1")))
+          ;; Before what it created is found, its prompt sent, its archive confirmed.
+          (should (eq (plist-get (drover-wrap-up-test-entry) :state) 'preparing))
+          (should (equal (drover-wrap-up-test-shown) (list 'working status nil)))
+          (should (equal (drover-session-detail (drover-index-session '(fake . "s1"))) "Wrapping up"))
+          (should (= (drover-session-since (drover-index-session '(fake . "s1")))
+                     (plist-get (drover-wrap-up-test-entry) :started)))
+          (funcall found '(:files nil))
+          (should (drover-wrap-up-test-state 'sending))
+          (should (equal (drover-wrap-up-test-shown) (list 'working status nil)))
+          (drover-wrap-up-test-take)
+          (when (eq kind 'service)
+            (should (drover-wrap-up-test-state 'archiving))
+            (should (equal (drover-wrap-up-test-shown) (list 'working status nil)))
+            (funcall confirm))
+          (should (drover-wrap-up-test-state 'watching))
+          (drover-changed-now)
+          (should-not (nth 2 (drover-wrap-up-test-shown)))
+          (drover-wrap-up-test-turn)
+          (should (drover-wrap-up-test-ended))
+          (should (= (hash-table-count drover-wrap-up--closing) 0))
+          (should-not drover-wrap-up-test-warnings))))))
+
+(ert-deftest drover-wrap-up-test-busy-between-turns ()
+  "A session wrapped up during its turn never shows done before its prompt goes."
+  (drover-wrap-up-test-with 'terminal
+    (drover-wrap-up-test-session :status 'working :since 2.0 :updated 2.0)
+    (drover-wrap-up (drover-index-session '(fake . "s1")))
+    (should (drover-wrap-up-test-state 'waiting-turn))
+    (should (equal (drover-wrap-up-test-shown) '(working working nil)))
+    ;; Its own turn, told as it is.
+    (should (= (drover-session-since (drover-index-session '(fake . "s1"))) 2.0))
+    (drover-wrap-up-test-session :status 'done :since 3.0 :updated 3.0)
+    (drover-backend-changed 'fake "s1")
+    (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+    (drover-changed-now)
+    (should (drover-wrap-up-test-state 'sending))
+    (should (equal (drover-wrap-up-test-shown) '(working done nil)))))
+
+(ert-deftest drover-wrap-up-test-busy-no-longer ()
+  "A wrap-up that fails, or whose session needs the user, shows the session as it is."
+  (drover-wrap-up-test-with 'terminal
+    (drover-wrap-up-test-session :status 'done :since 1.0 :updated 1.0)
+    (drover-wrap-up (drover-index-session '(fake . "s1")))
+    (should (drover-wrap-up-test-wait (lambda () drover-wrap-up-test-submitted)))
+    (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+    (funcall (nth 3 (pop drover-wrap-up-test-submitted)) "refused")
+    (should (drover-wrap-up-test-ended))
+    (should (equal (drover-wrap-up-test-shown) '(done done t))))
+  (drover-wrap-up-test-with 'terminal
+    (drover-wrap-up-test-session :status 'working :since 1.0 :updated 1.0)
+    (drover-wrap-up (drover-index-session '(fake . "s1")))
+    (should (drover-wrap-up-test-state 'waiting-turn))
+    (drover-wrap-up-test-session :status 'waiting :requests '((:kind question :summary "Which?")))
+    (drover-backend-changed 'fake "s1")
+    (should (equal (drover-wrap-up-test-shown) '(waiting waiting t)))))
+
+(ert-deftest drover-wrap-up-test-busy-kept-open ()
+  "A session its agent keeps open shows as it is again, for the user to decide."
+  (drover-wrap-up-test-with 'terminal
+    (setq drover-test-recaps '(("s1" :reply "DROVER-KEEP-OPEN\nDelete the branch?")))
+    (drover-wrap-up (drover-index-session '(fake . "s1")))
+    (drover-wrap-up-test-take)
+    (should (drover-wrap-up-test-state 'watching))
+    (drover-wrap-up-test-turn 'done)
+    (should (drover-wrap-up-test-ended))
+    (should (equal (drover-wrap-up-test-shown) '(done done t)))))
+
+(ert-deftest drover-wrap-up-test-busy-of-another-host ()
+  "A session of another host shows working as its owner is asked, before it answers.
+Refused, it shows as it is; once its owner tells it working, or after
+`drover--asked-choice-wait' seconds, as its owner tells it."
+  (drover-test-with-backend nil
+    (drover-test-with-state
+      (let ((drover-wrap-up-test-warnings nil)
+            then else)
+        (apply #'drover-register-backend 'fake
+               :wrap-up (lambda (_session success failure) (setq then success else failure))
+               :wrap-up-confirms t (alist-get 'fake drover--backends))
+        (cl-flet ((serve (&rest properties)
+                    (setq drover-test-sessions
+                          (list (apply #'drover-test-session "s1" :host "owner" :engine 'wrapfake
+                                       :engine-id "conv-1" properties)))
+                    (drover-backend-changed 'fake "s1"))
+                  (wrap-up () (drover-wrap-up (drover-index-session '(fake . "s1")))))
+          (cl-letf (((symbol-function 'drover-warn)
+                     (lambda (format-string &rest arguments)
+                       (push (apply #'format format-string arguments) drover-wrap-up-test-warnings))))
+            (serve :status 'done :since 1.0)
+            (should (equal (drover-wrap-up-test-shown) '(done done t)))
+            (wrap-up)
+            (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+            (funcall else "it is archived already")
+            (should (equal (drover-wrap-up-test-shown) '(done done t)))
+            (should (equal drover-wrap-up-test-warnings
+                           '("Could not wrap up Session s1: it is archived already")))
+            ;; Its owner accepts, then tells it: from there on, the owner's word.
+            (wrap-up)
+            (funcall then)
+            (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+            (serve :status 'done :since 1.0)
+            (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+            (serve :status 'working :turn 'done :since 2.0)
+            (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+            (serve :status 'done :since 3.0)
+            (should (equal (drover-wrap-up-test-shown) '(done done t)))
+            ;; An owner that never tells it is not waited for long.
+            (let ((drover--asked-choice-wait 0.05))
+              (wrap-up)
+              (funcall then)
+              (should (equal (drover-wrap-up-test-shown) '(working done nil)))
+              (should (drover-wrap-up-test-wait
+                       (lambda () (equal (drover-wrap-up-test-shown) '(done done t))) 2)))
+            ;; Refused before it was asked.
+            (setf (plist-get (alist-get 'fake drover--backends) :wrap-up)
+                  (lambda (&rest _) (user-error "Not connected to owner")))
+            (should-error (wrap-up) :type 'user-error)
+            (should (equal (drover-wrap-up-test-shown) '(done done t)))))))))
 
 ;;;; Sessions running elsewhere
 

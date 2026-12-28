@@ -82,7 +82,7 @@
 (require 'drover-handoff)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 53))
   (load "drover-core" nil t))
 
 (declare-function drover-remote-items-list "drover-remote-items" (key))
@@ -3194,6 +3194,7 @@ list, the choices kept.
   (setq-local drover-items--sought (make-hash-table :test #'equal))
   (setq-local revert-buffer-function #'drover-items--revert)
   (setq-local drover-session-at-point-function #'drover-items--session-at-point)
+  (setq-local drover-beside-session-p t)
   (setq-local drover-main-window-function #'drover-list--target-window)
   (setq-local magit-section-cache-visibility nil)
   (setq-local drover-prompt-quote-function #'drover-items--quote-region)
