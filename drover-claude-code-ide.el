@@ -59,7 +59,8 @@
 ;;
 ;; The prompt starts sessions with the flags its options stand for,
 ;; switches a running session's permission mode with Shift+Tab, reading
-;; the mode its footer shows, and its model by typing /model, and pastes
+;; the mode its footer shows, its model by typing /model, and its effort
+;; on the slider /effort shows, for this session only, and pastes
 ;; prompts once the interface reads input.  The backend also tells the
 ;; `claude-code' engine the start flags and directory claude-code-ide
 ;; uses (`drover-claude-code-start-flags-function',
@@ -228,6 +229,40 @@ Group 1 is the words of the mode.")
 (defconst drover-claude-code-ide--mode-timeout 1.5
   "Seconds the footer is given to show another permission mode after Shift+Tab.")
 
+(defconst drover-claude-code-ide--effort-lines 40
+  "Lines at the end of a terminal in which the effort slider is looked for.")
+
+(defconst drover-claude-code-ide--effort-key-regexp
+  "\\_<\\(s\\|enter\\)[ \t\n]+to[ \t\n]+use[ \t\n]+this[ \t\n]+session[ \t\n]+only"
+  "Regexp matching the key the effort slider sets an effort of one session with.
+Group 1 is the key: \"s\", as \"enter\" saves the effort as the
+default of new sessions, but \"enter\" for max, which Claude Code never
+saves.")
+
+(defconst drover-claude-code-ide--effort-compact-regexp
+  "^[ \t]*\\(?:‹ \\([a-z]+\\)\\(?: ›\\)?\\|\\([a-z]+\\) ›\\)[ \t]*$"
+  "Regexp matching the effort slider of a terminal too narrow for its track.
+It shows the effort chosen alone, group 1 or 2, an arrow on each side
+another is.")
+
+(defconst drover-claude-code-ide--effort-asks-regexp
+  "^[ \t]*Change effort level\\?[ \t]*$"
+  "Regexp matching what Claude Code asks before an effort costs the prompt cache.
+It asks when the model keeps no cache across efforts.")
+
+(defconst drover-claude-code-ide--effort-yes-regexp
+  ;; The mark is ">" or "❯", as the terminal has it.
+  (concat "^[ \t]*[❯>][ " (string #xa0) "]*1\\.[ \t]+Yes,[ \t\n]+switch[ \t\n]+to[ \t\n]+\\([a-z]+\\)")
+  "Regexp matching its answer yes, while it is the one selected.
+Group 1 is the effort it switches to.")
+
+(defconst drover-claude-code-ide--effort-interval 0.1
+  "Seconds between two looks at the effort slider.")
+
+(defconst drover-claude-code-ide--effort-timeout 10
+  "Seconds Claude Code is given to show what a key pressed for an effort leads to.
+One just started, or on a busy host, took over 3 to show its slider.")
+
 (defconst drover-claude-code-ide--rename-delay 1
   "Seconds after /rename at which the conversation's transcript is looked at.
 The CLI records the title by then, which drover lists at once rather
@@ -276,6 +311,10 @@ than at its next look at the transcripts.")
 
 (defvar-local drover-claude-code-ide--submitting nil
   "Non-nil while text typed in this terminal waits to be submitted.")
+
+(defvar-local drover-claude-code-ide--effort nil
+  "The effort drover last set in this terminal, a symbol, or nil.
+Its transcript tells it from the next answer only.")
 
 (defun drover-claude-code-ide--terminal-p (buffer)
   "Return non-nil when BUFFER is live and in a terminal mode.
@@ -1042,18 +1081,21 @@ Claude's."
         (t (error "%s is not a terminal drover knows" (buffer-name)))))
 
 (defun drover-claude-code-ide--press (key)
-  "Press KEY, `return', `escape' or `backtab' (Shift+Tab), in the current terminal."
+  "Press KEY in the current terminal.
+KEY is `return', `escape', `left', `right' or `backtab' (Shift+Tab)."
   (cond ((derived-mode-p 'ghostel-mode)
          (if (eq key 'backtab) (ghostel-send-key "tab" "shift") (ghostel-send-key (symbol-name key))))
         ((derived-mode-p 'vterm-mode)
          (drover-claude-code-ide--leave-copy-mode)
          (pcase key
            ('return (vterm-send-return))
-           ('backtab (vterm-send-key "<backtab>"))
+           ((or 'backtab 'left 'right) (vterm-send-key (format "<%s>" key)))
            (_ (vterm-send-escape))))
         (t (drover-claude-code-ide--type (pcase key
                                            ('return "\r")
                                            ('backtab "\e[Z")
+                                           ('left "\e[D")
+                                           ('right "\e[C")
                                            (_ "\e"))))))
 
 (defun drover-claude-code-ide--paste (text)
@@ -1640,6 +1682,184 @@ receives the failure string instead of NEXT being called."
                                        drover-claude-code-ide--mode-interval #'look)))
           (error (failed err))))))))
 
+;;;; Efforts
+
+(defun drover-claude-code-ide--effort-slider (buffer)
+  "Return what the effort slider terminal BUFFER shows tells, or nil without one.
+Claude Code shows it for /effort: a track with a mark, the efforts named
+below it, then the keys it takes; in a narrow terminal, the effort alone
+instead of the track (see
+`drover-claude-code-ide--effort-compact-regexp').  The value is a plist:
+:levels, the efforts it offers, lowest first, nil when it shows one
+alone, :at, the one its mark is at, and :key, the key, `s' or `return',
+that sets it for this session only (see
+`drover-claude-code-ide--effort-key-regexp')."
+  (drover-claude-code-ide--render buffer)
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-max))
+      (let* ((case-fold-search nil)
+             (start (save-excursion (forward-line (- drover-claude-code-ide--effort-lines)) (point)))
+             (key (and (re-search-backward drover-claude-code-ide--effort-key-regexp start t)
+                       (if (equal (match-string 1) "s") 's 'return))))
+        (when (and key (re-search-backward "^  Effort[ \t]*$" start t))
+          (let ((title (point))
+                (end (save-excursion (re-search-forward drover-claude-code-ide--effort-key-regexp nil t))))
+            (cond
+             ((re-search-forward "^[ \t]*\\(─*\\)▲\\(─*\\)" end t)
+              (when-let* ((levels (drover-claude-code-ide--effort-levels-below)))
+                (list :levels (mapcar #'car levels) :at (car (seq-find #'cdr levels)) :key key)))
+             ((progn (goto-char title)
+                     (re-search-forward drover-claude-code-ide--effort-compact-regexp end t))
+              (list :levels nil :at (or (match-string-no-properties 1) (match-string-no-properties 2))
+                    :key key)))))))))
+
+(defun drover-claude-code-ide--effort-levels-below ()
+  "Return the efforts named below the track of the slider just matched.
+Each is (EFFORT . MARKED), lowest first, MARKED non-nil for the one
+nearest the mark.  What stands right of the track is no effort.  The
+match data tells the track: group 1 is what comes before the mark, group
+2 what comes after it."
+  (let* ((first (save-excursion (goto-char (match-beginning 1)) (current-column)))
+         (mark (save-excursion (goto-char (match-end 1)) (current-column)))
+         (last (save-excursion (goto-char (match-end 2)) (current-column)))
+         (levels nil))
+    (forward-line 1)
+    (while (re-search-forward "[a-z]+" (line-end-position) t)
+      (let ((from (save-excursion (goto-char (match-beginning 0)) (current-column)))
+            (to (current-column)))
+        (when (and (>= from first) (<= to last))
+          (push (cons (match-string-no-properties 0) (abs (- (/ (+ from to -1) 2.0) mark))) levels))))
+    (let ((nearest (and levels (apply #'min (mapcar #'cdr levels)))))
+      (nreverse (mapcar (lambda (level) (cons (car level) (= (cdr level) nearest))) levels)))))
+
+(defun drover-claude-code-ide--effort-told (buffer)
+  "Return what terminal BUFFER last told of an effort, as (KIND . EFFORT), or nil.
+KIND is `asks' while Claude Code asks whether to change it (see
+`drover-claude-code-ide--effort-asks-regexp'), EFFORT the one the answer
+selected switches to, nil when that is not yes, and `set' once it said
+it set EFFORT."
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-max))
+      (let ((case-fold-search nil)
+            (start (save-excursion (forward-line (- drover-claude-code-ide--effort-lines)) (point))))
+        (cond
+         ((save-excursion (re-search-backward drover-claude-code-ide--effort-asks-regexp start t))
+          (goto-char (match-end 0))
+          (cons 'asks (and (re-search-forward drover-claude-code-ide--effort-yes-regexp nil t)
+                           (match-string-no-properties 1))))
+         ((re-search-backward "Set[ \t\n]+effort[ \t\n]+level[ \t\n]+to[ \t\n]+\\([a-z]+\\)" start t)
+          (cons 'set (match-string-no-properties 1))))))))
+
+(defun drover-claude-code-ide--switch-effort (buffer effort next else)
+  "Switch the session of terminal BUFFER to EFFORT, a string, then call NEXT once.
+Typing \"/effort EFFORT\" would save it as the default of new sessions:
+/effort alone shows a slider (see
+`drover-claude-code-ide--effort-slider'), moved with the arrow keys, a
+press at a time once its mark followed the one before, then given the
+key that sets the effort for this session only.  A question about the
+cache lost, asked for the effort chosen, is answered yes.  Prompts wait
+meanwhile.  ELSE gets a message instead when the slider does not offer
+EFFORT, or Claude Code shows nothing of what a key should lead to for
+`drover-claude-code-ide--effort-timeout' seconds; a slider or question
+still showing is closed then, and a slider showing later as it shows."
+  (let* ((name (buffer-name buffer))
+         (pressed nil)
+         (chosen nil)
+         (deadline nil)
+         (timer nil)
+         (finished nil))
+    (cl-labels
+        ((finish (&optional format-string &rest arguments)
+           (unless finished
+             (setq finished t)
+             (when timer (cancel-timer timer))
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (setq-local drover-claude-code-ide--submitting nil)
+                 (unless format-string
+                   (setq-local drover-claude-code-ide--effort (intern effort)))))
+             (if format-string
+                 (funcall else (apply #'drover-format-message format-string arguments))
+               (funcall next))))
+         (press (key)
+           (setq deadline (+ (float-time) drover-claude-code-ide--effort-timeout))
+           (with-current-buffer buffer
+             (if (eq key 's) (drover-claude-code-ide--type "s") (drover-claude-code-ide--press key))))
+         (follow (slider)
+           (let* ((levels (plist-get slider :levels))
+                  (order (or levels (mapcar #'symbol-name drover-claude-code-effort-levels)))
+                  (at (plist-get slider :at))
+                  (late (> (float-time) deadline)))
+             (cond
+              ((and levels (not (member effort levels)))
+               (press 'escape)
+               (finish "%s offers no effort %s, only %s" name effort (string-join levels ", ")))
+              ((and late (or chosen (equal at pressed)))
+               (press 'escape)
+               (finish "%s kept its effort slider at %s instead of setting %s" name at effort))
+              ((or chosen (equal at pressed)))
+              ((equal at effort)
+               (setq chosen t)
+               (press (plist-get slider :key)))
+              (t
+               (setq pressed at)
+               (press (if (< (or (seq-position order at) 0) (or (seq-position order effort) 0)) 'right 'left))))))
+         (look ()
+           (let ((slider (drover-claude-code-ide--effort-slider buffer))
+                 (told (and chosen (drover-claude-code-ide--effort-told buffer))))
+             (cond
+              (slider (follow slider))
+              ((equal told (cons 'set effort)) (finish))
+              ((and (equal told (cons 'asks effort)) (not (eq chosen 'answered)))
+               (setq chosen 'answered)
+               (press 'return))
+              ((<= (float-time) deadline))
+              ((eq (car told) 'asks)
+               (press 'escape)
+               (finish "%s still asks whether to change its effort" name))
+              (chosen (finish "%s did not say it set effort %s" name effort))
+              (t
+               (finish "%s showed no effort slider after /effort" name)
+               (drover-claude-code-ide--close-late-slider buffer)))))
+         (guarded (function)
+           (if (not (buffer-live-p buffer))
+               (finish "%s is gone" name)
+             (condition-case err
+                 (funcall function)
+               (error (finish "Could not set the effort of %s: %s" name (drover-error-message err)))))))
+      (with-current-buffer buffer
+        ;; The prompt must not reach the interface before it switched.
+        (setq-local drover-claude-code-ide--submitting t))
+      (guarded (lambda ()
+                 (with-current-buffer buffer
+                   (drover-claude-code-ide--type "/effort"))
+                 (press 'return)
+                 (setq timer (run-at-time drover-claude-code-ide--effort-interval
+                                          drover-claude-code-ide--effort-interval
+                                          (lambda ()
+                                            (drover-with-reporting "Claude terminal effort"
+                                              (unless finished (guarded #'look)))))))))))
+
+(defun drover-claude-code-ide--close-late-slider (buffer)
+  "Close the effort slider of terminal BUFFER should it show after it was given up.
+Left open, it would take the keys of the next prompt.  It is looked for
+as long again as it was waited for."
+  (let ((deadline (+ (float-time) drover-claude-code-ide--effort-timeout))
+        (timer nil))
+    (setq timer (run-at-time
+                 drover-claude-code-ide--effort-interval drover-claude-code-ide--effort-interval
+                 (lambda ()
+                   (drover-with-reporting "Claude terminal effort"
+                     (let ((slider (and (buffer-live-p buffer)
+                                        (drover-claude-code-ide--effort-slider buffer))))
+                       (when (or slider (not (buffer-live-p buffer)) (> (float-time) deadline))
+                         (cancel-timer timer))
+                       (when slider
+                         (with-current-buffer buffer
+                           (drover-claude-code-ide--press 'escape))))))))))
+
 ;;;; Options of a running session
 
 (defun drover-claude-code-ide--apply-options (session options then &optional else)
@@ -1647,30 +1867,64 @@ receives the failure string instead of NEXT being called."
 An agent `drover-claude-code-agent-modes' runs as a permission mode
 switches the session to that mode with Shift+Tab (see
 `drover-claude-code-ide--switch-mode'), then a model is switched by
-typing /model, each once the interface reads input.  Any other agent,
-which Claude Code takes at start only, and an effort without a model
-are reported instead."
+typing /model, then an effort is chosen on the slider of /effort (see
+`drover-claude-code-ide--switch-effort'), each once the interface reads
+input.  Any other agent, which Claude Code takes at start only, is
+reported instead.  ELSE, when given, gets why an option does not apply
+instead of THEN being called."
   (let* ((buffer (drover-claude-code-ide--buffer session))
          (name (if buffer (buffer-name buffer) (drover-session-display-title session)))
          (agent (plist-get options :agent))
          (model (plist-get options :model))
          (variant (plist-get options :variant))
          (mode (and agent (drover-claude-code-agent-mode agent))))
-    (cond
-     ((and else agent (not mode))
-      (funcall else (format "%s takes agent %s at session start" name agent)))
-     ((and else variant
-           (not (eq variant (plist-get (drover-claude-code-ide--options session) :variant))))
-      (funcall else "This terminal cannot change its effort"))
-     (t
+    (if (and else agent (not mode))
+        (funcall else (format "%s takes agent %s at session start" name agent))
       (when (and agent (not mode))
         (drover-warn "%s takes its agent at session start; keeping its current agent instead of %s"
                      name agent))
-      (when (and variant (not model))
-        (drover-warn "Variant selection requires an explicit model for Claude Code"))
       (drover-claude-code-ide--mode-step
        buffer name mode
-       (lambda () (drover-claude-code-ide--model-step buffer name model then else)) else)))))
+       (lambda ()
+         (drover-claude-code-ide--model-step
+          buffer name model
+          (lambda ()
+            (if (and variant (or model (not (drover-claude-code-ide--runs-effort-p session variant))))
+                (drover-claude-code-ide--effort-step buffer name model variant then else)
+              (funcall then)))
+          else))
+       else))))
+
+(defun drover-claude-code-ide--runs-effort-p (session variant)
+  "Return non-nil when SESSION is known to run at the effort VARIANT.
+Its newest turn ran at it, and drover set no other since: a transcript
+tells an effort set from the next answer only."
+  (let* ((buffer (drover-claude-code-ide--buffer session))
+         (set (and buffer (buffer-local-value 'drover-claude-code-ide--effort buffer))))
+    (and (eq variant (plist-get (drover-claude-code-ide--options session) :variant))
+         (memq set (list nil variant))
+         t)))
+
+(defun drover-claude-code-ide--effort-step (buffer name model variant next &optional else)
+  "Switch terminal BUFFER, named NAME, to the effort of VARIANT, then call NEXT.
+MODEL, when known, tells the effort VARIANT stands for.  An effort
+Claude Code has not, a terminal not reading input or holding a draft,
+which /effort would be typed after, or a switch that failed calls ELSE
+with why; without ELSE, it is reported and NEXT runs."
+  (let* ((else (or else (lambda (message)
+                          (drover-warn "%s; keeping its current effort" message)
+                          (funcall next))))
+         (levels (mapcar #'symbol-name drover-claude-code-effort-levels))
+         (effort (seq-find (lambda (candidate) (member candidate levels))
+                           (drover-model-effort-candidates model variant)))
+         (box (and buffer (drover-claude-code-ide--input-box buffer)))
+         (blocker (and (plist-get box :cursor) (drover-claude-code-ide--box-blocker box))))
+    (cond
+     ((not effort) (funcall else (format "Claude Code has no effort %s" variant)))
+     (blocker (funcall else (format "%s is not ready for /effort: %s" name blocker)))
+     ((not (and buffer (drover-claude-code-ide--takes-input-p buffer)))
+      (funcall else (format "%s is not ready for /effort" name)))
+     (t (drover-claude-code-ide--switch-effort buffer effort next else)))))
 
 (defun drover-claude-code-ide--mode-step (buffer name mode next &optional else)
   "Switch terminal BUFFER, named NAME, to permission MODE, then call NEXT once.
@@ -1741,11 +1995,10 @@ changed since shows from the next answer."
             :variant (cdr turn)))))
 
 (defun drover-claude-code-ide--settable (_session)
-  "Return what a running session can change: its agent and its model.
+  "Return what a running session can change: its agent, model and effort.
 Its agent only among those `drover-claude-code-agent-modes' runs as
-permission modes, which Shift+Tab switches; its effort only with a
-model, which /model sets."
-  '(:agent :model))
+permission modes, which Shift+Tab switches."
+  '(:agent :model :variant))
 
 ;;;; Models
 

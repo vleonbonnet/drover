@@ -36,6 +36,7 @@
 ;; claude-code-ide first: drover loads the backend once it is loaded.
 (require 'claude-code-ide)
 (require 'drover-claude-code-ide)
+(require 'drover-selection)
 
 (drover-claude-code-ide--uninstall)
 (when (timerp drover--change-timer)
@@ -2034,7 +2035,7 @@ the whole quote as its arguments."
       (should (= (funcall (drover-claude-code-ide-test-apply terminal nil)) 1))
       (should (= (funcall (drover-claude-code-ide-test-apply terminal '(:variant high))) 1))
       (should (equal drover-claude-code-ide-test-warnings
-                     '("Variant selection requires an explicit model for Claude Code"))))))
+                     '("*claude* agents is not ready for /effort; keeping its current effort"))))))
 
 (ert-deftest drover-claude-code-ide-test-model-switched ()
   "A model is typed as /model once the interface reads input; the prompt follows."
@@ -2043,7 +2044,7 @@ the whole quote as its arguments."
       (let ((terminal (drover-claude-code-ide-test-terminal "*claude* model")))
         (drover-claude-code-ide-test-ready terminal)
         (let ((then (drover-claude-code-ide-test-apply
-                     terminal (list :model (drover-claude-code-ide-test-model "opus") :variant 'high))))
+                     terminal (list :model (drover-claude-code-ide-test-model "opus")))))
           (should (equal (drover-claude-code-ide-test-called 'ghostel-send-string) '(("/model opus"))))
           (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key) '(("return"))))
           (should (= (funcall then) 0))
@@ -2249,6 +2250,362 @@ are recorded, as `drover-claude-code-ide-test-typing' does."
           (should-not (drover-claude-code-ide-test-pending))
           (should (equal drover-claude-code-ide-test-warnings '("*claude* dying is gone"))))))))
 
+;;;; Efforts
+
+(defconst drover-claude-code-ide-test-efforts '("low" "medium" "high" "xhigh" "max")
+  "The efforts the slider of `drover-claude-code-ide-test-slider' offers.")
+
+(defun drover-claude-code-ide-test-slider (at)
+  "Return the slider Claude Code 2.1.358 shows for /effort, at the effort AT.
+At max, its footer names another key."
+  (concat "────────────────────────────────────────────────────────────────────────────────\n"
+          "  Effort\n\n"
+          "         Faster                             Smarter\n"
+          "         " (pcase at
+                        ("low" "─▲─────────────────────────────────────────")
+                        ("medium" "──────────▲────────────────────────────────")
+                        ("high" "────────────────────▲──────────────────────")
+                        ("xhigh" "──────────────────────────────▲────────────")
+                        ("max" "────────────────────────────────────────▲──"))
+          "      Ultracode  off\n"
+          "         low     medium     high     xhigh      max      tab to toggle\n\n"
+          "                        The default effort for this model\n\n"
+          (if (equal at "max")
+              "  ←/→ to adjust · enter to use this session only · esc to cancel\n"
+            "  ←/→ to adjust · s to use this session only · enter to save · esc to cancel\n")))
+
+(defun drover-claude-code-ide-test-compact-slider (at)
+  "Return the slider Claude Code 2.1.358 shows in 44 columns, at the effort AT."
+  (concat "────────────────────────────────────────────\n"
+          "  Effort\n\n"
+          (pcase at
+            ("low" "                     low ›\n")
+            ("max" "                   ‹ max\n")
+            (_ (format "                 ‹ %s ›\n" at)))
+          "  ~0.7x the estimated cost of medium (the\n  default)\n\n"
+          "               Ultracode  off\n"
+          "               tab to toggle\n\n"
+          (if (equal at "max")
+              "  ←/→ to adjust · enter to use this\n  session only · esc to cancel\n"
+            "  ←/→ to adjust · s to use this session\n  only · enter to save · esc to cancel\n")))
+
+(defun drover-claude-code-ide-test-effort-asks (effort &optional mark)
+  "Return what Claude Code 2.1.358 asks before EFFORT costs a cached conversation.
+MARK marks the answer selected, \">\" as in Ghostel by default."
+  (concat "────────────────────────────────────────────────────────────────────────────────\n"
+          "  Change effort level?\n"
+          "  Your next response will be slower and use more tokens\n\n"
+          "  This conversation is cached for the current effort level. Switching to " effort " means\n"
+          "  the full history gets re-read.\n\n"
+          "  " (or mark ">") " 1. Yes, switch to " effort "\n"
+          "    2. No, go back\n\n"
+          "  enter to confirm · esc to cancel\n"))
+
+(defun drover-claude-code-ide-test-effort-key (state key)
+  "Return the STATE KEY leads Claude Code to, from STATE.
+STATE is a plist: :at, the effort the slider shows, nil while none
+does; :runs, the effort it runs; :asks, non-nil when it asks before a
+change; :asking, the effort it asks about; :told, what it last printed."
+  (let* ((state (copy-sequence state))
+         (at (plist-get state :at))
+         (asking (plist-get state :asking))
+         (index (and at (seq-position drover-claude-code-ide-test-efforts at))))
+    (cl-flet ((put (&rest properties)
+                (while properties
+                  (setq state (plist-put state (pop properties) (pop properties)))))
+              (told (effort)
+                (format "Set effort level to %s (this session only): As told" effort)))
+      (cond
+       (asking (pcase key
+                 ("return" (put :asking nil :runs asking :told (told asking)))
+                 ("escape" (put :asking nil :told "Kept effort level"))))
+       ((and (not at) (equal key "/effort")) (put :typed t))
+       ((and (plist-get state :typed) (equal key "return")) (put :typed nil :at (plist-get state :runs)))
+       ((not at))
+       ((equal key "left") (put :at (nth (max 0 (1- index)) drover-claude-code-ide-test-efforts)))
+       ((equal key "right") (put :at (or (nth (1+ index) drover-claude-code-ide-test-efforts) at)))
+       ((equal key "escape") (put :at nil :told "Kept effort level"))
+       ((equal key (if (equal at "max") "return" "s"))
+        (if (and (plist-get state :asks) (not (equal at (plist-get state :runs))))
+            (put :at nil :asking at)
+          (put :at nil :runs at :told (told at))))
+       ((equal key "return") (put :at nil :runs at :told "Saved as your default for new sessions"))))
+    state))
+
+(defun drover-claude-code-ide-test-effort-draw (buffer state)
+  "Draw in terminal BUFFER what Claude Code shows in STATE."
+  (with-current-buffer buffer
+    (erase-buffer)
+    (insert "● ok\n\n❯ /effort\n")
+    (when-let* ((told (plist-get state :told)))
+      (insert "  ⎿  " told "\n\n"))
+    (cond ((plist-get state :asking)
+           (insert (drover-claude-code-ide-test-effort-asks (plist-get state :asking))))
+          ((plist-get state :at)
+           (insert (drover-claude-code-ide-test-slider (plist-get state :at))))
+          (t (insert "────\n>" (string #xa0) "\n────\n  ? for shortcuts\n")))))
+
+(defmacro drover-claude-code-ide-test-sliding (buffer initial &rest body)
+  "Run BODY with terminal BUFFER answering keys as Claude Code's /effort does.
+INITIAL is its state (see `drover-claude-code-ide-test-effort-key'),
+kept in `state', and the keys and strings it was sent in `keys'."
+  (declare (indent 2) (debug t))
+  `(let ((state ,initial)
+         (keys nil))
+     (drover-claude-code-ide-test-effort-draw ,buffer state)
+     (cl-flet ((take (key)
+                 (setq keys (append keys (list key))
+                       state (drover-claude-code-ide-test-effort-key state key))
+                 (drover-claude-code-ide-test-effort-draw ,buffer state)))
+       (drover-claude-code-ide-test-typing
+         (cl-letf (((symbol-function 'ghostel-send-key) (lambda (key &optional _mods) (take key)))
+                   ((symbol-function 'ghostel-send-string) #'take))
+           ,@body)))))
+
+(defun drover-claude-code-ide-test-settle (&optional times)
+  "Fire the pending timers up to TIMES times, 20 by default, until none is left."
+  (let ((left (or times 20)))
+    (while (and (> left 0) (drover-claude-code-ide-test-pending))
+      (drover-claude-code-ide-test-fire)
+      (cl-decf left))))
+
+(ert-deftest drover-claude-code-ide-test-effort-slider-read ()
+  "The slider tells the efforts it offers, the one it is at, and its session key."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* slider")))
+      (should-not (drover-claude-code-ide--effort-slider terminal))
+      (dolist (effort drover-claude-code-ide-test-efforts)
+        (drover-claude-code-ide-test-effort-draw terminal (list :at effort))
+        (should (equal (drover-claude-code-ide--effort-slider terminal)
+                       (list :levels drover-claude-code-ide-test-efforts :at effort
+                             :key (if (equal effort "max") 'return 's)))))
+      ;; A turn running keeps the input box below it.
+      (with-current-buffer terminal
+        (goto-char (point-max))
+        (insert "────\n>" (string #xa0) "\n────\n  ⏸ manual mode on\n"))
+      (should (equal (plist-get (drover-claude-code-ide--effort-slider terminal) :at) "max"))
+      ;; One left in the scrollback is no slider.
+      (with-current-buffer terminal
+        (insert (make-string drover-claude-code-ide--effort-lines ?\n)))
+      (should-not (drover-claude-code-ide--effort-slider terminal)))))
+
+(ert-deftest drover-claude-code-ide-test-effort-switched ()
+  "An effort is chosen on the slider for this session only; prompts wait meanwhile."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* effort")))
+      (pcase-dolist (`(,runs ,effort . ,expected)
+                     '(("medium" xhigh "/effort" "return" "right" "right" "s")
+                       ("max" low "/effort" "return" "left" "left" "left" "left" "s")
+                       ("high" max "/effort" "return" "right" "right" "return")
+                       ("high" high "/effort" "return" "s")))
+        (drover-claude-code-ide-test-sliding terminal (list :runs runs)
+          (let ((then (drover-claude-code-ide-test-apply terminal (list :variant effort))))
+            (should (= (funcall then) 0))
+            (should-not (drover-claude-code-ide--takes-input-p terminal))
+            (drover-claude-code-ide-test-settle)
+            (should (= (funcall then) 1))
+            (should (equal keys expected))
+            (should (equal (plist-get state :runs) (symbol-name effort)))
+            (should (drover-claude-code-ide--takes-input-p terminal))
+            (should-not drover-claude-code-ide-test-warnings)))))))
+
+(ert-deftest drover-claude-code-ide-test-effort-narrow ()
+  "A terminal too narrow for the track shows the effort alone, which is followed."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* narrow")))
+      (cl-letf (((symbol-function 'drover-claude-code-ide-test-slider)
+                 #'drover-claude-code-ide-test-compact-slider))
+        (dolist (effort drover-claude-code-ide-test-efforts)
+          (drover-claude-code-ide-test-effort-draw terminal (list :at effort))
+          (should (equal (drover-claude-code-ide--effort-slider terminal)
+                         (list :levels nil :at effort :key (if (equal effort "max") 'return 's)))))
+        (drover-claude-code-ide-test-sliding terminal '(:runs "low")
+          (let ((then (drover-claude-code-ide-test-apply terminal '(:variant max))))
+            (drover-claude-code-ide-test-settle)
+            (should (= (funcall then) 1))
+            (should (equal keys '("/effort" "return" "right" "right" "right" "right" "return")))
+            (should (equal (plist-get state :runs) "max"))
+            (should-not drover-claude-code-ide-test-warnings)))))))
+
+(ert-deftest drover-claude-code-ide-test-model-then-effort ()
+  "A model switches first, then its effort, though the last turn ran at that effort."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* model effort")))
+      (cl-letf (((symbol-function 'drover-claude-code-ide--options)
+                 (lambda (_session) '(:model nil :variant high))))
+        (drover-claude-code-ide-test-sliding terminal '(:runs "medium")
+          (let ((then (drover-claude-code-ide-test-apply
+                       terminal (list :model (drover-claude-code-ide-test-model "opus") :variant 'high))))
+            (drover-claude-code-ide-test-settle)
+            (should (= (funcall then) 1))
+            (should (equal keys '("/model opus" "return" "/effort" "return" "right" "s")))
+            (should (equal (plist-get state :runs) "high"))
+            (should-not drover-claude-code-ide-test-warnings)))))))
+
+(ert-deftest drover-claude-code-ide-test-effort-confirmed ()
+  "The question a cached conversation raises is answered for the effort chosen."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* cached")))
+      (drover-claude-code-ide-test-sliding terminal '(:runs "high" :asks t)
+        (let ((then (drover-claude-code-ide-test-apply terminal '(:variant medium))))
+          (drover-claude-code-ide-test-settle)
+          (should (= (funcall then) 1))
+          (should (equal keys '("/effort" "return" "left" "s" "return")))
+          (should (equal (plist-get state :runs) "medium"))
+          (should-not drover-claude-code-ide-test-warnings)))
+      (with-current-buffer terminal
+        (dolist (mark '(">" "❯"))
+          (erase-buffer)
+          (insert (drover-claude-code-ide-test-effort-asks "medium" mark))
+          (should (equal (drover-claude-code-ide--effort-told terminal) '(asks . "medium"))))))))
+
+(ert-deftest drover-claude-code-ide-test-effort-question-unknown ()
+  "A question whose answer selected is not the effort chosen is closed, not answered."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* asked"))
+          (drover-claude-code-ide-test-clock 100.0)
+          (ask (symbol-function 'drover-claude-code-ide-test-effort-asks))
+          (failure nil))
+      (cl-letf (((symbol-function 'float-time) (lambda (&rest _) drover-claude-code-ide-test-clock))
+                ((symbol-function 'drover-claude-code-ide-test-effort-asks)
+                 (lambda (effort &optional _mark) (funcall ask effort " "))))
+        (drover-claude-code-ide-test-sliding terminal '(:runs "high" :asks t)
+          (drover-claude-code-ide--apply-options
+           (drover-claude-code-ide-test-session terminal) '(:variant medium)
+           (lambda () (error "Sent")) (lambda (message) (setq failure message)))
+          (drover-claude-code-ide-test-settle 6)
+          (should-not failure)
+          (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--effort-timeout))
+          (drover-claude-code-ide-test-fire)
+          (should (equal failure "*claude* asked still asks whether to change its effort"))
+          (should (equal keys '("/effort" "return" "left" "s" "escape")))
+          (should (equal (plist-get state :runs) "high")))))))
+
+(ert-deftest drover-claude-code-ide-test-effort-not-offered ()
+  "An effort the slider does not offer closes it, and stops the prompt."
+  (drover-claude-code-ide-test-with
+    (let* ((terminal (drover-claude-code-ide-test-terminal "*claude* capped"))
+           (session (drover-claude-code-ide-test-session terminal))
+           (failure nil)
+           (draw (symbol-function 'drover-claude-code-ide-test-slider)))
+      (cl-letf (((symbol-function 'drover-claude-code-ide-test-slider)
+                 (lambda (at) (string-replace "xhigh      max" "              " (funcall draw at)))))
+        (drover-claude-code-ide-test-sliding terminal '(:runs "high")
+          (drover-claude-code-ide--apply-options session '(:variant max) (lambda () (error "Sent"))
+                                                 (lambda (message) (setq failure message)))
+          (drover-claude-code-ide-test-settle)
+          (should (equal failure "*claude* capped offers no effort max, only low, medium, high"))
+          (should (equal keys '("/effort" "return" "escape")))
+          (should (drover-claude-code-ide--takes-input-p terminal))))
+      (setq failure nil)
+      (drover-claude-code-ide--apply-options session '(:variant turbo) (lambda () (error "Sent"))
+                                             (lambda (message) (setq failure message)))
+      (should (equal failure "Claude Code has no effort turbo")))))
+
+(ert-deftest drover-claude-code-ide-test-effort-untold ()
+  "No slider, or no word that the effort was set, is reported once its time is up."
+  (drover-claude-code-ide-test-with
+    (let* ((terminal (drover-claude-code-ide-test-terminal "*claude* silent"))
+           (session (drover-claude-code-ide-test-session terminal))
+           (drover-claude-code-ide-test-clock 100.0)
+           (failure nil))
+      (cl-letf (((symbol-function 'float-time) (lambda (&rest _) drover-claude-code-ide-test-clock)))
+        (cl-flet ((late-p ()
+                    (setq failure nil)
+                    (drover-claude-code-ide--apply-options session '(:variant low) (lambda () (error "Sent"))
+                                                           (lambda (message) (setq failure message)))
+                    (drover-claude-code-ide-test-settle 6)
+                    (should-not failure)
+                    (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--effort-timeout))
+                    (drover-claude-code-ide-test-fire)
+                    (should-not (buffer-local-value 'drover-claude-code-ide--submitting terminal))
+                    failure))
+          ;; A slider showing after all is closed; one never showing is waited for no longer.
+          (dolist (shows '(t nil))
+            (drover-claude-code-ide-test-typing
+              (drover-claude-code-ide-test-effort-draw terminal nil)
+              (setq drover-claude-code-ide-test-calls nil)
+              (should (equal (late-p) "*claude* silent showed no effort slider after /effort"))
+              (drover-claude-code-ide-test-fire)
+              (should (drover-claude-code-ide-test-pending))
+              (if shows
+                  (drover-claude-code-ide-test-effort-draw terminal '(:at "high"))
+                (cl-incf drover-claude-code-ide-test-clock (+ 0.1 drover-claude-code-ide--effort-timeout)))
+              (drover-claude-code-ide-test-fire)
+              (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key)
+                             (if shows '(("return") ("escape")) '(("return")))))
+              (should-not (drover-claude-code-ide-test-pending))))
+          (cl-letf (((symbol-function 'drover-claude-code-ide-test-effort-key)
+                     (let ((key-state (symbol-function 'drover-claude-code-ide-test-effort-key)))
+                       (lambda (state key)
+                         (let ((next (funcall key-state state key)))
+                           (if (plist-get next :told)
+                               (plist-put next :told "Not applied: CLAUDE_CODE_EFFORT_LEVEL=high")
+                             next))))))
+            (drover-claude-code-ide-test-sliding terminal '(:runs "medium")
+              (should (equal (late-p) "*claude* silent did not say it set effort low"))
+              (should-not (drover-claude-code-ide-test-pending)))))))))
+
+(ert-deftest drover-claude-code-ide-test-effort-keeps-draft ()
+  "A draft in the input box keeps /effort from being typed after it."
+  (drover-claude-code-ide-test-with
+    (drover-claude-code-ide-test-typing
+      (let* ((terminal (drover-claude-code-ide-test-terminal "*claude* draft"))
+             (failure nil))
+        (drover-claude-code-ide-test-footer terminal nil "half a thought")
+        (cl-letf (((symbol-function 'ghostel-cursor-point)
+                   (lambda ()
+                     (save-excursion (goto-char (point-min)) (search-forward "thought") (point)))))
+          (drover-claude-code-ide--apply-options
+           (drover-claude-code-ide-test-session terminal) '(:variant low)
+           (lambda () (error "Sent")) (lambda (message) (setq failure message))))
+        (should (string-prefix-p "*claude* draft is not ready for /effort: the input box holds a draft" failure))
+        (should-not drover-claude-code-ide-test-calls)))))
+
+(ert-deftest drover-claude-code-ide-test-effort-already-run ()
+  "The effort the newest turn ran is not set again, unless drover set another since."
+  (drover-claude-code-ide-test-with
+    (let ((terminal (drover-claude-code-ide-test-terminal "*claude* same")))
+      (cl-letf (((symbol-function 'drover-claude-code-ide--options)
+                 (lambda (_session) '(:model nil :variant high))))
+        (drover-claude-code-ide-test-sliding terminal '(:runs "high")
+          (should (= (funcall (drover-claude-code-ide-test-apply terminal '(:variant high))) 1))
+          (should-not keys)
+          (drover-claude-code-ide-test-apply terminal '(:variant low))
+          (drover-claude-code-ide-test-settle)
+          (should (equal (plist-get state :runs) "low"))
+          (drover-claude-code-ide-test-apply terminal '(:variant high))
+          (drover-claude-code-ide-test-settle)
+          (should (equal (plist-get state :runs) "high"))
+          (setq keys nil)
+          (should (= (funcall (drover-claude-code-ide-test-apply terminal '(:variant high))) 1))
+          (should-not keys)
+          (should-not drover-claude-code-ide-test-warnings))))))
+
+(ert-deftest drover-claude-code-ide-test-effort-settable ()
+  "A running session takes an effort without a model, as the prompt resolves it."
+  (drover-claude-code-ide-test-with
+    (let ((session (drover-claude-code-ide-test-session
+                    (drover-claude-code-ide-test-terminal "*claude* settable"))))
+      (should (equal (drover-claude-code-ide--settable session) '(:agent :model :variant)))
+      (should-not (plist-get (drover-selection-resolve 'claude-code '(:variant xhigh) nil nil
+                                                       (drover-claude-code-ide--settable session))
+                             :failure)))))
+
+(ert-deftest drover-claude-code-ide-test-press-arrows ()
+  "The arrow keys reach each terminal as it takes them."
+  (drover-claude-code-ide-test-with
+    (drover-claude-code-ide-test-typing
+      (dolist (mode '(ghostel-mode vterm-mode eat-mode))
+        (with-current-buffer (drover-claude-code-ide-test-terminal "*claude* arrows" :mode mode)
+          (setq-local eat-terminal 'eat-terminal)
+          (drover-claude-code-ide--press 'left)
+          (drover-claude-code-ide--press 'right)))
+      (should (equal (drover-claude-code-ide-test-called 'ghostel-send-key) '(("left") ("right"))))
+      (should (equal (drover-claude-code-ide-test-called 'vterm-send-key) '(("<left>") ("<right>"))))
+      (should (equal (drover-claude-code-ide-test-called 'eat-term-send-string)
+                     '((eat-terminal "\e[D") (eat-terminal "\e[C")))))))
+
 (ert-deftest drover-claude-code-ide-test-press-backtab ()
   "Shift+Tab reaches each terminal as it takes it."
   (drover-claude-code-ide-test-with
@@ -2291,7 +2648,7 @@ are recorded, as `drover-claude-code-ide-test-typing' does."
                               drover-claude-code-ide-test-calls))
               (setq turn nil)
               (should-not (drover-claude-code-ide--options session))
-              (should (equal (drover-claude-code-ide--settable session) '(:agent :model)))))
+              (should (equal (drover-claude-code-ide--settable session) '(:agent :model :variant)))))
         (delete-file transcript)))))
 
 (ert-deftest drover-claude-code-ide-test-recap ()
