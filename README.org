@@ -1290,6 +1290,8 @@ Several pending notices go together, after the prompt, a blank line before each.
 
 A session that does not know its conversation yet keeps its notices until it does, then they go to the conversation, and from there as the table says: a Claude Code terminal before the CLI records its session, or an agent-shell shell before its agent started.  Drover looks again whenever a backend reports a change, whenever it looks at the session's notices, and when Emacs exits.  The terminals and shells end with Emacs, and drover numbers them anew after a restart, so a notice still waiting then is dropped, with a warning naming the session and the notice, rather than sent to another session.  The conversation's bound applies to the notices that join it.
 
+From Lisp, =(drover-notice-give SESSION TEXT CALLBACK)= gives a notice to a session of this host or of another; that session's host keeps it.  CALLBACK gets nil, or a line saying why the notice was not kept, for example because the other host is not connected.
+
 A front end that delivers notices itself tells drover so with =:notice= of =drover-register-backend=, as OpenCode's and Claude Code's backends do, and agent-shell's for a shell running Claude Code.
 
 *** The hooks of Claude Code

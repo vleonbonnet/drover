@@ -120,6 +120,7 @@ every display of sessions; this ranks them for drover's views."
   :type 'number
   :group 'drover)
 
+(declare-function drover-remote-notice-give "drover-remote-notice" (session text callback))
 (declare-function no-littering-expand-var-file-name "ext:no-littering" (file))
 (declare-function drover-dispatch-keys "drover-keys" (command))
 
@@ -8972,7 +8973,8 @@ in `drover-register-backend'), else with the next prompt drover sends
 SESSION, whoever sends it: it never goes alone, and nothing waits for
 it.  A SESSION not knowing its conversation yet keeps it until it does
 \(see `drover--notices-rekey').  Return its identifier.  The notices of
-a session of another host are its host's to keep: signal an error."
+a session of another host are its host's to keep: signal an error (see
+`drover-notice-give')."
   (when (or (drover-session-host session) (drover-backend-property session :remote))
     (error "The notices of %s are kept on its host" (drover-session-display-title session)))
   (let* ((key (drover--notices-key session))
@@ -8996,6 +8998,21 @@ a session of another host are its host's to keep: signal an error."
       (add-hook 'kill-emacs-hook #'drover--notices-rekey-waiting))
     (drover--notices-offer session)
     id))
+
+(defun drover-notice-give (session text callback)
+  "Tell SESSION, of this host or another, the notice TEXT.
+Its host keeps and gives it, as `drover-notice' does here.  Nothing is
+waited for: CALLBACK is called once, at once or later, with nil when the
+notice is kept, else with why it is not, a line."
+  (cond
+   ((not (or (drover-session-host session) (drover-backend-property session :remote)))
+    (funcall callback (condition-case err
+                          (progn (drover-notice session text) nil)
+                        (error (or (drover-bound-line (drover-error-message err)) "failed")))))
+   ((not (and (featurep 'drover-remote) (require 'drover-remote-notice nil t)))
+    (funcall callback (format "it runs on %s, and `drover-remote-mode' is off"
+                              (drover-host-label (drover-session-host session)))))
+   (t (drover-remote-notice-give session text callback))))
 
 (defun drover--notices-key (session)
   "Return the key of the notices of SESSION, the notices waiting moved there.

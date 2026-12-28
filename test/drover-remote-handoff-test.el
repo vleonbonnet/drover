@@ -725,6 +725,45 @@ the third, its peer, the request `handoff', once the prompt went."
       (should-not (drover-remote-handoff-test-notices))
       (should (equal (drover-remote-handoff-test-sessions) '(nil nil nil))))))
 
+(ert-deftest drover-remote-handoff-test-notice-given-there ()
+  "A notice given another host's session is kept there, once, and starts no turn."
+  (drover-remote-handoff-test-with nil
+    (let ((s0 (drover-remote-items-test-session))
+          (told 'waiting))
+      (drover-notice-give s0 "  The cache was emptied.\n" (lambda (why) (setq told why)))
+      (should (eq told 'waiting))
+      (should (drover-remote-test-wait (lambda () (not (eq told 'waiting)))))
+      (should-not told)
+      (should (equal (drover-remote-handoff-test-notices) '(("The cache was emptied." nil))))
+      (should-not (drover-remote-test-calls "send"))
+      (should-not (drover-notices-pending (drover--conversation-key s0)))
+      ;; Asked again after its stream ended, it is not given twice.
+      (dotimes (_ 2)
+        (should (equal (plist-get (car (drover-remote-items-test-ask
+                                        (list :op "notice" :id "viewer-n1" :key ["fake" "s1"] :text "Once.")))
+                                  :kept)
+                       t)))
+      (should (equal (drover-remote-handoff-test-notices "s1") '(("Once." nil))))
+      ;; Its host says why it keeps none.
+      (dolist (case '((["fake" "nobody"] "Lost." "no such session here")
+                      (["fake" "s1"] " \n" "an empty notice tells nothing")
+                      (["fake" "s1"] :false "an empty notice tells nothing")))
+        (pcase-let ((`(,key ,text ,why) case))
+          (should (equal (cadr (drover-remote-items-test-ask
+                                (list :op "notice" :id (format "viewer-%s" (random 1000000)) :key key :text text)))
+                         why)))))))
+
+(ert-deftest drover-remote-handoff-test-notice-read-access ()
+  "A host granted read access gives no notice there, asked or not."
+  (drover-remote-handoff-test-with '("DROVER_AGENT_ACCESS=read")
+    (let ((told nil))
+      (drover-notice-give (drover-remote-items-test-session) "Fact." (lambda (why) (setq told why)))
+      (should (equal told "agent grants this host read access"))
+      (should (string-match-p "has read access"
+                              (cadr (drover-remote-items-test-ask
+                                     (list :op "notice" :id "viewer-n2" :key ["fake" "s0"] :text "Fact.")))))
+      (should-not (drover-remote-handoff-test-notices)))))
+
 (ert-deftest drover-remote-handoff-test-session-of-an-item-given ()
   "An agent here gives an item of another host's list its session: named there by its link, its host told."
   (drover-remote-handoff-test-with nil

@@ -5115,6 +5115,21 @@ OPTION-KEYS), and one submitted calls its :then."
                                    :submit (lambda (_session text then _else) (push text sent) (funcall then)))
       (should (string-match-p "kept on its host" (cadr (should-error (drover-notice there "Fact.")))))
       (should-not (drover-notices-pending (drover--conversation-key there)))
+      ;; Given by its host alone, which the remote layer asks.
+      (let ((told nil))
+        (let ((features (remq 'drover-remote features)))
+          (drover-notice-give there "Fact." (lambda (why) (push why told))))
+        (should (string-match-p "`drover-remote-mode' is off" (car told)))
+        (should-not (drover-notices-pending (drover--conversation-key there)))
+        ;; One of this host gets it at once, or tells why not.
+        (drover-notice-give a "Given here." (lambda (why) (push why told)))
+        (should-not (car told))
+        (should (equal (drover-test-notice-texts a) '("Given here.")))
+        (drover-notice-give a "  " (lambda (why) (push why told)))
+        (should (equal (car told) "An empty notice tells nothing"))
+        (drover-notices-delivered (drover--conversation-key a)
+                                  (mapcar (lambda (notice) (plist-get notice :id))
+                                          (drover-notices-pending (drover--conversation-key a)))))
       ;; Its operations are the proxy's own.
       (let ((send (drover-backend-property 'remote:core :send)))
         (should (eq (drover-notice-carried send) send)))
