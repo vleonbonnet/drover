@@ -107,12 +107,49 @@ See `drover-task-refused-files'."
 
 ;;;; Finding headings
 
+(defconst drover-task-org--id-regexp "^[ \t]*:\\(ORIG_\\)?ID:[ \t]+\\(.*?\\)[ \t]*$"
+  "What a line giving a heading its ID or ORIG_ID matches, as Org reads one.")
+
+(defvar-local drover-task-org--ids nil
+  "The lines of this buffer giving IDs, as (TICK . TABLE), or nil.
+As they were at TICK, of `buffer-chars-modified-tick': TABLE maps
+\(ORIG . ID), ID in lower case and ORIG non-nil for an ORIG_ID, to
+their positions, in order.")
+
+(defun drover-task-org--ids ()
+  "Return the table of the lines giving IDs in the current buffer.
+See the variable `drover-task-org--ids'.  The buffer is read once for
+all the IDs looked for in it until it changes: most are looked for in
+buffers not holding them."
+  (let ((tick (buffer-chars-modified-tick)))
+    (unless (eql (car drover-task-org--ids) tick)
+      (let ((table (make-hash-table :test #'equal))
+            (case-fold-search t))
+        (org-with-wide-buffer
+         (goto-char (point-min))
+         (while (re-search-forward drover-task-org--id-regexp nil t)
+           (push (match-beginning 0)
+                 (gethash (cons (and (match-beginning 1) t) (downcase (match-string-no-properties 2))) table))))
+        (maphash (lambda (key positions) (puthash key (nreverse positions) table)) table)
+        (setq drover-task-org--ids (cons tick table))))
+    (cdr drover-task-org--ids)))
+
 (defun drover-task-org--position (id)
   "Return the position of the heading of ID in the current buffer, or nil.
-Its ID, else its ORIG_ID, the ID ejira replaced."
-  (org-with-wide-buffer
-   (or (org-find-property "ID" id)
-       (org-find-property "ORIG_ID" id))))
+Its ID, else its ORIG_ID, the ID ejira replaced.  A line giving ID
+counts in a property drawer only, as for `org-find-property', which
+reads the buffer at each call."
+  (let ((table (drover-task-org--ids))
+        (id (downcase id)))
+    (org-with-wide-buffer
+     (seq-some (lambda (orig)
+                 (seq-some (lambda (position)
+                             (goto-char position)
+                             (when (org-at-property-p)
+                               (org-back-to-heading-or-point-min t)
+                               (point)))
+                           (gethash (cons orig id) table)))
+               '(nil t)))))
 
 (defun drover-task-org--marker-in (buffer id)
   "Return a marker at the heading of ID in BUFFER, or nil."
