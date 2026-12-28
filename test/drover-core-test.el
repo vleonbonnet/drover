@@ -1285,6 +1285,206 @@ Deleted, it leaves its subagents at the top of trees of their own."
         (should-not (drover-index-parent '(records . "x/agent")))
         (should (equal (drover-index-parent '(records . "s2")) '(records . "s1")))))))
 
+(ert-deftest drover-test-index-holds-archived ()
+  "The archived sessions backends follow come from the index, no backend listed.
+A change of one costs its backend's :session for it alone, and is told."
+  (drover-test-with-index (list (drover-test-session "a" :engine 'fake :engine-id "x")
+                                (drover-test-session "b" :archived 5.0)
+                                (drover-test-session "c"))
+    (drover-test-with-state
+      (drover-archive-session (drover-find 'fake "a"))
+      (drover-changed-now)
+      (setq listed 0 asked nil)
+      (cl-flet ((archived () (mapcar (lambda (session)
+                                       (list (drover-session-id session) (drover-session-title session)))
+                                     (drover-archived-sessions))))
+        (should (equal (archived) '(("a" "Session a") ("b" "Session b"))))
+        ;; It comes after those that stayed.
+        (should (equal (mapcar #'drover-session-id (drover--live-sessions)) '("b" "c" "a")))
+        (should (equal (mapcar #'drover-session-id (drover-archived-live-sessions)) '("a")))
+        (setq drover-test-sessions (cons (drover-test-session "a" :engine 'fake :engine-id "x" :title "Renamed")
+                                         (cdr drover-test-sessions)))
+        (drover-backend-changed 'fake "a")
+        (drover-changed-now)
+        (should (equal changed '((fake . "a"))))
+        (should (equal (archived) '(("a" "Renamed") ("b" "Session b"))))
+        (should (equal (drover-test-index-ids (drover-index-sessions)) '("c")))
+        (should (equal asked '("a")))
+        (should (zerop listed))))))
+
+(ert-deftest drover-test-index-archived-elsewhere ()
+  "What another Emacs archives or restores, the index holds or lists."
+  (drover-test-with-index (list (drover-test-session "a" :engine 'fake :engine-id "x")
+                                (drover-test-session "b" :engine 'fake :engine-id "y"))
+    (drover-test-with-state
+      (cl-flet ((write (time &rest ids)
+                  ;; As another Emacs writes the file.
+                  (drover-write-data (drover-archive-file) "Sessions drover archived" drover--archive-version
+                                     :sessions (mapcar (lambda (id) (list (cons 'fake id) :time 5.0 :backend 'fake))
+                                                       ids))
+                  (set-file-times (drover-archive-file) (time-add nil time))
+                  ;; Whatever looks at the archive notes it.
+                  (drover-archived-sessions)
+                  (drover-changed-now))
+                (told () (list (mapcar #'drover-session-id (drover-sessions))
+                               (mapcar #'drover-session-id (drover-archived-sessions)))))
+        (drover-archived-sessions)
+        (write 10 "x")
+        (should (eq changed t))
+        (should (equal (told) '(("b") ("a"))))
+        (write 20 "y")
+        (should (equal (told) '(("a") ("b"))))
+        (write 30)
+        (should (equal (told) '(("a" "b") nil)))))))
+
+;; What the index lists and holds, by comparison with a full listing.
+
+(defun drover-test-index-told (index)
+  "Return what INDEX tells, sorted: its sessions, how each is archived, its parent.
+Several sessions listed of one conversation are each a right parent of
+its subagents, which views then find for themselves (see
+`drover-index-incremental-p'): no parent is told."
+  (let ((told nil))
+    (maphash (lambda (key record)
+               (push (list (format "%S" key) (drover-session-title record) 'listed
+                           (and (zerop (drover--index-shared index))
+                                (gethash key (drover--index-parents index))))
+                     told))
+             (drover--index-records index))
+    (maphash (lambda (key held)
+               (push (list (format "%S" key) (drover-session-title (cdr held)) 'held (car held)) told))
+             (drover--index-held index))
+    (sort told)))
+
+(defun drover-test-index-filed (index)
+  "Return the tables INDEX finds its sessions through, sorted.
+Without the subagents of each while several may be their parent, as
+`drover-test-index-told' says."
+  (mapcar (lambda (table)
+            (let ((entries nil))
+              (maphash (lambda (key keys)
+                         (push (cons (format "%S" key) (sort (mapcar (lambda (key) (format "%S" key)) keys)))
+                               entries))
+                       table)
+              (sort entries)))
+          (append (list (drover--index-engines index) (drover--index-held-engines index)
+                        (drover--index-claims index) (drover--index-engine-claims index))
+                  (and (zerop (drover--index-shared index))
+                       (list (drover--index-children index))))))
+
+(defun drover-test-index-sessions-told (sessions)
+  "Return the key, the title and the time archived of each of SESSIONS, sorted."
+  (sort (mapcar (lambda (session)
+                  (list (format "%S" (drover-session-key session)) (drover-session-title session)
+                        (drover-session-archived session)))
+                sessions)))
+
+(ert-deftest drover-test-index-archived-as-listed ()
+  "The index tells the sessions in use and those archived as listing every backend does.
+Over random changes, several at a time: sessions of two front ends and
+of a backend recording conversations come, go, change parent,
+conversation or title, are archived by their backend, and drover
+archives and restores conversations at any depth.  Views are told of every
+session whose listing changed."
+  (random "drover index archived")
+  (let ((records nil)
+        (others nil)
+        (count 0)
+        (seen nil)
+        (before nil)
+        (told nil)
+        (compared 0))
+    (drover-test-with-recorded records
+      (drover-test-with-state
+        (drover-test-register-simple
+         'other (lambda () others)
+         :session (lambda (id) (seq-find (lambda (session) (equal (drover-session-id session) id)) others)))
+        (cl-labels
+            ((chance (n) (zerop (random n)))
+             (title () (format "Title %d" (cl-incf count)))
+             (without (id sessions)
+               (seq-remove (lambda (session) (equal (drover-session-id session) id)) sessions))
+             (tell (backend id)
+               (if (chance 4) (drover-backend-changed backend) (drover-backend-changed backend id)))
+             (change-record ()
+               ;; A conversation, or a subagent of one without its own;
+               ;; parents have lower numbers, so that none form a cycle.
+               (let* ((n (random 12))
+                      (id (format "c%02d" n)))
+                 (setq records (without id records))
+                 (unless (chance 5)
+                   (push (drover-session-create
+                          :backend 'records :id id :title (title) :engine 'fake
+                          :engine-id (unless (memq n '(3 7 10)) id)
+                          :parent (unless (or (zerop n) (chance 3)) (format "c%02d" (random n)))
+                          :archived (and (chance 8) 5.0))
+                         records))
+                 (tell 'records id)))
+             (change-front-end (backend sessions)
+               ;; Return SESSIONS, of BACKEND, one of them changed.
+               (let* ((n (random 4))
+                      (id (format "t%d" n))
+                      (parent (and (> n 1) (chance 3) (format "t%d" (random 2)))))
+                 (tell backend id)
+                 (if (chance 4)
+                     (without id sessions)
+                   (cons (drover-session-create
+                          :backend backend :id id :title (title) :engine 'fake
+                          ;; Two front ends of one conversation agree on its parent.
+                          :engine-id (unless (or parent (chance 4)) (format "c%02d" (random 12)))
+                          :parent parent :archived (and (chance 10) 6.0))
+                         (without id sessions)))))
+             (archive ()
+               (when-let* ((sessions (seq-filter #'drover-archivable-p (drover-sessions))))
+                 (drover-archive-session (seq-random-elt sessions))))
+             (restore ()
+               (when-let* ((sessions (seq-filter #'drover--archive-entry (drover-archived-sessions))))
+                 (condition-case nil
+                     (drover-unarchive-session (seq-random-elt sessions))
+                   ;; No backend lists it any more.
+                   (user-error nil)))))
+          (dotimes (step 600)
+            (dotimes (_ (1+ (random 4)))
+              (pcase (random 10)
+                ((or 0 1 2 3) (change-record))
+                ((or 4 5) (setq drover-test-sessions (change-front-end 'fake drover-test-sessions)))
+                (6 (setq others (change-front-end 'other others)))
+                ((or 7 8) (archive))
+                (9 (restore))))
+            (drover-changed-now)
+            (let* ((index (drover-index))
+                   (built (let ((drover--activity-times (make-hash-table :test #'equal)))
+                            (drover--index-build))))
+              (should-not (drover--index-pending index))
+              (should-not (drover--index-unjudged index))
+              (should (equal (cons step (drover-test-index-told index))
+                             (cons step (drover-test-index-told built))))
+              (should (equal (cons step (drover-test-index-filed index))
+                             (cons step (drover-test-index-filed built))))
+              (should (= (drover--index-shared index) (drover--index-shared built)))
+              ;; Not while several sessions may be a parent: views then
+              ;; draw everything anew.
+              (setq told (and (zerop (drover--index-shared index)) (drover-test-index-told index)))
+              (when (and before told (listp changed))
+                (cl-incf compared)
+                (let ((keys (mapcar (lambda (key) (format "%S" key)) changed)))
+                  (dolist (entry (append (seq-difference before told) (seq-difference told before)))
+                    (when (eq (nth 2 entry) 'listed)
+                      (should (member (car entry) keys))))))
+              (setq before told)
+              (dolist (function '(drover-sessions drover-archived-sessions drover--live-sessions
+                                                  drover-archived-live-sessions))
+                (setq told (drover-test-index-sessions-told (funcall function)))
+                (should (equal (list step function told)
+                               (list step function
+                                     (let ((drover--index-busy t))
+                                       (drover-test-index-sessions-told (funcall function)))))))
+              (maphash (lambda (_ held) (cl-pushnew (and (consp (car held)) 'below) seen))
+                       (drover--index-held index)))))
+        (should (> compared 200))
+        ;; Both ways to be archived came up.
+        (should (equal (sort (mapcar #'symbol-name seen)) '("below" "nil")))))))
+
 (ert-deftest drover-test-format-age ()
   (should (equal (opencode-format-age nil) ""))
   (should (equal (opencode-format-age (- drover-test-now 42) drover-test-now) "42s"))
@@ -3281,6 +3481,7 @@ Its engine is `claude-code', its engine identifier \"conv-ID\"."
           (should (equal (mapcar #'drover-session-id (drover-known-sessions)) '("b" "unknown" "a")))
           ;; Its buffer gone, the record drover kept stands for it.
           (setq sessions (cdr sessions))
+          (drover-backend-changed 'shown "a")
           (let ((kept (car (drover-archived-sessions))))
             (should (equal (drover-session-key kept) '(shown . "conv-a")))
             (should (equal (drover-session-engine-key kept) '(claude-code . "conv-a")))
@@ -3310,9 +3511,11 @@ Its engine is `claude-code', its engine identifier \"conv-ID\"."
               (should (string-match-p "\\`Unarchived 1 session; failed for Shown a (Shown a stays archived"
                                       (car messages))))
             (should (equal (mapcar #'drover-session-key (drover-archived-sessions)) '((shown . "conv-a"))))
-            (should (equal (mapcar #'drover-session-id (drover-sessions)) '("b" "unknown")))
+            ;; Restored, it comes after those that stayed.
+            (should (equal (mapcar #'drover-session-id (drover-sessions)) '("unknown" "b")))
             ;; Open again, it is restored.
             (setq sessions (cons (drover-test-shown "a") sessions))
+            (drover-backend-changed 'shown "a")
             (drover-unarchive (car (drover-archived-sessions)))
             (should-not (drover-archived-sessions))
             (should-not (drover-archived-available-p))

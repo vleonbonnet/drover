@@ -2289,8 +2289,8 @@ The service's event fetches them again later; the registry tells first."
         ;; Restored: it leaves the archived sessions, and lists show it live.
         (registry "ses_a" nil)
         (drover-opencode--updated "ses_a")
-        (should (equal (archived) '("ses_b" "ses_c")))
         (should (memq 'opencode drover--changed-backends))
+        (should (equal (archived) '("ses_b" "ses_c")))
         (should (equal (mapcar #'drover-session-id (drover-known-sessions)) '("ses_live" "ses_a" "ses_b" "ses_c")))
         (should-not (drover-session-archived (drover-find 'opencode "ses_a")))
         ;; Several changes told at once.

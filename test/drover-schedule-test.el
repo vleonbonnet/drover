@@ -113,8 +113,8 @@ drawn.  Buffers of sessions BODY makes are killed."
   "Serve the fixture's session, of `claude-code', with PROPERTIES, and return it."
   (let ((session (apply #'drover-test-session "fixture"
                         (append properties (list :engine 'claude-code :engine-id "fixture-session")))))
-    (setq drover-test-sessions (cons session (seq-remove (lambda (other) (equal (drover-session-id other) "fixture"))
-                                                         drover-test-sessions)))
+    (drover-test-serve (cons session (seq-remove (lambda (other) (equal (drover-session-id other) "fixture"))
+                                                 drover-test-sessions)))
     session))
 
 (defun drover-schedule-test-buffer (&optional id)
@@ -1391,7 +1391,7 @@ One that cannot be restored is sent nothing and fails, saying why."
           (session (drover-schedule-test-session)))
       (drover-archive-session session)
       ;; No backend lists it any more, but drover's archive.
-      (setq drover-test-sessions nil)
+      (drover-test-serve nil)
       (drover-register-resumer 'claude-code 'fake
                                (lambda (_id _directory)
                                  (drover-schedule-test-session)
@@ -1417,6 +1417,7 @@ One that cannot be restored is sent nothing and fails, saying why."
         (drover-schedule--turn-check)
         (should (drover-schedule--turn-waiting-p job))
         (setf (drover-session-status session) 'idle)
+        (drover-backend-changed 'fake "fixture")
         (drover-schedule--turn-check)
         (should-not (drover-schedule--turn-waiting-p job))
         (should (gethash (plist-get job :id) (drover-schedule--timers)))))))

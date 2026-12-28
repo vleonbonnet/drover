@@ -3342,19 +3342,20 @@ record as recorded is not shown done for a reply the user saw there
         (drover-with-reporting "recorded seen"
           (funcall function engine-id))))))
 
-(defun drover--live-sessions ()
-  "Return the sessions every registered backend follows, as they report them.
-They are not merged, and those drover archived are among them; a
-conversation another backend follows is left out of those a backend
-lists as its engine records them (see `drover--unshadowed')."
+(defun drover--live-listing ()
+  "List every registered backend: return the sessions they follow.
+They are as the backends tell them, not merged, those archived among
+them; a conversation another backend follows is left out of those a
+backend lists as its engine records them (see `drover--unshadowed')."
   (drover--unshadowed (mapcan (lambda (entry) (drover--backend-sessions (cdr entry)))
                               drover--backends)))
 
 (defvar drover--index-busy nil
   "Non-nil while the index of sessions is made or takes changes in.
-`drover-sessions' then lists the backends rather than read the index,
-so that a backend asking for the sessions as drover asks for its own
-neither makes the index again nor reads it half changed.")
+`drover-sessions' and what tells the archived ones (see
+`drover--live-archived') then list the backends rather than read the
+index, so that a backend asking for the sessions as drover asks for its
+own neither makes the index again nor reads it half changed.")
 
 (defun drover-sessions ()
   "Return the sessions of every registered backend, as they reported them.
@@ -3378,7 +3379,7 @@ different backends with the same engine and engine identifier (see
 kept is that of the backend whose buffer for it the user selected last,
 else that of the backend registered first."
   (if drover--index-busy
-      (drover--merge-duplicates (drover--unarchived (drover--live-sessions)))
+      (drover--merge-duplicates (drover--unarchived (drover--live-listing)))
     (drover-index-sessions)))
 
 (autoload 'drover-changes-prefetch "drover-changes")
@@ -3501,43 +3502,41 @@ engine key to its record; the first record wins."
 ;; bindings below would be lexical where this file is compiled alone.
 (defvar drover--archive-checking)
 
-(defun drover-archived-sessions (&optional live)
+(defun drover-archived-sessions ()
   "Return the archived sessions lists show while `drover-show-archived' is set.
 They are those the backends' :archived functions fetched, those a
 backend reports among the sessions it follows with their ARCHIVED set,
 and the conversations drover archived itself: the record of a backend
-following one live, among LIVE, the sessions `drover--live-sessions'
-returns by default, else the record of a backend listing it among the
-older conversations its engine records, else the record drover kept of
-it, when its backend is still registered.  Each has its ARCHIVED set.
-The subagents going with a conversation drover archived come with it,
-live or among the older sessions those backends list (see
-`drover--archived-below'), their ARCHIVED set to when it was
-archived, so that lists show them under it.  Records of different
-backends showing one conversation are merged as `drover-sessions'
-merges them."
-  (let* ((drover--archive-checking (or drover--archive-checking t))
-         (live (or live (drover--live-sessions)))
-         (below (drover--archived-below live))
-         (followed (make-hash-table :test #'equal))
-         (own nil)
-         (subagents nil)
-         (taken (make-hash-table :test #'equal)))
-    (cl-flet ((take (sessions below)
-                ;; The subagents of SESSIONS going with an archived conversation.
-                (dolist (session sessions)
-                  (when-let* (((not (drover-session-archived session)))
-                              (key (drover-session-key session))
-                              ((not (gethash key taken)))
-                              (above (gethash key below)))
+following one live (see `drover--live-archived'), else the record of a
+backend listing it among the older conversations its engine records,
+else the record drover kept of it, when its backend is still
+registered.  Each has its ARCHIVED set.  The subagents going with a
+conversation drover archived come with it, live or among the older
+sessions those backends list (see `drover--archived-below'), their
+ARCHIVED set to when it was archived, so that lists show them under it.
+Records of different backends showing one conversation are merged as
+`drover-sessions' merges them."
+  (let ((drover--archive-checking (or drover--archive-checking t))
+        (followed (make-hash-table :test #'equal))
+        (own nil)
+        (subagents nil)
+        (native nil)
+        (taken (make-hash-table :test #'equal)))
+    (cl-flet ((take (session above)
+                ;; A subagent going with the conversation ABOVE.
+                (let ((key (drover-session-key session)))
+                  (unless (gethash key taken)
                     (puthash key t taken)
                     (push (drover--mark-archived session (drover--archive-lookup above)) subagents)))))
-      (dolist (session live)
-        (when-let* ((key (drover-session-engine-key session))
-                    ((drover--archive-entry session)))
-          (push (drover--mark-archived session) (gethash key followed))))
-      (when below
-        (take live below))
+      (pcase-dolist (`(,away . ,session) (drover--live-archived))
+        (cond ((drover--archive-entry session)
+               (push (drover--mark-archived session)
+                     (gethash (drover-session-engine-key session) followed)))
+              ((drover-session-archived session) (push session native))
+              ;; Restored in the file by another Emacs, it is told
+              ;; changed: see `drover--archive'.
+              ((and (consp away) (drover--archive-lookup away))
+               (take session away))))
       (let ((older 'unread))
         (pcase-dolist (`(,key . ,entry) (drover--archive))
           (if-let* ((records (gethash key followed)))
@@ -3546,14 +3545,15 @@ merges them."
               (let ((sessions (drover--recorded-history-sessions)))
                 (setq older (drover--recorded-history sessions))
                 (when-let* ((below (drover--archived-below sessions)))
-                  (take sessions below))))
+                  (dolist (session sessions)
+                    (when-let* (((not (drover-session-archived session)))
+                                (above (gethash (drover-session-key session) below)))
+                      (take session above))))))
             (if-let* ((recorded (gethash key older)))
                 (push (drover--mark-archived recorded) own)
               (when (assq (plist-get entry :backend) drover--backends)
                 (push (drover--archive-record key entry) own)))))))
-    (append (drover--merge-duplicates (append (nreverse own)
-                                              (nreverse subagents)
-                                              (seq-filter #'drover-session-archived live)))
+    (append (drover--merge-duplicates (nconc (nreverse own) (nreverse subagents) (nreverse native)))
             (mapcar (lambda (session)
                       (if (drover-session-archived session)
                           session
@@ -4061,31 +4061,36 @@ runs as for a change backends report, KEYS among the sessions changed."
 
 (cl-defstruct (drover--index (:constructor drover--index-make)
                              (:copier nil))
-  "The live sessions, kept current as backends report changes."
+  "The live sessions, kept current as backends report changes.
+Those listed are its records; those left out as archived it holds."
   ;; First, whatever the version: see `drover-layout-current-p'.
   (stamp (drover-layout 'drover--index 'drover-session)
          :documentation "The layouts of the types it was made of, as `drover-layout' tells them.")
   (records (make-hash-table :test #'equal)
            :documentation "Copies of the records listed, by key: unarchived, not merged.")
+  (held (make-hash-table :test #'equal)
+        :documentation "The live sessions left out as archived, by key, as (AWAY . RECORD).
+AWAY is what `drover--index-away' tells, RECORD a copy of the record.")
   (serials (make-hash-table :test #'equal)
-           :documentation "When each key was first listed, a number, for the listing order.")
+           :documentation "When each key came to be listed, or held, a number, for the listing order.")
   (serial 0 :documentation "The last serial number given.")
   (engines (make-hash-table :test #'equal)
            :documentation "Keys of the records of each engine key.")
+  (held-engines (make-hash-table :test #'equal)
+                :documentation "Keys of the sessions held of each engine key.")
   (shared 0 :documentation "How many engine keys have several records, to merge.")
   (parents (make-hash-table :test #'equal)
            :documentation "The key of the parent of each session that has one listed.")
   (children (make-hash-table :test #'equal)
             :documentation "The keys of the subagents of each session that has some.")
   (claims (make-hash-table :test #'equal)
-          :documentation "Keys of the sessions naming each (BACKEND . ID) their parent.")
+          :documentation "Keys of the sessions, listed or held, naming each (BACKEND . ID) their parent.")
   (engine-claims (make-hash-table :test #'equal)
-                 :documentation "Keys of the sessions whose parent may be each engine key.")
+                 :documentation "Keys of the sessions, listed or held, whose parent may be each engine key.")
   (pending nil :documentation "Engine keys whose followers changed, for recorded backends to look at again.
 See `drover--index-settle'.")
-  (withheld (make-hash-table :test #'equal)
-            :documentation "Subagents left out with each conversation drover archived.
-Their keys, by its engine key: see `drover--index-going'.")
+  (unjudged nil :documentation "Keys whose parents changed, to look for in the archive again.
+See `drover--index-judge'.")
   (cyclic nil :documentation "Non-nil when parents form a cycle.")
   (history-days drover-history-days
                 :documentation "The `drover-history-days' its records were aged by."))
@@ -4114,67 +4119,68 @@ index made again."
         (drover--schedule-changed)
         nil))))
 
-(defun drover--index-listed (index record)
-  "Return RECORD as `drover-sessions' lists it, a copy, or nil when it does not.
-It does not when archived, by its backend or by drover, nor when it
-goes with a conversation drover archived above it (see
-`drover--archived-above'), its parent looked for in INDEX, else asked
-of its backend: INDEX then notes it withheld (see
-`drover--index-going')."
-  (and record
-       (not (drover-session-archived record))
-       (not (drover--archive-entry record))
-       (if-let* ((above (drover--archived-above
-                         record (lambda (session) (drover--parent-record session index)))))
-           (progn (drover--index-withhold index (drover-session-key record) above)
-                  nil)
-         t)
-       (drover-copy-record record)))
+(defun drover--index-record (index key)
+  "Return the record of the session KEY in INDEX, listed or held, or nil."
+  (or (gethash key (drover--index-records index))
+      (cdr (gethash key (drover--index-held index)))))
 
-(defun drover--index-withhold (index key above)
-  "Note in INDEX that the session KEY is left out with the conversation ABOVE.
-ABOVE is the engine key of a conversation drover archived.  Restored or
-deleted, it brings KEY back (see `drover--index-going')."
-  (let* ((withheld (drover--index-withheld index))
-         (keys (gethash above withheld)))
-    (unless (member key keys)
-      (puthash above (cons key keys) withheld))))
+(defun drover--index-map (function index)
+  "Call FUNCTION with the key and the record of every session of INDEX.
+Those it lists, then those it holds."
+  (maphash function (drover--index-records index))
+  (maphash (lambda (key entry) (funcall function key (cdr entry))) (drover--index-held index)))
 
-(defun drover--index-going (index engine-key)
-  "Return the keys of the sessions going with the conversation ENGINE-KEY in INDEX.
-They are the subagents below it, at any depth, which INDEX lists, and
-which leave as drover archives the conversation, and those INDEX left
-out with it (see `drover--index-withhold'), which come back as drover
-restores it or as it is deleted; INDEX forgets those.  A subagent is
-found by its claim on its parent, whether or not INDEX lists the parent:
-by the parent's key, else through the subagent's engine."
-  (let ((records (drover--index-records index))
-        (claims (drover--index-claims index))
+(defun drover--index-ordered (index entries &optional record)
+  "Return ENTRIES, sessions of INDEX, in the order they came to be there.
+RECORD is a function returning the record of an entry, by default the
+entry itself.  ENTRIES are sorted in place."
+  (let ((serials (drover--index-serials index)))
+    (sort entries
+          :key (lambda (entry)
+                 (gethash (drover-session-key (if record (funcall record entry) entry)) serials))
+          :in-place t)))
+
+(defun drover--index-away (index record)
+  "Return how RECORD is archived, or nil when it is not: INDEX then lists it.
+It is t when its backend or drover archived it, else the engine key of
+the conversation drover archived it goes with (see
+`drover--archived-above'), its parents looked for in INDEX."
+  (or (drover-session-archived-p record)
+      (drover--archived-above record (lambda (session) (drover--index-parent-record session index)))))
+
+(defun drover--index-below (index keys)
+  "Return KEYS and those of the sessions below them in INDEX, at any depth.
+A subagent is found by its claim on its parent, whether INDEX lists
+either, holds it, or knows no such parent: by the parent's key, else
+through the subagent's engine."
+  (let ((claims (drover--index-claims index))
         (engine-claims (drover--index-engine-claims index))
-        (withheld (drover--index-withheld index))
         (seen (make-hash-table :test #'equal))
         (stack nil)
-        (going nil))
-    (cl-flet ((below (keys)
+        (below nil))
+    (cl-flet ((add (keys)
                 (dolist (key keys)
                   (unless (gethash key seen)
                     (puthash key t seen)
                     (push key stack)))))
-      (dolist (key (gethash engine-key (drover--index-engines index)))
-        (puthash key t seen))
-      (below (gethash engine-key engine-claims))
-      (dolist (key (gethash engine-key (drover--index-engines index)))
-        (below (gethash key claims)))
-      (below (gethash engine-key withheld))
-      (remhash engine-key withheld)
+      (add keys)
       (while stack
         (let* ((key (pop stack))
-               (record (gethash key records)))
-          (push key going)
-          (below (gethash key claims))
-          (when-let* ((child (and record (drover-session-engine-key record))))
-            (below (gethash child engine-claims))))))
-    (nreverse going)))
+               (record (drover--index-record index key)))
+          (push key below)
+          (add (gethash key claims))
+          (when-let* ((engine-key (and record (drover-session-engine-key record))))
+            (add (gethash engine-key engine-claims))))))
+    (nreverse below)))
+
+(defun drover--index-going (index engine-key)
+  "Return the keys of the sessions archiving the conversation ENGINE-KEY takes.
+They are those of INDEX showing it, and the subagents below it, at any
+depth: those INDEX lists leave as drover archives the conversation, and
+those it holds come back as drover restores it or as it is deleted."
+  (drover--index-below index (append (gethash engine-key (drover--index-engines index))
+                                     (gethash engine-key (drover--index-held-engines index))
+                                     (gethash engine-key (drover--index-engine-claims index)))))
 
 (defun drover--index-resolve (index key record)
   "Return the key of the listed parent of RECORD, of KEY, in INDEX, or nil.
@@ -4188,26 +4194,34 @@ through RECORD's engine."
                        (car (gethash (cons engine parent-id) (drover--index-engines index)))))))
       (and parent (not (equal parent key)) parent))))
 
-(defun drover--index-file (index key record)
+(defun drover--index-file (index key record &optional out)
   "File RECORD, of KEY, in INDEX's tables of engines and claims.
-With RECORD nil, take KEY's record out of them instead."
-  (let* ((filed (or record (gethash key (drover--index-records index))))
-         (engine-key (drover-session-engine-key filed))
-         (parent (drover-session-parent filed)))
-    (cl-flet ((file (table table-key)
-                (let ((keys (gethash table-key table)))
-                  (setq keys (if record (cons key keys) (delete key keys)))
-                  (if keys (puthash table-key keys table) (remhash table-key table))
-                  keys)))
-      (when engine-key
-        (let ((before (cdr (gethash engine-key (drover--index-engines index))))
-              (after (cdr (file (drover--index-engines index) engine-key))))
-          (cond ((and after (not before)) (cl-incf (drover--index-shared index)))
-                ((and before (not after)) (cl-decf (drover--index-shared index))))))
-      (when parent
-        (file (drover--index-claims index) (cons (drover-session-backend filed) parent))
-        (when-let* ((engine (drover-session-engine filed)))
-          (file (drover--index-engine-claims index) (cons engine parent)))))))
+With OUT non-nil, take it out of them instead."
+  (let ((engine-key (drover-session-engine-key record))
+        (parent (drover-session-parent record)))
+    (when engine-key
+      (let* ((engines (drover--index-engines index))
+             (before (cdr (gethash engine-key engines)))
+             (after (cdr (drover--index-file-key engines engine-key key out))))
+        (cond ((and after (not before)) (cl-incf (drover--index-shared index)))
+              ((and before (not after)) (cl-decf (drover--index-shared index))))))
+    (drover--index-claim index key record parent out)))
+
+(defun drover--index-file-key (table table-key key out)
+  "Add KEY to the keys TABLE holds of TABLE-KEY; with OUT non-nil, remove it.
+Return the keys left there."
+  (let* ((filed (gethash table-key table))
+         (keys (if out (delete key filed) (cons key filed))))
+    (if keys (puthash table-key keys table) (remhash table-key table))
+    keys))
+
+(defun drover--index-claim (index key record parent &optional out)
+  "File in INDEX that RECORD, of KEY, names PARENT, nil for none, its parent.
+With OUT non-nil, that it does no longer."
+  (when parent
+    (drover--index-file-key (drover--index-claims index) (cons (drover-session-backend record) parent) key out)
+    (when-let* ((engine (drover-session-engine record)))
+      (drover--index-file-key (drover--index-engine-claims index) (cons engine parent) key out))))
 
 (defun drover--index-link (index key parent)
   "Make PARENT the parent of KEY in INDEX, nil for none.
@@ -4244,17 +4258,14 @@ Return the keys whose place among the trees changed."
          (old (gethash key records))
          (moved nil))
     (when old
-      (drover--index-file index key nil))
+      (drover--index-file index key old t))
     (drover--note-activity key record)
     (if record
         (progn
           (puthash key record records)
-          (unless (gethash key (drover--index-serials index))
-            (puthash key (cl-incf (drover--index-serial index)) (drover--index-serials index)))
           (drover--index-file index key record)
           (drover--note-followed record))
-      (remhash key records)
-      (remhash key (drover--index-serials index)))
+      (remhash key records))
     ;; Sessions naming KEY their parent, directly or through its
     ;; engine, find it or lose it as it comes, goes or changes engine.
     (let ((claimants (and (or (not (eq (null old) (null record)))
@@ -4278,26 +4289,90 @@ Return the keys whose place among the trees changed."
     (unless record
       ;; Its subagents found it through their claims, now gone.
       (remhash key (drover--index-children index)))
-    ;; A conversation followed, or no longer, is listed by the backends
-    ;; recording it, or no longer: `drover--index-settle' looks again.
-    (unless (drover--recorded-p (car key))
-      (let ((before (and old (drover-session-engine-key old)))
-            (after (and record (drover-session-engine-key record))))
-        (unless (equal before after)
-          (dolist (engine-key (list before after))
-            (when (and engine-key (drover--recording-backends (car engine-key)))
-              (push engine-key (drover--index-pending index)))))))
     moved))
+
+(defun drover--index-hold (index key record away)
+  "Have INDEX hold RECORD, of KEY, archived as AWAY tells; nil for none.
+See `drover--index-away'."
+  (let* ((held (drover--index-held index))
+         (engines (drover--index-held-engines index))
+         (old (gethash key held)))
+    (unless (and (equal away (car old))
+                 (equal-including-properties record (cdr old)))
+      (cl-flet ((file (record out)
+                  (when-let* ((engine-key (drover-session-engine-key record)))
+                    (drover--index-file-key engines engine-key key out))
+                  (drover--index-claim index key record (drover-session-parent record) out)))
+        (when old
+          (file (cdr old) t))
+        (if (not record)
+            (remhash key held)
+          (puthash key (cons away (drover-copy-record record)) held)
+          (file record nil))))))
+
+(defun drover--index-place (index key record &optional reported)
+  "Take RECORD, what its backend tells of the session KEY, or nil, into INDEX.
+INDEX lists it, holds it when archived (see `drover--index-away'), or
+leaves it out, when a front end follows its conversation (see
+`drover--index-admit').  Return nil when what INDEX lists of KEY stays,
+unless REPORTED is non-nil, else (t . MOVED), MOVED the keys whose
+place among the trees changed."
+  (let* ((before (drover--index-record index key))
+         (old (gethash key (drover--index-records index)))
+         (record (drover--index-admit index record))
+         (away (and record (drover--index-away index record)))
+         (listed (and (not away) record))
+         (serials (drover--index-serials index))
+         (placed nil))
+    ;; Out of where it was first: both file its claims in the same tables.
+    (when listed
+      (drover--index-hold index key nil nil))
+    (when (or reported (not (equal-including-properties listed old)))
+      (setq placed (cons t (drover--index-put index key (and listed (drover-copy-record listed))))))
+    (unless listed
+      (drover--index-hold index key record away))
+    ;; Archived or restored, it comes after those that stayed.
+    (cond ((not record) (remhash key serials))
+          ((or (not (gethash key serials)) (not (eq (null old) (null listed))))
+           (puthash key (cl-incf (drover--index-serial index)) serials)))
+    (drover--index-note-placed index key before record)
+    placed))
+
+(defun drover--index-note-placed (index key before after)
+  "Note in INDEX what the session KEY going from BEFORE to AFTER may change.
+They are its records, listed or held, or nil."
+  (let ((engine-before (and before (drover-session-engine-key before)))
+        (engine-after (and after (drover-session-engine-key after))))
+    ;; A conversation followed, or no longer, is told by the backends
+    ;; recording it no longer, or again: `drover--index-settle' looks.
+    (unless (or (equal engine-before engine-after) (drover--recorded-p (car key)))
+      (dolist (engine-key (list engine-before engine-after))
+        (when (and engine-key (drover--recording-backends (car engine-key)))
+          (push engine-key (drover--index-pending index)))))
+    ;; The sessions below it find another conversation above them, or
+    ;; none: `drover--index-judge' looks.
+    (when (and (drover--archive)
+               (not (and before after
+                         (equal engine-before engine-after)
+                         (equal (drover-session-parent before) (drover-session-parent after)))))
+      (dolist (claimants (list (gethash key (drover--index-claims index))
+                               (and engine-before
+                                    (gethash engine-before (drover--index-engine-claims index)))
+                               (and engine-after
+                                    (gethash engine-after (drover--index-engine-claims index)))))
+        (dolist (claimant claimants)
+          (push claimant (drover--index-unjudged index)))))))
 
 (defun drover--index-followed-p (index engine-key)
   "Return non-nil when a front end follows the conversation ENGINE-KEY in INDEX.
 That is a backend not recording conversations (see :recorded in
-`drover-register-backend')."
-  (seq-some (lambda (key) (not (drover--recorded-p (car key))))
-            (gethash engine-key (drover--index-engines index))))
+`drover-register-backend'), its session listed or held."
+  (cl-flet ((follows (key) (not (drover--recorded-p (car key)))))
+    (or (seq-some #'follows (gethash engine-key (drover--index-engines index)))
+        (seq-some #'follows (gethash engine-key (drover--index-held-engines index))))))
 
 (defun drover--index-admit (index record)
-  "Return RECORD, as listed, unless a front end follows its conversation in INDEX.
+  "Return RECORD unless a front end follows its conversation in INDEX.
 Only the record of a backend listing conversations as their engine
 records them gives way (see :recorded in `drover-register-backend')."
   (and record
@@ -4307,43 +4382,65 @@ records them gives way (see :recorded in `drover-register-backend')."
 
 (defun drover--index-settle (index)
   "Look again at the conversations whose followers changed in INDEX.
-A backend recording one lists it once no other backend follows it, and
+A backend recording one tells it once no other backend follows it, and
 no longer while one does.  Return (CHANGED . MOVED), as
 `drover--index-relist' does."
   (let ((changed nil)
         (moved nil))
-    (while (drover--index-pending index)
-      (let ((engine-key (pop (drover--index-pending index))))
-        (dolist (backend (drover--recording-backends (car engine-key)))
-          (let* ((key (cons backend (cdr engine-key)))
-                 (properties (alist-get backend drover--backends))
-                 (record (drover--index-admit
-                          index (drover--index-listed
-                                 index (and (functionp (plist-get properties :session))
-                                            (drover--backend-session properties (cdr engine-key)))))))
-            (unless (equal-including-properties record (gethash key (drover--index-records index)))
-              (push key changed)
-              (setq moved (append (drover--index-put index key record) moved)))))))
+    (dolist (engine-key (delete-dups (cl-shiftf (drover--index-pending index) nil)))
+      (dolist (backend (drover--recording-backends (car engine-key)))
+        (let* ((key (cons backend (cdr engine-key)))
+               (properties (alist-get backend drover--backends))
+               (placed (drover--index-place
+                        index key (and (functionp (plist-get properties :session))
+                                       (drover--backend-session properties (cdr engine-key))))))
+          (when placed
+            (push key changed)
+            (setq moved (append (cdr placed) moved))))))
+    (cons changed moved)))
+
+(defun drover--index-judge (index)
+  "List or hold again the sessions below those whose parents changed in INDEX.
+A session that came, went, or changed its parent or its conversation
+may bring the subagents below it under a conversation drover archived,
+or out from under one.  Return (CHANGED . MOVED), as
+`drover--index-relist' does."
+  (let ((changed nil)
+        (moved nil))
+    (when-let* ((unjudged (cl-shiftf (drover--index-unjudged index) nil)))
+      (dolist (key (drover--index-below index unjudged))
+        (when-let* ((record (drover--index-record index key))
+                    ((not (equal (drover--index-away index record)
+                                 (car (gethash key (drover--index-held index))))))
+                    (placed (drover--index-place index key record)))
+          (push key changed)
+          (setq moved (append (cdr placed) moved)))))
     (cons changed moved)))
 
 (defun drover--index-build ()
   "Return a new index of the sessions `drover-sessions' lists, before merging.
-The times sessions sort by are noted anew, from those noted before,
-which a session listed again keeps while its activity stays near them."
-  (let ((drover--index-busy t)
-        (index (drover--index-make))
-        (times (make-hash-table :test #'equal))
-        (listed nil))
-    (dolist (record (drover--unarchived (drover--live-sessions) index))
+It holds those left out as archived.  The times sessions sort by are
+noted anew, from those noted before, which a session listed again keeps
+while its activity stays near them."
+  (let* ((drover--index-busy t)
+         (drover--archive-checking (or drover--archive-checking t))
+         (index (drover--index-make))
+         (times (make-hash-table :test #'equal))
+         (listed nil)
+         (sessions (drover--live-listing))
+         (below (drover--archived-below sessions)))
+    (dolist (record sessions)
       (let ((key (drover-session-key record)))
         ;; The first of several records of one key wins.
-        (unless (gethash key (drover--index-records index))
-          (puthash key (drover-copy-record record) (drover--index-records index))
+        (unless (drover--index-record index key)
           (puthash key (cl-incf (drover--index-serial index)) (drover--index-serials index))
-          (drover--index-file index key (gethash key (drover--index-records index)))
-          (drover--note-followed record)
-          (drover--note-activity key record times)
-          (push key listed))))
+          (if-let* ((away (drover--away record below)))
+              (drover--index-hold index key record away)
+            (puthash key (drover-copy-record record) (drover--index-records index))
+            (drover--index-file index key record)
+            (drover--note-followed record)
+            (drover--note-activity key record times)
+            (push key listed)))))
     (setq drover--activity-times times)
     (dolist (key listed)
       (drover--index-link index key (drover--index-resolve
@@ -4360,26 +4457,22 @@ backend no longer registered go."
   (let* ((properties (alist-get backend drover--backends))
          (fresh (make-hash-table :test #'equal))
          (order nil)
+         (gone nil)
          (changed nil)
          (moved nil))
-    (dolist (record (and properties (drover--unarchived (drover--backend-sessions properties) index)))
+    (dolist (record (and properties (drover--backend-sessions properties)))
       (let ((key (drover-session-key record)))
-        (unless (or (gethash key fresh) (not (drover--index-admit index record)))
+        (unless (gethash key fresh)
           (puthash key record fresh)
           (push key order))))
-    (let ((gone nil))
-      (maphash (lambda (key _)
-                 (when (and (eq (car key) backend) (not (gethash key fresh)))
-                   (push key gone)))
-               (drover--index-records index))
-      (dolist (key gone)
+    (drover--index-map (lambda (key _)
+                         (when (and (eq (car key) backend) (not (gethash key fresh)))
+                           (push key gone)))
+                       index)
+    (dolist (key (nconc gone (nreverse order)))
+      (when-let* ((placed (drover--index-place index key (gethash key fresh))))
         (push key changed)
-        (setq moved (append (drover--index-put index key nil) moved))))
-    (dolist (key (nreverse order))
-      (let ((record (gethash key fresh)))
-        (unless (equal-including-properties record (gethash key (drover--index-records index)))
-          (push key changed)
-          (setq moved (append (drover--index-put index key (drover-copy-record record)) moved)))))
+        (setq moved (append (cdr placed) moved))))
     (cons changed moved)))
 
 (defun drover--index-followers (index keys)
@@ -4404,6 +4497,7 @@ following a conversation of KEYS as recorded (see
 `drover--index-followers').  Return (CHANGED . MOVED), as
 `drover--index-relist' does, CHANGED in the order taken."
   (let ((drover--index-busy t)
+        (drover--archive-checking (or drover--archive-checking t))
         (relist (delete-dups (copy-sequence backends)))
         (changed nil)
         (moved nil))
@@ -4417,24 +4511,21 @@ following a conversation of KEYS as recorded (see
                    (push key changed))
           (pcase (if properties
                      (condition-case err
-                         (list (drover--index-admit
-                                index (drover--index-listed
-                                       index (drover--age-one
-                                              (car key) (cdr key)
-                                              (drover--bound-record (funcall function (cdr key)))))))
+                         (list (drover--age-one (car key) (cdr key)
+                                                (drover--bound-record (funcall function (cdr key)))))
                        ((debug error) (drover-report-failure "backend session" err) 'failed))
                    (list nil))
             ('failed (cl-pushnew (car key) relist))
             (`(,record)
              (push key changed)
-             (setq moved (append (drover--index-put index key record) moved)))))))
-    (dolist (backend relist)
-      (pcase-let ((`(,relisted . ,relinked) (drover--index-relist index backend)))
-        (setq changed (append relisted changed)
-              moved (append relinked moved))))
-    (pcase-let ((`(,settled . ,relinked) (drover--index-settle index)))
-      (setq changed (append settled changed)
-            moved (append relinked moved)))
+             (setq moved (append (cdr (drover--index-place index key record t)) moved)))))))
+    (cl-flet ((also (taken)
+                (setq changed (append (car taken) changed)
+                      moved (append (cdr taken) moved))))
+      (dolist (backend relist)
+        (also (drover--index-relist index backend)))
+      (also (drover--index-settle index))
+      (also (drover--index-judge index)))
     (cons (nreverse changed) moved)))
 
 (defun drover--index-changes (index changed moved)
@@ -4487,14 +4578,41 @@ while parents form a cycle."
 They come in the order the index first listed them, merged when
 records of several backends make one session."
   (let* ((index (drover-index))
-         (serials (drover--index-serials index))
          (sessions nil))
     (maphash (lambda (_ record) (push record sessions)) (drover--index-records index))
-    (setq sessions (sort sessions :key (lambda (record) (gethash (drover-session-key record) serials))
-                         :in-place t))
+    (setq sessions (drover--index-ordered index sessions))
     (if (> (drover--index-shared index) 0)
         (drover--merge-duplicates sessions)
       sessions)))
+
+(defun drover--live-sessions ()
+  "Return the sessions every registered backend follows, as they reported them.
+They are those `drover--live-listing' lists, from the index, which lists
+or holds each (see `drover--index-place')."
+  (if drover--index-busy
+      (drover--live-listing)
+    (let ((index (drover-index))
+          (sessions nil))
+      (drover--index-map (lambda (_ record) (push record sessions)) index)
+      (drover--index-ordered index sessions))))
+
+(defun drover--live-archived ()
+  "Return the archived sessions among `drover--live-sessions', as (AWAY . RECORD).
+AWAY tells how each is archived (see `drover--away').  They come from
+the index, which holds them: every change of a session had each backend
+list its sessions again, only to find these."
+  (if (not drover--index-busy)
+      (let ((index (drover-index))
+            (held nil))
+        (maphash (lambda (_ entry) (push entry held)) (drover--index-held index))
+        (drover--index-ordered index held #'cdr))
+    (let* ((drover--archive-checking (or drover--archive-checking t))
+           (live (drover--live-listing))
+           (below (drover--archived-below live)))
+      (seq-keep (lambda (session)
+                  (when-let* ((away (drover--away session below)))
+                    (cons away session)))
+                live))))
 
 (defun drover--listed-sessions ()
   "Return the live sessions lists draw, in the order they take them.
@@ -4601,18 +4719,19 @@ records are.  A session of another host is never looked at: its
 directory is on that host, whose drover reports its branch."
   (let ((branches (make-hash-table :test #'equal))
         (keys nil))
-    (maphash (lambda (key record)
-               (when (and (eq (car key) backend)
-                          (not (drover-session-host record)))
-                 (when-let* ((directory (drover-session-directory record)))
-                   (let ((branch (with-memoization (gethash directory branches)
-                                   (let ((branch (ignore-errors (drover-git-branch directory))))
-                                     (if (drover--unbounded-line-p branch)
-                                         (drover-bound-line branch)
-                                       branch)))))
-                     (unless (equal branch (drover-session-branch record))
-                       (push key keys))))))
-             (drover--index-records index))
+    (drover--index-map
+     (lambda (key record)
+       (when (and (eq (car key) backend)
+                  (not (drover-session-host record)))
+         (when-let* ((directory (drover-session-directory record)))
+           (let ((branch (with-memoization (gethash directory branches)
+                           (let ((branch (ignore-errors (drover-git-branch directory))))
+                             (if (drover--unbounded-line-p branch)
+                                 (drover-bound-line branch)
+                               branch)))))
+             (unless (equal branch (drover-session-branch record))
+               (push key keys))))))
+     index)
     keys))
 
 (defun drover-index-refresh (&optional full)
@@ -4630,8 +4749,8 @@ something changed."
           (relist nil))
       (dolist (backend (delete-dups (append (drover-backends)
                                             (let ((backends nil))
-                                              (maphash (lambda (key _) (push (car key) backends))
-                                                       (drover--index-records drover--index))
+                                              (drover--index-map
+                                               (lambda (key _) (push (car key) backends)) drover--index)
                                               backends))))
         (let ((properties (alist-get backend drover--backends)))
           (if (and (not full)
@@ -4749,7 +4868,7 @@ whichever of them is reported first."
       (if (gethash parent table)
           (setq aged t)
         (let ((record (and drover--index
-                           (gethash (cons backend parent) (drover--index-records drover--index)))))
+                           (drover--index-record drover--index (cons backend parent)))))
           (setq parent (and record (drover-session-parent record)))
           (when (and record (not parent))
             (setq aged (drover--aged-p record cutoff))))))
@@ -4810,13 +4929,14 @@ Their backends' records go aside as reported (see `drover--age-one')."
                 (index drover--index))
       (let ((keys nil))
         ;; Every key first: asking the index anything brings it up to date.
-        (maphash (lambda (key record)
-                   (when (if-let* ((parent (drover-session-parent record)))
-                             ;; Its subagents go with it.
-                             (drover--parent-aged-p (car key) parent cutoff (drover--aged-table (car key)))
-                           (drover--aged-p record cutoff))
-                     (push key keys)))
-                 (drover--index-records index))
+        (drover--index-map (lambda (key record)
+                             (when (if-let* ((parent (drover-session-parent record)))
+                                       ;; Its subagents go with it.
+                                       (drover--parent-aged-p (car key) parent cutoff
+                                                              (drover--aged-table (car key)))
+                                     (drover--aged-p record cutoff))
+                               (push key keys)))
+                           index)
         (dolist (key keys)
           (drover-backend-changed (car key) (cdr key)))))))
 
@@ -5459,12 +5579,18 @@ and ignored."
        nil))))
 
 (defun drover--archive ()
-  "Return the conversations drover archived, reading the file when it changed."
+  "Return the conversations drover archived, reading the file when it changed.
+Read again, as another Emacs archived or restored some, every session
+is reported changed: the index lists or holds each as the file told
+before."
   (unless (or drover--archive-unwritten (eq drover--archive-checking 'checked))
-    (let ((stamp (file-attribute-modification-time (file-attributes (drover-archive-file)))))
-      (unless (equal stamp drover--archive-stamp)
+    (let ((stamp (file-attribute-modification-time (file-attributes (drover-archive-file))))
+          (before drover--archive-stamp))
+      (unless (equal stamp before)
         (setq drover--archive (drover--archive-read)
-              drover--archive-stamp stamp)))
+              drover--archive-stamp stamp)
+        (unless (eq before 'unread)
+          (drover-backend-changed))))
     (when drover--archive-checking
       (setq drover--archive-checking 'checked)))
   drover--archive)
@@ -5566,35 +5692,37 @@ its parent's.  A cycle of parents ends the search."
       found)))
 
 (defun drover--index-parent-record (session index)
-  "Return the record of SESSION's parent in INDEX, or nil.
-The parent is found as `drover-tree' finds it (see
-`drover--index-resolve')."
-  (when-let* ((parent (drover--index-resolve index (drover-session-key session) session)))
-    (gethash parent (drover--index-records index))))
-
-(defun drover--parent-record (session &optional index)
-  "Return the record of SESSION's parent, or nil.
-It is looked for in INDEX, by default the index of the live sessions
-when there is one of this version of drover, else asked of SESSION's
-backend, through its :session, which finds a parent left out of the
-sessions in use, archived, or never listed."
+  "Return the record of SESSION's parent in INDEX, listed or held, or nil.
+The parent is found as `drover-tree' finds it: by SESSION's backend,
+else through SESSION's engine."
   (when-let* ((parent (drover-session-parent session)))
-    (or (when-let* ((index (or index
-                               (and drover--index
-                                    (drover-layout-current-p drover--index 'drover--index)
-                                    drover--index))))
-          (drover--index-parent-record session index))
+    (or (drover--index-record index (cons (drover-session-backend session) parent))
+        (when-let* ((engine (drover-session-engine session))
+                    (engine-key (cons engine parent))
+                    (key (car (or (gethash engine-key (drover--index-engines index))
+                                  (gethash engine-key (drover--index-held-engines index))))))
+          (drover--index-record index key)))))
+
+(defun drover--parent-record (session)
+  "Return the record of SESSION's parent, or nil.
+It is looked for in the index of the live sessions, among those listed
+and those left out as archived, when there is one of this version of
+drover, else asked of SESSION's backend, through its :session."
+  (when-let* ((parent (drover-session-parent session)))
+    (or (and drover--index
+             (drover-layout-current-p drover--index 'drover--index)
+             (drover--index-parent-record session drover--index))
         (when-let* ((properties (alist-get (drover-session-backend session) drover--backends))
                     ((functionp (plist-get properties :session))))
           (drover--backend-session properties parent)))))
 
-(defun drover--archived-below (sessions &optional index)
+(defun drover--archived-below (sessions)
   "Return the sessions of SESSIONS going with a conversation drover archived.
 The value is a hash table mapping the key of each subagent going with
 one (see `drover--archived-above') to the engine key of that
 conversation, or nil when none does.  A parent is found among SESSIONS
 as `drover-tree' finds it, by the backend of the subagent naming it,
-else through its engine, else in INDEX, when given."
+else through its engine."
   (when (and (drover--archive) (seq-some #'drover-session-parent sessions))
     (let* ((size (length sessions))
            (by-key (make-hash-table :test #'equal :size size))
@@ -5603,8 +5731,7 @@ else through its engine, else in INDEX, when given."
                         (let ((parent (drover-session-parent session)))
                           (or (gethash (cons (drover-session-backend session) parent) by-key)
                               (when-let* ((engine (drover-session-engine session)))
-                                (gethash (cons engine parent) by-engine))
-                              (and index (drover--index-parent-record session index))))))
+                                (gethash (cons engine parent) by-engine))))))
            (below nil))
       (dolist (session sessions)
         (puthash (drover-session-key session) session by-key)
@@ -5618,26 +5745,24 @@ else through its engine, else in INDEX, when given."
           (puthash (drover-session-key session) above below)))
       below)))
 
-(defun drover--unarchived (sessions &optional index)
+(defun drover--away (session below)
+  "Return how SESSION is archived, or nil when it is not.
+It is t when its backend or drover archived it, else the engine key of
+the conversation drover archived it goes with, as BELOW, of
+`drover--archived-below', tells it."
+  (or (drover-session-archived-p session)
+      (and below (gethash (drover-session-key session) below))))
+
+(defun drover--unarchived (sessions)
   "Return SESSIONS but those archived: by their backend, or by drover.
 A backend reports its archived sessions through :archived, not among
 the sessions it follows; a record telling it is archived is left out
 all the same.  A subagent going with a conversation drover archived is
-left out with it (see `drover--archived-below'), INDEX, when given,
-noting it withheld (see `drover--index-withhold').  The archive's file
-is looked at once."
-  (let ((drover--archive-checking (or drover--archive-checking t)))
-    (if (drover--archive)
-        (let ((below (drover--archived-below sessions index)))
-          (when (and below index)
-            (maphash (lambda (key above) (drover--index-withhold index key above)) below))
-          (seq-remove (lambda (session)
-                        (or (drover-session-archived session)
-                            (when-let* ((key (drover-session-engine-key session)))
-                              (drover--archive-lookup key))
-                            (and below (gethash (drover-session-key session) below))))
-                      sessions))
-      (seq-remove #'drover-session-archived sessions))))
+left out with it (see `drover--archived-below').  The archive's file is
+looked at once."
+  (let* ((drover--archive-checking (or drover--archive-checking t))
+         (below (drover--archived-below sessions)))
+    (seq-remove (lambda (session) (drover--away session below)) sessions)))
 
 (defun drover--mark-archived (session &optional entry)
   "Return SESSION, or a copy with its ARCHIVED set when drover archived it.
@@ -5740,11 +5865,11 @@ session of another host is wrapped up by its host, when it offers to
   "Report that drover archived or restored the conversation of SESSION.
 Its backend lists its sessions anew; the backends recording the
 conversation (see :recorded in `drover-register-backend') look at it
-alone, and the backends of the subagents going with it at those alone:
-the index holds those leaving as it is archived, and those it left out
-with it, which come back as it is restored or deleted (see
-`drover--index-going').  Without an index, views draw everything anew
-from what backends list."
+alone, and so do, at their own session, the other backends showing it
+and those of the subagents going with it: the index lists those leaving
+as it is archived, and holds those coming back as it is restored or
+deleted (see `drover--index-going').  Without an index, views draw
+everything anew from what backends list."
   (drover-backend-changed (drover-session-backend session))
   (when-let* ((key (drover-session-engine-key session)))
     (dolist (backend (drover--recording-backends (car key)))
@@ -5951,8 +6076,8 @@ of a backend following the conversation live, else of one listing what
 its engine records, else the record drover kept of it, when its backend
 is still registered.  Nil when drover did not archive it."
   (when-let* ((entry (drover--archive-lookup key)))
-    (or (seq-find (lambda (session) (equal (drover-session-engine-key session) key))
-                  (drover--live-sessions))
+    (or (cdr (seq-find (pcase-lambda (`(,_ . ,session)) (equal (drover-session-engine-key session) key))
+                       (drover--live-archived)))
         (and (drover--recording-backends (car key))
              (gethash key (drover--recorded-history)))
         (and (assq (plist-get entry :backend) drover--backends)
@@ -5967,10 +6092,9 @@ different backends showing one conversation are merged as
   (let ((drover--archive-checking (or drover--archive-checking t)))
     (when (drover--archive)
       (drover--merge-duplicates
-       (seq-filter (lambda (session)
-                     (when-let* ((key (drover-session-engine-key session)))
-                       (drover--archive-lookup key)))
-                   (drover--live-sessions))))))
+       (seq-keep (pcase-lambda (`(,_ . ,session))
+                   (and (drover--archive-entry session) session))
+                 (drover--live-archived))))))
 
 (defun drover-archived-left (backend id)
   "Forget the record of session ID of BACKEND fetched as archived: it left.
