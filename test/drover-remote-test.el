@@ -1896,6 +1896,74 @@ Its host lists it no longer live, and serves it with its older sessions."
                                                                             (drover-session-title session)))))
       (should (>= (plist-get (drover-remote-test-stats) :snapshots) 2)))))
 
+;;;;; Nothing sent twice
+
+(defmacro drover-remote-test-counting (&rest body)
+  "Run BODY with `taken' the identifiers of the sessions peers sent, newest first."
+  (declare (indent 0) (debug t))
+  `(let* ((taken nil)
+          (note (lambda (data &rest _) (push (aref (plist-get data :k) 1) taken))))
+     (advice-add 'drover-remote-decode-record :before note)
+     (unwind-protect (progn ,@body)
+       (advice-remove 'drover-remote-decode-record note))))
+
+(ert-deftest drover-remote-test-restart-sends-differences ()
+  "A peer restarting its remote layer sends again only the sessions that changed."
+  (drover-remote-test-with nil
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (drover-remote-test-command "sessions" :n 40)
+    (drover-remote-test-synced 40)
+    (let* ((peer (drover-remote--peer "agent"))
+           (epoch (drover-remote--peer-epoch peer)))
+      (drover-remote-test-counting
+        (drover-remote-test-command "restart")
+        (drover-remote-test-wait (lambda () (not (equal (drover-remote--peer-epoch peer) epoch))))
+        (drover-remote-test-synced 40)
+        (should (equal taken nil))))))
+
+(ert-deftest drover-remote-test-archived-sends-differences ()
+  "Archived sessions fetched again, on a new connection or not, go only when they changed."
+  (drover-remote-test-with nil
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-synced 2)
+    (should (drover-remote-test-archived "gone1"))
+    (let ((peer (drover-remote--peer "agent")))
+      (cl-flet ((fetched () (drover-remote-test-wait (lambda () (not (drover-fetch-pending-p))))))
+        (fetched)
+        (drover-remote-test-counting
+          (drover-keep-fetched '(archived))
+          (fetched)
+          (spyglass-connection-drop-stream (drover-remote--peer-dialed peer))
+          (drover-remote-test-wait (lambda () (eq (drover-remote--peer-state peer) 'open)))
+          (drover-remote-test-synced 2 (lambda (session) (not (drover-session-stale session))))
+          (fetched)
+          (should (drover-remote-test-archived "gone1"))
+          (fetched)
+          (should (equal taken nil)))))))
+
+(ert-deftest drover-remote-test-cut-snapshot-goes-on ()
+  "A snapshot cut by its stream ending goes on from what had come."
+  (drover-remote-test-with nil
+    (let ((drover-remote-batch 10))
+      (drover-remote-test-connect (drover-remote-test-start-agent dir))
+      (let ((peer (drover-remote--peer "agent"))
+            (cut nil))
+        (drover-remote-test-counting
+          (let ((stop (lambda (&rest _)
+                        (when (and (not cut) (length> taken 250))
+                          (setq cut t)
+                          (run-at-time 0 nil #'spyglass-connection-drop-stream
+                                       (drover-remote--peer-dialed peer))))))
+            (advice-add 'drover-remote-decode-record :after stop)
+            (unwind-protect
+                (progn
+                  (drover-remote-test-command "sessions" :n 1000)
+                  (drover-remote-test-synced 1000))
+              (advice-remove 'drover-remote-decode-record stop)))
+          (should cut)
+          (should (length= taken (length (seq-uniq taken)))))))))
+
 (ert-deftest drover-remote-test-both-dial ()
   "When both hosts dial, both keep the connection dialed by the host whose name sorts first."
   (dolist (me '("viewer" "aaa"))
