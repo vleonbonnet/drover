@@ -1019,6 +1019,8 @@ A list waits for no review.  It did at first: an agent asked for one with the ar
 
 The two prompts are scheduled prompts (see [[*Scheduled prompts][Scheduled prompts]]): the queue lists them, they survive a restart of Emacs, and they go out of every window.  The first goes once the session's running turn ended, at once when no turn runs.  A session of another host has its host keep and send them.
 
+The drover app has it too: tap Threads+Turns on a session's card, or in its Items tab. The session's host then sends its own =drover-items-work-through-prompts=, whatever the phone does next, and the app names them.
+
 Once the prompts are queued, here or by the session's host, the session has its turn, as a prompt you send gives it: auto-bury puts its buffer away (see [[*Session keys][Session keys]]), and the side list stays.  A session that waits for your answer, or whose subagent does, keeps its buffer: the prompts wait behind the request, which stays in sight.
 
 ** Quoting items
