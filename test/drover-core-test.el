@@ -4440,6 +4440,28 @@ of the fixture's, `volume', told by its name as /Volumes/Share is."
           (answer (list :exit 0 :output (prin1-to-string (list repo :branch "two"))))
           (should (equal (drover-git-branch repo) "two")))))))
 
+(ert-deftest drover-test-git-branch-other-version ()
+  "What another version of drover read, kept as it reloads, is read anew."
+  (drover-test-with-far-repository
+    (let ((near (expand-file-name "near/" root))
+          (old (vector "old" "/gone/HEAD" nil 0 (float-time) repo))
+          (results nil))
+      (cl-letf (((symbol-function 'drover-command-run)
+                 (lambda (_name command callback &rest _) (push (cons command callback) results))))
+        (rename-file (directory-file-name repo) (directory-file-name near))
+        (dolist (name (list near (directory-file-name near) repo))
+          (puthash name old drover--git-heads))
+        (should (equal (drover-git-branch near) "one"))
+        (should (equal (drover-git-branch (directory-file-name near)) "one"))
+        (should (equal (drover-git-directory-cached near) (expand-file-name ".git/" near)))
+        ;; Those it was about to read, or was reading, are left out.
+        (setq drover--git-far-due (list old))
+        (should-not (drover-git-branch repo))
+        (should (drover-test-far-wait (lambda () results)))
+        (should (equal (cdr (read (car (last (caar results))))) (list repo)))
+        (drover--git-far-read (list old) (list :exit 0 :output (prin1-to-string (list repo :branch "two"))))
+        (should (equal (aref old 0) "old"))))))
+
 (ert-deftest drover-test-other-volume ()
   "A share, another drive or a mounted volume is told by its name."
   (cl-letf (((symbol-function 'file-symlink-p) #'ignore))
