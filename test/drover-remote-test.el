@@ -3752,6 +3752,46 @@ See `drover-remote-test-opened'."
         (should (equal (drover-remote-test-mirrors-of "s1") (list mirror)))
         (kill-buffer mirror)))))
 
+(ert-deftest drover-remote-test-mirror-asked-again-once-reconnected ()
+  "A mirror whose every attempt to open anew failed is asked for again on the next connection."
+  (skip-unless (drover-remote-test--ptys-p))
+  (drover-remote-test-with nil
+    (drover-remote-test-start-full dir)
+    (drover-remote-test-command "sessions" :n 2)
+    (drover-remote-test-command "terminal" :id "s1")
+    (drover-remote-test-synced 2)
+    (save-window-excursion
+      (let* ((mirror (drover-remote-test-open "s1"))
+             (request (symbol-function 'drover-remote--request))
+             (silent t)
+             (asked 0)
+             (drover-remote--reopen-delays '(0.05 0.05 0.05)))
+        (drover-remote-test-live mirror)
+        (cl-letf (((symbol-function 'drover-remote--request)
+                   (lambda (peer message callback &rest rest)
+                     (if (not (and silent (equal (plist-get message :op) "mirror")))
+                         (apply request peer message callback rest)
+                       (cl-incf asked)
+                       (funcall callback nil "no answer in time")))))
+          (drover-remote-test-command "unshare" :id "drover/fake/s1")
+          (drover-remote-test-wait
+           (lambda () (string-search "did not share its terminal again"
+                                     (or (spyglass-mirror-closed-reason mirror) "")))
+           5)
+          (should (= asked 3))
+          ;; It gave up: nothing more is asked on this connection.
+          (drover-remote-test-settle 0.5)
+          (should (= asked 3))
+          (should (eq (spyglass-mirror-state mirror) 'closed))
+          (setq silent nil)
+          (spyglass-connection-drop-stream
+           (drover-remote--peer-connection (drover-remote--peer "agent")))
+          (drover-remote-test-wait (lambda () (eq (spyglass-mirror-state mirror) 'live)) 10)
+          (drover-remote-test-live mirror)
+          (drover-remote-test-types mirror "connected again")
+          (should (equal (drover-remote-test-mirrors-of "s1") (list mirror))))
+        (kill-buffer mirror)))))
+
 (ert-deftest drover-remote-test-mirror-duplicates-closed ()
   "A second mirror buffer of a session, closed, left by a remote layer before this one, goes; the live one stays."
   (skip-unless (drover-remote-test--ptys-p))
