@@ -248,7 +248,9 @@ directory."
                      (when value
                        (setf (nth 4 value) (time-add (nth 4 value) (cl-incf reads))))
                      value))))
-        (should-not (file-equal-p project project))
+        ;; Emacs 32 looks no further than equal names.
+        (when (< emacs-major-version 32)
+          (should-not (file-equal-p project project)))
         (should (drover-claude-code--same-directory-p project project))))))
 
 (ert-deftest drover-claude-code-test-registry-policy ()
