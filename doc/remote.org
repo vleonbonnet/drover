@@ -1654,7 +1654,7 @@ The holder found takes the task's writes one at a time as requests =task-write=,
 
 ** The Emacs of a phone
 
-=drover-remote-mode= runs in an Emacs with no backend and no front end: it dials its hosts through SSH, =:program= naming the phone's client (=~/../lib/libssh.so= on Android, which =make-process= resolves as it resolves any program, =~= expanded), loads neither the list nor notifications, serves no session, and subscribes to the hosts as any peer.  It answers =heading= and =task-write= by loading =drover-task= then, writing as any host writes on its headings.  =drover-remote-viewer= has it tell =viewer=: the hosts never subscribe to it nor list it, and still deliver it their writes.  =drover-transcript-engines= nil leaves it no backend of the conversations engines recorded.  The hosts need no property of their own for it; =:viewer= there does as well.
+=drover-remote-mode= runs in an Emacs with no backend and no front end: it dials its hosts through SSH, =:program= naming the phone's client (=~/../lib/libssh.so= on Android, which =make-process= resolves as it resolves any program, =~= expanded), loads neither the list nor notifications, and no package but opencode.el and Spyglass, serves no session, and subscribes to the hosts as any peer.  It answers =heading= and =task-write= by loading =drover-task= then, writing as any host writes on its headings.  =drover-remote-viewer= has it tell =viewer=: the hosts never subscribe to it nor list it, and still deliver it their writes.  =drover-transcript-engines= nil leaves it no backend of the conversations engines recorded.  The hosts need no property of their own for it; =:viewer= there does as well.
 
 ** Tests
 

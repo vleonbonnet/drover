@@ -75,6 +75,7 @@
 (require 'magit-section)
 (require 'drover-core)
 (require 'drover-ui)
+(require 'drover-sections)
 (require 'drover-links)
 (require 'drover-list)
 (require 'drover-task)

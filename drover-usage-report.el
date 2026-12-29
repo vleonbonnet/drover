@@ -38,6 +38,7 @@
 (require 'transient)
 (require 'drover-core)
 (require 'drover-ui)
+(require 'drover-sections)
 (require 'global-status)
 (require 'drover-keys)
 (require 'drover-usage)

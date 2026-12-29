@@ -62,6 +62,7 @@
 (require 'drover-core)
 (require 'drover-model)
 (require 'drover-ui)
+(require 'drover-sections)
 (require 'drover-command)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.

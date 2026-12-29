@@ -35,9 +35,6 @@
 (require 'drover-core)
 (require 'face-remap)
 (require 'opencode-look)
-(require 'eieio)
-;; The slots of Magit's sections; the buffers drawing them load it.
-(eval-when-compile (require 'magit-section))
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 21))
@@ -555,42 +552,6 @@ default.  Return nil when FILTER lists every session."
                                    (and search (format "\"%s\"" search))
                                    (and hosts (drover-filter-hosts-label hosts))))
                    ", ")))))
-
-;;;; Sections drawn anew
-
-(defvar magit-root-section)
-(declare-function magit-map-sections "magit-section" (function &optional section))
-
-(defconst drover--magit-section-memory
-  '(magit-section-pre-command-section
-    magit-section-highlight-overlays magit-section-selection-overlays
-    magit-section-highlighted-sections magit-section-focused-sections
-    magit--context-menu-section magit--ellipses-sections magit-section--opened-sections)
-  "The variables where Magit keeps sections of a buffer, or overlays on them.
-The last two hold the ellipses it painted and the sections Isearch
-opened.")
-
-(defun drover-forget-sections ()
-  "Have Magit forget the sections of the current buffer, before it is erased.
-Their markers are detached: those of sections no longer drawn stay in
-the buffer until collected, and each insertion moves every one, so that
-a buffer drawn again and again was drawn slower each time.  Magit
-forgets the sections it had highlighted or opened, whose positions are
-gone."
-  (dolist (variable drover--magit-section-memory)
-    (when (boundp variable)
-      (set variable nil)))
-  (when magit-root-section
-    (let ((markers nil))
-      (magit-map-sections
-       (lambda (section)
-         (dolist (position (list (oref section start) (oref section content) (oref section end)))
-           (when (markerp position)
-             (push position markers)))))
-      ;; Detaching a marker finds it from the newest of the buffer: the
-      ;; newest first, each is found at once.
-      (dolist (marker markers)
-        (set-marker marker nil)))))
 
 (provide 'drover-ui)
 ;;; drover-ui.el ends here

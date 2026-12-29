@@ -129,6 +129,7 @@
 (require 'subr-x)
 (require 'magit-section)
 (require 'drover)
+(require 'drover-sections)
 (require 'opencode-look)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.

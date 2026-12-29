@@ -6697,5 +6697,28 @@ The task of a session of another host is then its owner's."
           (should (buffer-live-p buffer))
           (kill-buffer buffer))))))
 
+(ert-deftest drover-remote-test-loads-without-packages ()
+  "The remote layer, and what writes on headings, load from their sources with the packages of a phone's Emacs alone.
+Those are opencode.el and Spyglass.  The sources are loaded, as the
+phone compiles them itself: byte code compiled here would hide a package
+needed to compile them."
+  (let ((dir (file-name-as-directory (make-temp-file "drover-phone" t))))
+    (unwind-protect
+        (let ((command (drover-test-emacs-command
+                        "-L" dir "--eval"
+                        (format "%S" '(progn (require 'drover-remote)
+                                             (require 'drover-remote-writes)
+                                             (require 'drover-task)
+                                             (princ (list 'magit (locate-library "magit-section")
+                                                          'list (featurep 'drover-list))))))))
+          (dolist (library '("drover-remote" "opencode" "spyglass"))
+            (dolist (file (directory-files (file-name-directory (locate-library library)) t "\\`[^.].*\\.el\\'"))
+              (copy-file file dir t)))
+          (with-temp-buffer
+            (let ((status (apply #'call-process (car command) nil t nil (cdr command))))
+              (should (equal (list status (buffer-substring (pos-bol) (point-max)))
+                             '(0 "(magit nil list nil)"))))))
+      (delete-directory dir t))))
+
 (provide 'drover-remote-test)
 ;;; drover-remote-test.el ends here
