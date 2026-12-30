@@ -2914,6 +2914,9 @@ A RUN finished or cancelled already is left alone."
   (when (drover-schedule--current-run-p job run)
     (let ((uncertain (plist-get job :uncertain))
           (line (if (and (stringp detail) (not (string-blank-p detail))) detail "no reason told")))
+      (when (memq outcome '(blocked unsent unknown unreadable))
+        (plist-put run :stuck (and (drover-schedule--stuck-p job run outcome)
+                                   (or (plist-get run :stuck) (cons (float-time) 0)))))
       (pcase-exhaustive outcome
         ('sent (drover-schedule--finish job run 'sent))
         ('received (drover-schedule--finish job run 'sent nil detail))
@@ -2951,6 +2954,27 @@ A RUN finished or cancelled already is left alone."
              (plist-put job :uncertain nil)
              (drover-schedule--wait job run "it did not go, and goes again"
                                     (drover-schedule--backoff run)))))))))
+
+(defun drover-schedule--stuck-p (job run outcome)
+  "Return non-nil when OUTCOME, that of a step of JOB's RUN, may never pass.
+It does, in time, while JOB waits for its user, to answer a question or
+to send a draft, or for another host to connect."
+  (if (plist-get run :there)
+      (and (not (eq outcome 'blocked)) (drover-schedule--there job) t)
+    (not (and (eq outcome 'blocked)
+              (when-let* ((buffer (plist-get run :buffer))
+                          (session (drover-buffer-session buffer)))
+                (and (equal (drover-session-engine-key session) (drover-schedule--key job))
+                     (process-live-p (get-buffer-process buffer))))))))
+
+(defun drover-schedule-stuck (job)
+  "Return since when JOB, being delivered, is stuck, or nil when it is not.
+A cons: that time, and the seconds tried since, those the machine slept
+not counted.  JOB is stuck while it is tried again and again, or waits
+for something other than its user or a host to connect, as for a
+terminal that shows another session: its :error tells which."
+  (and (memq (plist-get job :status) '(opening waiting sending))
+       (plist-get (gethash (plist-get job :id) (drover-schedule--active)) :stuck)))
 
 (defun drover-schedule--backoff (run &optional failed)
   "Return in how many seconds RUN is to try again, more after each failure.
@@ -3049,9 +3073,11 @@ BODY runs only while RUN is JOB's delivery in progress."
 They are those its timer was to wait, and a few more at most: the
 machine slept the others."
   (let* ((now (float-time))
-         (since (max 0 (- now (or (plist-get run :looked) now)))))
-    (plist-put run :spent (+ (or (plist-get run :spent) 0)
-                             (min since (+ (or (plist-get run :delay) 0) 5))))
+         (since (max 0 (- now (or (plist-get run :looked) now))))
+         (awake (min since (+ (or (plist-get run :delay) 0) 5))))
+    (plist-put run :spent (+ (or (plist-get run :spent) 0) awake))
+    (when-let* ((stuck (plist-get run :stuck)))
+      (plist-put run :stuck (cons (car stuck) (+ (cdr stuck) awake))))
     (plist-put run :looked now)))
 
 ;;;;; Looking for a prompt in its conversation

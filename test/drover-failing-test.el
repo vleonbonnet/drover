@@ -108,6 +108,30 @@ ENTRY is what was given of it last."
     (should-not (drover-failing-test-due (drover-failing-test-routine runs :status "deleted")))
     (should-not (drover-failing-test-due (drover-failing-test-routine runs :status "cancelled")))))
 
+(ert-deftest drover-failing-test-due-stuck ()
+  "A prompt stuck for over an hour is given once for as long as it is, however often its routine runs."
+  (let* ((now drover-failing-test-now)
+         (stuck (lambda (seconds &optional since)
+                  (drover-failing-test-routine nil :source "once" :status "waiting" :next nil
+                                               :stuck (list :since (or since (- now 200000)) :seconds seconds
+                                                            :id "job-1" :output "no such folder"))))
+         (due (drover-failing--due (funcall stuck 3700) nil now)))
+    (should-not (drover-failing-test-due (funcall stuck 3500)))
+    (should (plist-get due :stuck))
+    (should (eq (plist-get due :next) 'never))
+    (should (equal (plist-get (car (plist-get due :streak)) :output) "no such folder"))
+    (let ((entry (list :upto (drover-failing--run-time (car (plist-get due :streak))) :at now :count 1)))
+      (should-not (drover-failing--due (funcall stuck 90000) entry (+ now 86400)))
+      ;; Stuck anew, as after Emacs restarted.
+      (should (eql (plist-get (drover-failing--due
+                               (funcall stuck 3700 (+ now 7200)) entry (+ now 11000))
+                              :count)
+                   2)))
+    (should (eql (drover-failing-test-due (drover-failing-test-routine
+                                           nil :source "recurring" :status "pending" :next (+ now 900)
+                                           :stuck (list :since (- now 3700) :seconds 3700)))
+                 1))))
+
 (ert-deftest drover-failing-test-due-recent ()
   "A routine that failed over a day ago is left as it is."
   (should-not (drover-failing-test-due (drover-failing-test-routine '((90000 "failed")) :status "done"))))
@@ -154,7 +178,8 @@ A run that succeeds starts the count anew."
       (should (equal link "agent-session:claude-code/fixture-session"))
       (dolist (told '("Nightly check" "job-1" "every 1 day" "It failed once" "error at 60" "make check" "“Done:”"))
         (should (string-search told prompt)))
-      (should-not (string-search "archived or gone" prompt))
+      (should-not (string-search "started for it" prompt))
+      (should (string-search "It was created here." prompt))
       (should-not (string-search "will not be given again" prompt)))
     (should-not (drover-failing-check (+ drover-failing-test-now 300)))
     (setq drover-failing--given nil)
@@ -189,7 +214,76 @@ A run that succeeds starts the count anew."
           (should (equal (plist-get options :title) "Failing job: Nightly check")))
         (pcase-let ((`((,link . ,prompt)) (drover-failing-test-queued)))
           (should (equal link "agent-session:claude-code/new-session"))
-          (should (string-search "archived or gone" prompt)))))))
+          (should (string-search "This session was started for it" prompt)))))))
+
+(ert-deftest drover-failing-test-given-past-itself ()
+  "A prompt that did not reach a session is not told to that session, which scheduled it."
+  (drover-failing-test-with
+    (drover-schedule-test-session :directory temporary-file-directory)
+    (let ((itself "agent-session:claude-code/fixture-session"))
+      (should-not (drover-failing--target
+                   (drover-failing-test-routine '((60 "failed")) :source "once" :link itself :by-link itself)))
+      (should-not (drover-failing--target (drover-failing-test-routine '((60 "failed")) :source "once" :link itself)))
+      (should (drover-failing--target
+               (drover-failing-test-routine '((60 "failed")) :source "once" :by-link itself
+                                            :link "agent-session:claude-code/other"))))
+    ;; Nor to one whose directory was deleted.
+    (drover-schedule-test-session :directory "/drover-no-such/worktree/")
+    (should-not (drover-failing--target
+                 (drover-failing-test-routine '((60 "failed")) :source "once"
+                                              :by-link "agent-session:claude-code/fixture-session"
+                                              :link "agent-session:claude-code/other")))))
+
+(ert-deftest drover-failing-test-undelivered ()
+  "What an agent could not be told goes to a new session, and to the user once that one fails too."
+  (drover-failing-test-with
+    (drover-schedule-test-session :directory temporary-file-directory)
+    (setq drover-failing-test-routines
+          (list (drover-failing-test-routine '((60 "failed")) :source "once" :id "job-1" :status "failed"
+                                             :link "agent-session:claude-code/other"
+                                             :by-link "agent-session:claude-code/fixture-session")))
+    (let ((warned nil))
+      (cl-letf (((symbol-function 'drover-warn) (lambda (&rest args) (push (apply #'format args) warned)))
+                ((symbol-function 'drover-test--create)
+                 (lambda (directory _engine _options then _else)
+                   (let ((session (drover-test-session "new" :engine 'claude-code :engine-id "new-session"
+                                                       :directory directory)))
+                     (drover-test-serve (append drover-test-sessions (list session)))
+                     (funcall then session)))))
+        (drover-schedule-test--register)
+        (drover-failing-check drover-failing-test-now)
+        (drover-schedule--status (car (drover-schedule--jobs)) 'failed "it takes no prompt")
+        (drover-failing-check (+ drover-failing-test-now 300))
+        (pcase-let ((`((,link . ,prompt)) (drover-failing-test-queued)))
+          (should (equal link "agent-session:claude-code/new-session"))
+          (should (string-search "It failed once" prompt)))
+        (should-not warned)
+        ;; Stuck counts as failed, once long enough.
+        (let ((job (car (drover-schedule--jobs)))
+              (stuck 60))
+          (drover-schedule--status job 'waiting "its buffer shows no session yet")
+          (cl-letf (((symbol-function 'drover-schedule-stuck) (lambda (_job) (cons 0 stuck))))
+            (drover-failing-check (+ drover-failing-test-now 600))
+            (should (length= (drover-schedule--jobs) 1))
+            (setq stuck 3700)
+            (drover-failing-check (+ drover-failing-test-now 4300))))
+        (should-not (drover-schedule--jobs))
+        (should (length= warned 1))
+        (should-not (drover-failing-check (+ drover-failing-test-now 4600)))
+        (should (length= warned 1))))))
+
+(ert-deftest drover-failing-test-sent-forgotten ()
+  "A prompt that reached its agent leaves the queue, and no failure is told."
+  (drover-failing-test-with
+    (drover-schedule-test-session :directory temporary-file-directory)
+    (setq drover-failing-test-routines
+          (list (drover-failing-test-routine '((60 "failed")) :source "once" :id "job-1" :status "failed"
+                                             :link "agent-session:claude-code/other"
+                                             :by-link "agent-session:claude-code/fixture-session")))
+    (drover-failing-check drover-failing-test-now)
+    (drover-schedule--status (car (drover-schedule--jobs)) 'sent)
+    (should-not (drover-failing-check (+ drover-failing-test-now 300)))
+    (should-not (drover-schedule--jobs))))
 
 (ert-deftest drover-failing-test-opencode-owner ()
   "An automation goes to its creator as OpenCode's service tells it, listed by drover or not."
@@ -210,13 +304,13 @@ A run that succeeds starts the count anew."
           (warned 0))
       (cl-letf (((symbol-function 'drover-warn) (lambda (&rest _) (cl-incf warned))))
         (setq drover-failing-test-routines (list (drover-failing-test-routine '((60 "failed")))))
-        (drover-failing-check drover-failing-test-now)
+        (should (drover-failing-check drover-failing-test-now))
         (should (= warned 1))
         (should-not (gethash "aut_1" (drover-failing--table)))
-        (drover-failing-check (+ drover-failing-test-now 300))
+        (should-not (drover-failing-check (+ drover-failing-test-now 300)))
+        ;; Tried again, and the user told once.
+        (should (drover-failing-check (+ drover-failing-test-now 3700)))
         (should (= warned 1))
-        (drover-failing-check (+ drover-failing-test-now 3700))
-        (should (= warned 2))
         (should-not (drover-failing-test-queued))))))
 
 ;;;; What it is told, and the mode
@@ -228,6 +322,7 @@ A run that succeeds starts the count anew."
          (due (list :streak (drover-failing--streak routine) :next 'never :count 3)))
     (plist-put (car (plist-get due :streak)) :output "token ghp_0123456789abcdef0123456789abcdef0123 refused")
     (let ((prompt (drover-failing--prompt routine due nil)))
+      (should (string-search "Your automation tools" prompt))
       (should (string-search "4 times in a row" prompt))
       (should (string-search "It will not run again by itself." prompt))
       (should (string-search "error at 7200" prompt))
@@ -235,6 +330,21 @@ A run that succeeds starts the count anew."
       (should-not (string-search "ghp_0123456789abcdef" prompt))
       (should (string-search "````\necho ```\nrm x\n````" prompt))
       (should (string-search "given to an agent 2 times before" prompt)))))
+
+(ert-deftest drover-failing-test-prompt-stuck ()
+  "The prompt of one stuck tells since when, where it was to go, and how to send or cancel it."
+  (let* ((routine (drover-failing-test-routine nil :source "once" :id "job-1" :status "waiting" :next nil
+                                               :title "Work" :link "agent-session:claude-code/other"
+                                               :stuck (list :since (- drover-failing-test-now 4000) :seconds 4000
+                                                            :id "job-1" :output "its buffer shows no session yet")))
+         (prompt (drover-failing--prompt routine (drover-failing--due routine nil drover-failing-test-now) t)))
+    (dolist (told (list (format "has not gone since %s" (drover-failing--time (- drover-failing-test-now 4000)))
+                        "its buffer shows no session yet"
+                        "the session “Work” (agent-session:claude-code/other)"
+                        "(drover-schedule-retry-job (drover-schedule-job \"job-1\") t)"
+                        "(drover-schedule-cancel (drover-schedule-job \"job-1\"))"
+                        "This session was started for it"))
+      (should (string-search told prompt)))))
 
 (ert-deftest drover-failing-test-on-as-drover-starts ()
   (require 'drover)
@@ -249,7 +359,7 @@ A run that succeeds starts the count anew."
           (should (memq drover-failing--timer timer-list))
           (setq drover-failing-test-routines
                 (list (drover-failing-test-routine '((60 "failed")) :source "recurring"
-                                                   :link "agent-session:claude-code/fixture-session")))
+                                                   :by-link "agent-session:claude-code/fixture-session")))
           (drover-schedule-test-session :directory temporary-file-directory)
           (cl-letf (((symbol-function 'float-time) (lambda (&rest _) drover-failing-test-now)))
             (drover-failing--look))

@@ -2555,10 +2555,11 @@ no scheduled prompt.
              telling why it waits when it was queued instead, to go once
              the session can take it, as another host's session may,
              ELSE with a message otherwise, at most one of them once.
-             ELSE gets a second argument, non-nil, when nothing was sent
-             for sure, as when the session could not be restored from
-             its archive: the prompt then failed rather than was
-             interrupted.  With attachments, as :attach-file
+             ELSE gets a second argument when nothing was sent for sure:
+             t when the prompt may go later, `refused' when it never
+             will, as when the session could not be restored from its
+             archive.  Without one, it may have gone, and is looked for
+             in its conversation.  With attachments, as :attach-file
              makes them, it is given a fifth argument, the list of
              their data; only then.
  :ready      Function of no argument returning non-nil once :sessions

@@ -1815,6 +1815,55 @@ Return its run."
       (should (eq (plist-get job :status) 'waiting))
       (should (plist-get job :uncertain)))))
 
+(ert-deftest drover-schedule-test-stuck ()
+  "A prompt is stuck while nothing its user does lets it go, for as long as the machine is awake."
+  (drover-schedule-test-state
+    (let* ((buffer (drover-schedule-test-buffer))
+           (session (drover-schedule-test-session))
+           (other (drover-test-session "other" :engine 'claude-code :engine-id "other-session"))
+           (shows session)
+           (drover-schedule-test-blocker "a draft is being written")
+           (job (drover-schedule-test-job)))
+      (with-current-buffer buffer
+        (setq-local drover-session-at-point-function (lambda () shows)))
+      (let ((run (drover-schedule-test-start job)))
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'waiting))
+        (should-not (drover-schedule-stuck job))
+        ;; Its terminal turns to another conversation.
+        (setq shows other)
+        (plist-put run :opened buffer)
+        (cl-letf (((symbol-function 'drover-schedule--buffer) #'ignore))
+          (drover-schedule--poll job run)
+          (pcase-let ((`(,since . ,seconds) (drover-schedule-stuck job)))
+            (should (< (- (float-time) since) 60))
+            (should (= seconds 0))
+            (plist-put run :looked (- (float-time) (* 8 3600)))
+            (plist-put run :delay 30)
+            (drover-schedule--poll job run)
+            (should (equal (car (drover-schedule-stuck job)) since))
+            (should (<= 30 (cdr (drover-schedule-stuck job)) 36))))
+        (setq shows session)
+        (drover-schedule--poll job run)
+        (should-not (drover-schedule-stuck job))
+        (setq drover-schedule-test-blocker nil)
+        (drover-schedule--poll job run)
+        (funcall (nth 2 (car drover-schedule-test-submitted)))
+        (should (eq (plist-get job :status) 'sent))
+        (should-not (drover-schedule-stuck job))))))
+
+(ert-deftest drover-schedule-test-stuck-directory ()
+  "A prompt whose conversation cannot be opened, its directory gone, is stuck."
+  (drover-schedule-test-state
+    (drover-schedule-test-session)
+    (let* ((job (drover-schedule-add (plist-put (drover-schedule-test-target) :directory "/drover-no-such/")
+                                     (time-add (current-time) 3600) "check"))
+           (run (drover-schedule-test-start job)))
+      (should run)
+      (should (eq (plist-get job :status) 'waiting))
+      (should (string-search "directory" (plist-get job :error)))
+      (should (drover-schedule-stuck job)))))
+
 (ert-deftest drover-schedule-test-cancel-waiting ()
   "A prompt cancelled while it waits, or is looked for, stays so; retried, it is looked for first."
   (drover-schedule-test-read

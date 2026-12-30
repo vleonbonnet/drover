@@ -25,14 +25,17 @@
 ;; `drover-failing-mode' reads this host's routines every
 ;; `drover-failing-interval' seconds, and gives one that fails to an
 ;; agent, not to the user: to the session that created it, or to a new
-;; session when that one is archived or gone.  The agent is told what
-;; failed and how, and to fix the routine, run it at another time, pause
-;; it or delete it, asking the user only what it cannot decide.
+;; session when that one is archived or gone, or is the very one a
+;; prompt could not reach.  The agent is told what failed and how, and
+;; to fix the routine, run it at another time, pause it or delete it,
+;; asking the user only what it cannot decide.
 ;;
 ;; A routine whose next run comes within `drover-failing-soon' seconds
 ;; may recover by itself: it is given once it failed
 ;; `drover-failing-patience' times in a row.  One that runs later than
-;; that, or that will not run again, is given at its first failure.
+;; that, or that will not run again, is given at its first failure; so
+;; is a prompt stuck for that long, which the queue tries for ever (see
+;; `drover-schedule-stuck').
 ;; One given is given again only when it failed again since, as often,
 ;; the failures of the first hour apart, which the agent has for its
 ;; work; and `drover-failing-attempts' times at most until it succeeds,
@@ -52,6 +55,10 @@
 
 (declare-function drover-schedule-deliver "drover-schedule" (target prompt &rest properties))
 (declare-function drover-schedule-session-target "drover-schedule" (session))
+(declare-function drover-schedule-stuck "drover-schedule" (job))
+(declare-function drover-schedule-cancel "drover-schedule" (&optional job))
+(declare-function drover-schedule-forget "drover-schedule" (id))
+(declare-function drover-schedule--jobs "drover-schedule" ())
 (declare-function drover-summary-redact "drover-summary" (text))
 
 (defgroup drover-failing nil
@@ -68,8 +75,8 @@
   "Seconds within which a routine's next run may show it recovered.
 A routine that runs again sooner is given to an agent only once it
 failed `drover-failing-patience' times in a row; another at once.  It
-is also how long the agent given a routine has before its failures
-count again."
+is also how long a prompt is stuck before it counts as failed, and how
+long the agent given a routine has before its failures count again."
   :type 'number
   :group 'drover-failing)
 
@@ -146,17 +153,30 @@ Each value is a plist: :upto, when the newest failure given happened;
   "Return when RUN ended, or began, or 0."
   (or (plist-get run :ended) (plist-get run :time) 0))
 
+(defun drover-failing--succeeded-p (run)
+  "Return non-nil when RUN succeeded."
+  (member (plist-get run :outcome) '("fired" "late" "sent")))
+
 (defun drover-failing--streak (routine)
   "Return the runs of ROUTINE that failed since it last succeeded, newest first.
 Runs that did not happen, skipped or while automations were disabled,
 tell nothing either way."
   (let ((runs (reverse (plist-get routine :runs)))
         (streak nil))
-    (while (and runs (not (member (plist-get (car runs) :outcome) '("fired" "late" "sent"))))
+    (while (and runs (not (drover-failing--succeeded-p (car runs))))
       (when (member (plist-get (car runs) :outcome) '("failed" "interrupted"))
         (push (car runs) streak))
       (setq runs (cdr runs)))
     (nreverse streak)))
+
+(defun drover-failing--stuck (routine)
+  "Return the prompt of ROUTINE stuck for long, as a run that failed, or nil.
+It failed once it was stuck for `drover-failing-soon' seconds, a time
+that stays the same as long as it is."
+  (when-let* ((stuck (plist-get routine :stuck))
+              ((> (plist-get stuck :seconds) drover-failing-soon))
+              (since (plist-get stuck :since)))
+    (list :time since :ended (+ since drover-failing-soon) :outcome "stuck" :output (plist-get stuck :output))))
 
 (defun drover-failing--next (routine streak now)
   "Return when ROUTINE runs again, a float time, `never', or nil.
@@ -177,22 +197,34 @@ then failed as it was paused."
 (defun drover-failing--due (routine entry now)
   "Return what to give of ROUTINE at NOW, a plist, or nil when nothing.
 ENTRY is what was given of it last, or nil.  The plist has :streak, its
-failures newest first; :next, as `drover-failing--next' tells it; and
-:count, how many times it is given in a row, this one included."
-  (when-let* ((streak (drover-failing--streak routine))
-              (newest (drover-failing--run-time (car streak)))
-              ((< (- now newest) drover-failing--recent))
-              (next (drover-failing--next routine streak now)))
-    (let* ((again (and entry (<= (drover-failing--run-time (car (last streak))) (plist-get entry :upto))))
-           (count (if again (plist-get entry :count) 0))
-           (after (if again (max (plist-get entry :upto) (+ (plist-get entry :at) drover-failing-soon)) 0))
-           (fresh (seq-count (lambda (run) (> (drover-failing--run-time run) after)) streak)))
-      (when (and (> fresh 0)
-                 (< count drover-failing-attempts)
-                 (or (eq next 'never)
-                     (>= fresh drover-failing-patience)
-                     (and (numberp next) (> (- next now) drover-failing-soon))))
-        (list :streak streak :next next :count (1+ count))))))
+failures newest first, its prompt stuck among them; :stuck, non-nil
+with one; :next, as `drover-failing--next' tells it; :count, how many
+times it is given in a row, this one included; and :at, NOW."
+  (let* ((stuck (drover-failing--stuck routine))
+         (failed (drover-failing--streak routine))
+         (streak (if stuck (cons stuck failed) failed))
+         ;; One stuck is so now, however long ago it began.
+         (next (if stuck
+                   (or (drover-failing--next routine streak now) 'never)
+                 (and streak
+                      (< (- now (drover-failing--run-time (car streak))) drover-failing--recent)
+                      (drover-failing--next routine streak now)))))
+    (when next
+      (let* ((again (and entry
+                         (not (seq-some (lambda (run)
+                                          (and (drover-failing--succeeded-p run)
+                                               (> (drover-failing--run-time run) (plist-get entry :upto))))
+                                        (plist-get routine :runs)))))
+             (count (if again (plist-get entry :count) 0))
+             (after (if again (max (plist-get entry :upto) (+ (plist-get entry :at) drover-failing-soon)) 0))
+             (fresh (seq-count (lambda (run) (> (drover-failing--run-time run) after)) streak)))
+        (when (and (> fresh 0)
+                   (< count drover-failing-attempts)
+                   (or stuck
+                       (eq next 'never)
+                       (>= fresh drover-failing-patience)
+                       (and (numberp next) (> (- next now) drover-failing-soon))))
+          (list :streak streak :stuck (and stuck t) :next next :count (1+ count) :at now))))))
 
 ;;;; Telling the agent
 
@@ -207,16 +239,24 @@ failures newest first; :next, as `drover-failing--next' tells it; and
       (setq fence (concat fence "`")))
     (concat fence "\n" (string-trim-right text) "\n" fence)))
 
+(defun drover-failing--means (routine)
+  "Return how the agent given ROUTINE changes it, a sentence or more."
+  (if (equal (plist-get routine :source) "automation")
+      "Your automation tools change, run, pause and delete it."
+    (let ((job (format "(drover-schedule-job %S)" (plist-get routine :id))))
+      (concat (format "Evaluated in this host's Emacs, `(drover-schedule-retry-job %s t)` sends it again now, and " job)
+              (format "`(drover-schedule-cancel %s)` cancels it when it still waits or recurs.  " job)
+              "Your tool drover-schedule schedules another."))))
+
 (defun drover-failing--prompt (routine due new)
   "Return what the agent given ROUTINE is told, Markdown.
 DUE is as `drover-failing--due' returns it.  NEW is non-nil for a
 session started for it."
   (require 'drover-summary)
   (let* ((streak (plist-get due :streak))
-         (failures (length streak))
+         (newest (car streak))
          (automation (equal (plist-get routine :source) "automation"))
          (next (plist-get due :next))
-         (last (>= (plist-get due :count) drover-failing-attempts))
          (text (plist-get routine :text)))
     (string-join
      (delq
@@ -227,30 +267,36 @@ session started for it."
                (if automation "OpenCode's automation " "drover's scheduled prompt ")
                (plist-get routine :id)
                (if-let* ((trigger (plist-get routine :trigger))) (concat ", " trigger) ""))
-       (format "It failed %s, last on %s.  %s"
-               (if (= failures 1) "once" (format "%d times in a row" failures))
-               (drover-failing--time (drover-failing--run-time (car streak)))
-               (cond ((eq next 'never) "It will not run again by itself.")
-                     ((numberp next) (format "It runs again on %s." (drover-failing--time next)))
-                     (t "It runs again at its next event.")))
+       (if (plist-get due :stuck)
+           (format "Its prompt has not gone since %s.  Drover tries again and again, until it goes or is cancelled."
+                   (drover-failing--time (plist-get newest :time)))
+         (format "It failed %s, last on %s.  %s"
+                 (if (cdr streak) (format "%d times in a row" (length streak)) "once")
+                 (drover-failing--time (drover-failing--run-time newest))
+                 (cond ((eq next 'never) "It will not run again by itself.")
+                       ((numberp next) (format "It runs again on %s." (drover-failing--time next)))
+                       (t "It runs again at its next event."))))
        (concat "Its last failures, as recorded:\n"
                (drover-failing--fenced
                 (mapconcat (lambda (run)
-                             (format "%s: %s" (drover-failing--time (drover-failing--run-time run))
+                             (format "%s: %s" (drover-failing--time (or (plist-get run :time) (drover-failing--run-time run)))
                                      (drover-summary-redact (or (plist-get run :output) "no reason recorded"))))
                            (seq-take streak drover-failing--shown) "\n")))
        (and (stringp text) (not (string-blank-p text))
             (concat "What it runs:\n" (drover-failing--fenced (drover-summary-redact text))))
-       (if new
-           "The session that created it is archived or gone, so this one was started for it."
-         "It was created here, or prompts this session.")
+       (and (not automation)
+            (format "It was to go to the session “%s” (%s)."
+                    (or (plist-get routine :title) "untitled") (plist-get routine :link)))
+       (cond ((not new) "It was created here.")
+             (automation "The session that created it is archived or gone, so this one was started for it.")
+             (t "This session was started for it, as no other could take it."))
        (concat "Find out why it fails.  Then fix it, have it run at another time, or, when nobody needs it any more, "
-               "pause or delete it"
-               (if automation ", with your automation tools" ", through drover")
-               ".  Do now what its failed runs should have done, when that still matters.")
-       (and last (format "It was given to an agent %d times before, and still fails: it will not be given again.  %s"
-                         (1- (plist-get due :count))
-                         "Unless you are sure of your fix, pause it and tell the user why."))
+               "pause, cancel or delete it.  " (drover-failing--means routine)
+               "  Do now what its failed runs should have done, when that still matters.")
+       (and (>= (plist-get due :count) drover-failing-attempts)
+            (format "It was given to an agent %d times before, and still fails: it will not be given again.  %s"
+                    (1- (plist-get due :count))
+                    "Unless you are sure of your fix, pause or cancel it and tell the user why."))
        (concat "The user is not told of this.  Ask them only for what you cannot decide or do yourself, and say what "
                "that is in the first line of your reply.  Otherwise end with one line beginning with “Done:”.")))
      "\n\n")))
@@ -272,16 +318,14 @@ Nil too when it is archived."
               ((not (drover-session-archived-p top))))
     top))
 
-(defun drover-failing--target (routine)
-  "Return where the prompt telling of ROUTINE goes, as the queue takes it, or nil.
-To the session that created it, else, for a prompt of the user's, to
-the one it prompts.  Nil when that session is archived or gone.  Of an
-automation of OpenCode, the service's record tells whether it is, as
-drover lists its newest sessions alone."
-  (require 'drover-schedule)
-  (let ((owner (plist-get routine :owner)))
-    (cond
-     (owner
+(defun drover-failing--creator (routine)
+  "Return where a prompt to the session that created ROUTINE goes, or nil.
+As the queue takes it; nil when that session is archived or gone.  Of
+an automation of OpenCode, the service's record tells whether it is, as
+drover lists its newest sessions alone.  A prompt of the queue failed as
+it did not reach its session: another would not either, so that session
+is not told, though it often scheduled the prompt itself."
+  (if-let* ((owner (plist-get routine :owner)))
       (unless (or (plist-get owner :archived)
                   (drover--archive-lookup (cons 'opencode (plist-get owner :id))))
         (let ((record (drover-failing--record 'opencode (plist-get owner :id))))
@@ -291,14 +335,22 @@ drover lists its newest sessions alone."
             (list :link (drover-links-link (list :engine 'opencode :id (plist-get owner :id) :host nil))
                   :backend 'opencode
                   :directory (file-name-as-directory (plist-get owner :directory))
-                  :title (or (plist-get owner :title) "")))))))
-     ((equal (plist-get routine :source) "automation") nil)
-     (t
-      (when-let* ((conversation (drover-routines--conversation (or (plist-get routine :by-link)
-                                                                   (plist-get routine :link))))
-                  (record (drover-failing--record (car conversation) (cdr conversation)))
-                  ((drover-supports-p record :submit)))
-        (drover-schedule-session-target record))))))
+                  :title (or (plist-get owner :title) ""))))))
+    (when-let* (((not (equal (plist-get routine :source) "automation")))
+                (conversation (drover-routines--conversation (plist-get routine :by-link)))
+                (record (drover-failing--record (car conversation) (cdr conversation)))
+                ((not (equal (drover-session-engine-key record)
+                             (drover-routines--conversation (plist-get routine :link)))))
+                ((drover-supports-p record :submit)))
+      (drover-schedule-session-target record))))
+
+(defun drover-failing--target (routine)
+  "Return where the prompt telling of ROUTINE goes, or nil for a new session.
+The session that created it (see `drover-failing--creator'), unless the
+directory it works in was deleted, as a worktree is: it opens no more."
+  (when-let* ((target (drover-failing--creator routine))
+              ((file-directory-p (plist-get target :directory))))
+    target))
 
 (defun drover-failing--directory (routine)
   "Return the directory a session started for ROUTINE works in.
@@ -321,12 +373,24 @@ else the first the user prefers."
         'opencode
       (car (drover-preferred-backends startable)))))
 
-(defun drover-failing--start (routine text failed)
-  "Start a session for ROUTINE in no window, and queue TEXT for it.
-Call FAILED with why, a line, when none starts."
-  (let ((backend (drover-failing--backend routine)))
+(defun drover-failing--refuse (routine due why)
+  "Note that no session took ROUTINE, failing as DUE tells, WHY telling, a line.
+The user is warned the first time.  It is forgotten as given, and given
+again after `drover-failing-soon' seconds."
+  (let ((id (plist-get routine :id)))
+    (drover-failing--note id nil)
+    (unless (gethash id drover-failing--refused)
+      (drover-warn "No session took the failing job “%s”: %s" (plist-get routine :name) (drover-bound-line why)))
+    (puthash id (plist-get due :at) drover-failing--refused)))
+
+(defun drover-failing--start (routine due)
+  "Start a session for ROUTINE, failing as DUE tells, in no window."
+  (let ((backend (drover-failing--backend routine))
+        (refuse (lambda (why)
+                  (drover-with-reporting "failing routine"
+                    (drover-failing--refuse routine due (format "%s" why))))))
     (if (null backend)
-        (funcall failed "no harness starts sessions here")
+        (funcall refuse "no harness starts sessions here")
       (save-window-excursion
         (save-current-buffer
           (drover-quietly
@@ -337,33 +401,55 @@ Call FAILED with why, a line, when none starts."
                      (lambda (session)
                        (drover-with-reporting "failing routine"
                          (condition-case err
-                             (drover-schedule-deliver (drover-schedule-session-target session) text
-                                                      :hidden t :origin "failing")
-                           (error (funcall failed (drover-error-message err))))))
-                     (lambda (why)
-                       (drover-with-reporting "failing routine"
-                         (funcall failed (format "%s" why)))))))))))
+                             (drover-failing--send routine due (drover-schedule-session-target session) t)
+                           (error (funcall refuse (drover-error-message err))))))
+                     refuse)))))))
 
-(defun drover-failing--give (routine due now)
-  "Give ROUTINE, failing as DUE tells at NOW, to an agent.
-It is noted given before, so that nothing gives it twice, and as it was
-when no session takes it, for a later look to try again."
-  (require 'drover-schedule)
-  (let* ((id (plist-get routine :id))
-         (before (gethash id (drover-failing--table)))
-         (failed (lambda (why)
-                   (drover-failing--note id before)
-                   (puthash id now drover-failing--refused)
-                   (drover-warn "No session took the failing job “%s”: %s"
-                                (plist-get routine :name) (drover-bound-line why)))))
-    (drover-failing--note id (list :upto (drover-failing--run-time (car (plist-get due :streak)))
-                                   :at now :count (plist-get due :count)))
-    (condition-case err
-        (if-let* ((target (drover-failing--target routine)))
-            (drover-schedule-deliver target (drover-failing--prompt routine due nil)
-                                     :hidden t :origin "failing")
-          (drover-failing--start routine (drover-failing--prompt routine due t) failed))
-      (error (funcall failed (drover-error-message err))))))
+(defun drover-failing--send (routine due target new)
+  "Queue for TARGET the prompt telling of ROUTINE, failing as DUE tells.
+NEW is non-nil for a session started for it.  The prompt names ROUTINE
+\(:failing), for `drover-failing--follow'."
+  (drover-schedule-deliver target (drover-failing--prompt routine due new)
+                           :hidden t :origin "failing" :failing (plist-get routine :id) :anew new))
+
+(defun drover-failing--give (routine due)
+  "Give ROUTINE, failing as DUE tells, to an agent.
+It is noted as given before, so that nothing gives it twice."
+  (drover-failing--note (plist-get routine :id)
+                        (list :upto (drover-failing--run-time (car (plist-get due :streak)))
+                              :at (plist-get due :at) :count (plist-get due :count)))
+  (condition-case err
+      (if-let* ((target (drover-failing--target routine)))
+          (drover-failing--send routine due target nil)
+        (drover-failing--start routine due))
+    (error (drover-failing--refuse routine due (drover-error-message err)))))
+
+(defun drover-failing--follow (routines now)
+  "Follow the prompts telling agents of ROUTINES, as they stand at NOW.
+One gone leaves the queue.  One that failed, or is as stuck as those it
+tells of, goes to a session started for it; had it one already, the
+user is warned, as no agent can be told."
+  (dolist (job (copy-sequence (drover-schedule--jobs)))
+    (when (equal (plist-get job :origin) "failing")
+      (let ((id (plist-get job :id))
+            (stuck (and (memq (plist-get job :status) '(opening waiting))
+                        (> (or (cdr (drover-schedule-stuck job)) 0) drover-failing-soon))))
+        (when (eq (plist-get job :status) 'sent)
+          (remhash (plist-get job :failing) drover-failing--refused))
+        (when stuck
+          (drover-schedule-cancel job))
+        (when (and (or stuck (memq (plist-get job :status) '(sent failed interrupted cancelled)))
+                   (not (drover-schedule-forget id)))
+          (error "The prompt %s stays in the queue" id))
+        (when (or stuck (memq (plist-get job :status) '(failed interrupted)))
+          (when-let* ((routine (seq-find (lambda (routine) (equal (plist-get routine :id) (plist-get job :failing)))
+                                         routines))
+                      (due (drover-failing--due routine nil now)))
+            (if (plist-get job :anew)
+                (drover-warn "No agent could be told of the failing job “%s”: %s" (plist-get routine :name)
+                             (or (plist-get job :error) "its session took no prompt"))
+              (plist-put due :count (or (plist-get (gethash (plist-get routine :id) (drover-failing--table)) :count) 1))
+              (drover-failing--start routine due))))))))
 
 ;;;; Looking
 
@@ -373,13 +459,16 @@ when no session takes it, for a later look to try again."
 (defun drover-failing-check (&optional now)
   "Give this host's routines that fail to agents, as they stand at NOW.
 Return the identifiers of those given."
-  (let ((now (or now (float-time)))
-        (given nil))
-    (dolist (routine (drover-routines-recent (- now drover-failing--period) (1+ now)))
+  (require 'drover-schedule)
+  (let* ((now (or now (float-time)))
+         (routines (drover-routines-recent (- now drover-failing--period) (1+ now)))
+         (given nil))
+    (drover-failing--follow routines now)
+    (dolist (routine routines)
       (when-let* ((id (plist-get routine :id))
                   ((> (- now (gethash id drover-failing--refused 0)) drover-failing-soon))
                   (due (drover-failing--due routine (gethash id (drover-failing--table)) now)))
-        (drover-failing--give routine due now)
+        (drover-failing--give routine due)
         (push id given)))
     (nreverse given)))
 

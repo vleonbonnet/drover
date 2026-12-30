@@ -49,6 +49,7 @@
 (declare-function drover-schedule-load "drover-schedule" ())
 (declare-function drover-schedule--jobs "drover-schedule" ())
 (declare-function drover-schedule-ledger "drover-schedule" (since until))
+(declare-function drover-schedule-stuck "drover-schedule" (job))
 (declare-function drover-schedule-job-kind "drover-schedule" (job))
 (declare-function drover-schedule--ledger-when "drover-schedule" (job))
 (declare-function drover-remote-hosts "drover-remote" ())
@@ -355,6 +356,12 @@ session was busy (:origin), are no routines."
             (when (and (numberp time) (<= since time) (< time until))
               (add-run (routine-of (or (plist-get job :recurrence) (plist-get job :watch) (plist-get job :id)) job)
                        job)))))
+      (dolist (job jobs)
+        (when-let* (((not (other-p job)))
+                    (stuck (drover-schedule-stuck job)))
+          (plist-put (routine-of (or (plist-get job :recurrence) (plist-get job :watch) (plist-get job :id)) job)
+                     :stuck (list :since (car stuck) :seconds (cdr stuck)
+                                  :id (plist-get job :id) :output (plist-get job :error)))))
       (seq-keep (lambda (id)
                   (let* ((routine (gethash id series))
                          (pending (member (plist-get routine :status) '("pending" "opening" "waiting" "sending"))))
@@ -470,7 +477,10 @@ As `drover-routines-collect' gives them, without the turns the runs
 started, so at once, in some hundredths of a second for a month.  An
 automation of OpenCode has besides :updated, when it last changed, and
 :owner, the session that created it, as `drover-routines--oc-owner'
-tells it.  Signal an error when they do not read."
+tells it; and a prompt of the queue that is stuck, or whose copy is,
+:stuck: :since when, for how many :seconds, the :id of that prompt, and
+:output, why (see `drover-schedule-stuck').  Signal an error when they
+do not read."
   (append (car (drover-routines--oc-read since until))
           (drover-routines--scheduled-read since until)))
 
@@ -485,7 +495,7 @@ tells it.  Signal an error when they do not read."
   "Return ROUTINE as it travels to a peer; with BARE, its runs without replies."
   (drover-routines--compact
    (append (cl-loop for (key value) on routine by #'cddr
-                    unless (memq key '(:runs :time :owner :updated)) append (list key value))
+                    unless (memq key '(:runs :time :owner :updated :stuck)) append (list key value))
            (list :runs (vconcat (mapcar (lambda (run)
                                           (let ((run (drover-routines--compact (copy-sequence run))))
                                             (when-let* ((turn (plist-get run :turn)))
