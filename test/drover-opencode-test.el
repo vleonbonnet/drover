@@ -3928,11 +3928,7 @@ nothing, which ELSE is told."
                     ((symbol-function 'opencode-session-send)
                      (lambda (text &rest keys)
                        (push (list (current-buffer) text) sent)
-                       (funcall (if (eq answer 'refuse) (plist-get keys :else) (plist-get keys :then))
-                                (if (eq answer 'refuse)
-                                    (opencode-error--make :status 409 :method 'patch :path "/api/session/ses_1"
-                                                          :message "Session is busy")
-                                  nil)))))
+                       (funcall (if answer (plist-get keys :else) (plist-get keys :then)) answer))))
             (cl-flet ((submit ()
                         (setq outcome nil)
                         (drover-opencode--submit session "later"
@@ -3948,13 +3944,30 @@ nothing, which ELSE is told."
               (submit)
               (should (eq outcome 'sent))
               (should (= (length opened) 1))
-              ;; A refused restore: nothing sent, for sure.
-              (setq answer 'refuse)
+              ;; A refused restore: nothing sent, for sure, and it may do later.
+              (setq answer (opencode-error--make :status 409 :tag "SessionBusyError" :method 'patch
+                                                 :path "/api/session/ses_1" :message "Session is busy"))
               (submit)
               (should (equal outcome
                              (list (concat "Could not restore Title ses_1 from the archive: PATCH "
                                            "/api/session/ses_1 failed (HTTP 409): Session is busy")
                                    t)))
+              ;; What each failure of the service tells of the prompt.
+              (pcase-dolist (`(,fact . ,keys)
+                             '((nil :method post :message "no connection to 127.0.0.1:28894 within 5 s")
+                               (nil :method post :status 500 :message "Broken")
+                               (t :method patch :message "no connection to 127.0.0.1:28894 within 5 s")
+                               (t :method patch :status 500 :message "Broken")
+                               (t :method post :status 429 :message "Later")
+                               (t :method post :status 401 :message "Wrong password")
+                               (t :method post :status 404 :tag "LocationNotFoundError" :message "No directory")
+                               (refused :method post :status 404 :tag "SessionNotFoundError" :message "No session")
+                               (refused :method post :status 409 :tag "ConflictError" :message "Closed")
+                               (refused :method patch :status 409 :tag "ConflictError" :message "Closed")))
+                (setq answer (apply #'opencode-error--make :path "/api/session/ses_1" keys))
+                (submit)
+                (should (string-search (plist-get keys :message) (car outcome)))
+                (should (eq (cadr outcome) fact)))
               ;; A session that does not open.
               (remhash "ses_1" opencode-session-buffers)
               (cl-letf (((symbol-function 'opencode-session-open-by-id)
@@ -4435,6 +4448,103 @@ answers of its commands, an `opencode-error' when it fails."
     ;; No command of the service: submitted as text.
     (drover-backend-call session :submit "/nosuch thing" #'ignore #'ignore)
     (should (equal (car (car sent)) "/nosuch thing"))))
+
+(ert-deftest drover-opencode-test-submitted-run ()
+  "A scheduled prompt and command carry the run they are of, by which the service's record tells them."
+  (drover-opencode-test-with-commands
+    (let ((metadata '((drover . ((run . "run-1") (submitted . t))))))
+      (dolist (text '("/review HEAD" "Plain words"))
+        (drover-backend-call session :submit (propertize text 'drover-run "run-1") #'ignore #'ignore))
+      (should (equal (plist-get (cddr (car commands)) :metadata) metadata))
+      (should (equal (plist-get (cdr (car sent)) :metadata) metadata))
+      (should-not (text-properties-at 0 (alist-get 'run (alist-get 'drover (plist-get (cdr (car sent)) :metadata)))))
+      ;; The next prompt is of no run.
+      (drover-backend-call session :submit "Plain words" #'ignore #'ignore)
+      (should (equal (plist-get (cdr (car sent)) :metadata) '((drover . ((submitted . t)))))))))
+
+(defmacro drover-opencode-test-with-records (inbox pages &rest body)
+  "Run BODY, the service answering INBOX and the PAGES of a session's prompts.
+Each is a list of records, the newest first, or an `opencode-error'.
+`asked' collects (PATH . QUERY), oldest first, and `received' asks the
+engine for a prompt, returning its answer."
+  (declare (indent 2) (debug t))
+  `(let ((asked nil)
+         (pages ,pages))
+     (cl-letf (((symbol-function 'opencode-request)
+                (lambda (method path &rest keys)
+                  (should (eq method 'get))
+                  (should (equal (plist-get keys :directory) "/work/"))
+                  (setq asked (append asked (list (cons path (plist-get keys :query)))))
+                  (let ((answer (if (string-suffix-p "/inbox" path) ,inbox (pop pages))))
+                    (if (opencode-error-p answer)
+                        (funcall (plist-get keys :else) answer)
+                      (funcall (plist-get keys :then)
+                               `((data . ,answer) (cursor . ,(and pages '((next . "older")))))))))))
+       (cl-flet ((received (&rest query)
+                   (let ((answers nil))
+                     (funcall (drover-engine-property 'opencode :received)
+                              (append query '(:id "ses_1" :directory "/work/" :text "Check" :since 1000.0))
+                              (lambda (&rest answer) (push answer answers)))
+                     (should (length= answers 1))
+                     (car answers))))
+         ,@body))))
+
+(ert-deftest drover-opencode-test-received ()
+  "A prompt is found in the session's inbox, then among the prompts it took since it began to go."
+  (cl-flet ((message (time text &optional run)
+              `((type . "user") (time . ((created . ,(* 1000 time)))) (text . ,text)
+                ,@(and run `((metadata . ((drover . ((submitted . t) (run . ,run)))))))))
+            (waiting (time text &optional run)
+              `((type . "user") (time . ((created . ,(* 1000 time))))
+                (payload . ((text . ,text)
+                            ,@(and run `((metadata . ((drover . ((submitted . t) (run . ,run))))))))))))
+    ;; Not taken yet, as the agent works.
+    (drover-opencode-test-with-records (list '((type . "compaction") (payload)) (waiting 1005 "Check" "run-1")) nil
+      (should (equal (received :backend 'opencode :run "run-1") '(received 1005.0)))
+      (should (equal asked '(("/api/session/ses_1/inbox")))))
+    ;; By its run alone: the same text another run sent is not it.
+    (drover-opencode-test-with-records nil
+        (list (list (message 1020 "Check" "run-2") (message 1010 "What /review expands to" "run-1")))
+      (should (equal (received :backend 'opencode :run "run-1") '(received 1010.0)))
+      (should (equal (mapcar #'car asked) '("/api/session/ses_1/inbox" "/api/session/ses_1/message"))))
+    (drover-opencode-test-with-records nil (list (list (message 1020 "Check" "run-2") (message 1010 "Check")))
+      (should (equal (received :backend 'opencode :run "run-1") '(absent))))
+    ;; Page after page, until what came before it began to go.
+    (drover-opencode-test-with-records nil
+        (list (list (message 1050 "Later")) (list (message 1040 "Again")) (list (message 990 "Check" "run-1"))
+              (list (message 980 "Older")))
+      (should (equal (received :backend 'opencode :run "run-1") '(absent)))
+      (should (equal (mapcar (lambda (request) (alist-get 'cursor (cdr request))) asked) '(nil nil "older" "older")))
+      ;; A cursor holds the order: the service takes it alone.
+      (should (equal (mapcar (lambda (request) (alist-get 'order (cdr request))) asked) '(nil "desc" nil nil)))
+      (should (length= pages 1)))
+    ;; Sent by another front end, or with no run: by its text.
+    (drover-opencode-test-with-records nil (list (list (message 1010 "Check\n\nThe ticket changed.")))
+      (should (equal (received :backend 'agent-shell :run "run-1") '(received 1010.0))))
+    (let ((opening "A reply came in the thread you watch, which you should read before anything else: "))
+      (drover-opencode-test-with-records nil (list (list (message 1010 (concat opening "two"))))
+        (should (eq (car (received :backend 'agent-shell :text (concat opening "one"))) 'untold))))
+    ;; The session deleted; the service away, at either request, or without this route.
+    (dolist (case `((gone :status 404 :tag "SessionNotFoundError" :message "No session")
+                    (nil :status 404 :message "Not found")
+                    (nil :message "no connection to 127.0.0.1:28894 within 5 s")))
+      (let ((failure (apply #'opencode-error--make :method 'get :path "/api/session/ses_1/inbox" (cdr case))))
+        (drover-opencode-test-with-records failure nil
+          (should (eq (car (received :backend 'opencode :run "run-1")) (car case))))
+        (drover-opencode-test-with-records nil (list failure)
+          (should (eq (car (received :backend 'opencode :run "run-1")) (car case))))))))
+
+(ert-deftest drover-opencode-test-switch-lost ()
+  "An option the service did not answer is told as lost, unlike one it refused."
+  (with-temp-buffer
+    (let ((told nil))
+      (pcase-dolist (`(,failure . ,keys) '((lost :message "no connection to 127.0.0.1:28894 within 5 s")
+                                           (lost :status 500 :message "Broken")
+                                           (nil :status 404 :message "No such model")))
+        (funcall (drover-opencode--switch-failure (current-buffer) "the model" (lambda (why) (setq told why)))
+                 (apply #'opencode-error--make :method 'post :path "/api/session/ses_1/model" keys))
+        (should (string-search (plist-get keys :message) told))
+        (should (eq (get-text-property 0 'drover-failure told) failure))))))
 
 (ert-deftest drover-opencode-test-command-checked ()
   "A prompt that begins with a command the service is known to offer is checked as a command."

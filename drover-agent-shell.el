@@ -640,7 +640,8 @@ draft is touched; a turn running queues it (see
 (defun drover-agent-shell--deliver (session text then else)
   "Submit TEXT to the shell of SESSION now, then call THEN, or ELSE with a message.
 While a turn runs, the shell queues TEXT, to go once the turn ends, and
-THEN is told so.  The backend's :submit."
+THEN is told so.  ELSE gets t too when nothing went, the shell gone.
+The backend's :submit."
   (if-let* ((buffer (drover-session-buffer session)))
       (let* ((busy (with-current-buffer buffer (shell-maker-busy)))
              (failure (condition-case err
@@ -653,7 +654,7 @@ THEN is told so.  The backend's :submit."
         (cond (failure (funcall else failure))
               (busy (funcall then "queued in the shell behind its running turn"))
               (t (funcall then))))
-    (funcall else "the shell is gone")))
+    (funcall else "the shell is gone" t)))
 
 ;;;; Options of running shells
 

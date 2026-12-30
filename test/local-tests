@@ -1133,6 +1133,7 @@ drover-opencode-test-prompt-actions-run
 drover-opencode-test-prompts-told
 drover-opencode-test-real-displays
 drover-opencode-test-recap
+drover-opencode-test-received
 drover-opencode-test-recorded-catalogs
 drover-opencode-test-records-made-once
 drover-opencode-test-ref-model
@@ -1168,6 +1169,8 @@ drover-opencode-test-status-jobs-left-running
 drover-opencode-test-status-retrying
 drover-opencode-test-status-retrying-time-zone
 drover-opencode-test-status-working
+drover-opencode-test-submitted-run
+drover-opencode-test-switch-lost
 drover-opencode-test-teardown-keeps-other-actions
 drover-opencode-test-unarchive-confirmed
 drover-opencode-test-uninstall-and-install
@@ -1307,8 +1310,12 @@ drover-prompts-test-ignored
 drover-prompts-test-ignored-through-a-link
 drover-prompts-test-limit-and-period
 drover-prompts-test-lines-skipped
+drover-prompts-test-match
 drover-prompts-test-opencode
 drover-prompts-test-queue-before-the-ledger
+drover-prompts-test-received-claude-code
+drover-prompts-test-received-codex
+drover-prompts-test-received-slices
 drover-prompts-test-wire
 drover-query-test-fields
 drover-query-test-in

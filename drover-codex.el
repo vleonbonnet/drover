@@ -39,6 +39,8 @@
 (require 'drover-model)
 (require 'drover-transcript)
 
+(autoload 'drover-prompts-received "drover-prompts")
+
 (declare-function drover-codex-rollouts--file "drover-codex-rollouts" (id))
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
@@ -653,6 +655,7 @@ arrived.  THEN gets ID, ELSE why it could not.  The engine's :import."
                           :export #'drover-codex--export
                           :import #'drover-codex--import
                           :record-directory #'drover-codex--record-directory
+                          :received (apply-partially #'drover-prompts-received 'codex)
                           :providers drover-codex-providers
                           :default-provider drover-codex-default-provider))
 
