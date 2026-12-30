@@ -1739,7 +1739,8 @@ of HANDED, quoted in it, are told their pieces went to the new session
              (options (with-current-buffer buffer
                         (append (plist-get resolved :options)
                                 (list :title drover-prompt-title
-                                      :defaults (alist-get engine drover-prompt--defaults))
+                                      :defaults (alist-get engine drover-prompt--defaults)
+                                      :picked t)
                                 (and hidden (list :hidden t)))))
              (text (plist-get content :text))
              (settled nil)
@@ -1836,7 +1837,7 @@ their pieces went to it (see `drover-prompt--handed')."
     (let* ((resolved (drover-prompt--resolve target nil (drover-prompt-explicit-options buffer) buffer))
            (_ (when-let* ((why (plist-get resolved :failure))) (user-error "%s" why)))
            (options (append (plist-get resolved :options)
-                            (list :title (buffer-local-value 'drover-prompt-title buffer))))
+                            (list :title (buffer-local-value 'drover-prompt-title buffer) :picked t)))
            (model (plist-get options :model))
            (attachments (plist-get content :attachments)))
       (when model

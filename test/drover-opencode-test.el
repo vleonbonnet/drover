@@ -4095,6 +4095,31 @@ warnings of drover, newest first, `results' what THEN and ELSE got, as
                    '((id . "gpt-6.1-sol-fast") (providerID . "openai") (variant . "low"))))
     (should (cl-every (lambda (result) (eq (car result) 'then)) results))))
 
+(ert-deftest drover-opencode-test-new-session-default-is-the-users ()
+  "A session started on a model makes it the last model only when the user picked it."
+  (let ((create-session (symbol-function 'opencode-session-create)))
+    (drover-opencode-test-with-creation
+      (let* ((defaults (drover-opencode-fixtures-defaults "build"))
+             (model (drover-opencode-fixtures-catalog-model defaults "openai" "gpt-5.5"))
+             (recorded (lambda (options)
+                         ;; Through opencode.el, up to its requests to the service.
+                         (let ((paths nil))
+                           (cl-letf (((symbol-function 'opencode-session-create) create-session)
+                                     ((symbol-function 'opencode-session-open) #'ignore)
+                                     ((symbol-function 'opencode-request)
+                                      (lambda (method path &rest keys)
+                                        (push (list method path) paths)
+                                        (when (equal path "/api/session")
+                                          (funcall (plist-get keys :then) '((data . ((id . "ses_new")))))))))
+                             (create (append options (list :defaults defaults))))
+                           (should (member '(post "/api/session") paths))
+                           (and (member '(post "/api/experimental/model/last") paths) t)))))
+        (should (funcall recorded (list :model model :picked t)))
+        (should (funcall recorded (list :variant 'low :picked t)))
+        ;; As an agent, a task or a fan-out starts one.
+        (should-not (funcall recorded (list :model model)))
+        (should-not (funcall recorded (list :variant 'low)))))))
+
 (ert-deftest drover-opencode-test-new-session-failures ()
   "A creation refused, signaling or too long goes to ELSE, once."
   (drover-opencode-test-with-creation

@@ -2350,8 +2350,10 @@ ENGINE must be `opencode', the one engine the backend starts.  The
 session runs the agent of OPTIONS when DIRECTORY has it as an agent
 a session can run, else the default agent, named so that the agent's
 reminder is stored before the first prompt; and the model of
-`drover-opencode--new-session-model'.  The agent catalog is waited for
-at most `drover-opencode-timeout' seconds, and so is the session, both
+`drover-opencode--new-session-model', which becomes the last model, the
+one later sessions start on, only when the user picked it, :picked in
+OPTIONS.  The agent catalog is waited for at most
+`drover-opencode-timeout' seconds, and so is the session, both
 asynchronously.  THEN receives the new `drover-session' once its buffer
 exists, ELSE a message.  The backend's :create."
   (let* ((agent (plist-get options :agent))
@@ -2394,6 +2396,7 @@ exists, ELSE a message.  The backend's :create."
                       :model (drover-opencode--new-session-model
                               (plist-get options :defaults) agent
                               (plist-get options :model) (plist-get options :variant) directory)
+                      :pick (plist-get options :picked)
                       :no-display (plist-get options :hidden)
                       :callback (lambda (info)
                                   (funcall settle then

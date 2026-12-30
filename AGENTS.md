@@ -15,9 +15,9 @@ Emacs package gathering the sessions of coding agent front ends (opencode.el, Cl
 
 You may evaluate code in the user's running Emacs through Anvil, to inspect state or to try a change; follow `~/.emacs.d/AGENTS.md` (no buffers displayed, no prompts). drover loads over an older copy of itself, so a reload is safe.
 
-- This Mac installs drover from this checkout. After merging to main: `(val/elpaca/update-packages 'drover :rebuild t)` with `emacs-eval-async`.
-- Core runs its own drover, from GitHub: once main is pushed, `ssh core "/ucrt64/bin/emacsclient -f ~/.emacs.d/server/server --eval \"(val/elpaca/update-packages 'drover)\""`.
-- Both run in the background. The outcome, such as `updated a1b2c3d → e4f5a6b · rebuilt · reloaded`, or the failure: `(list (car (gethash (val/elpaca/package-key 'drover) val/elpaca/stories)) (val/maintenance/failure 'update (val/elpaca/package-key 'drover)))`.
+- This Mac installs drover from this checkout. After merging to main: `(maintenance-elpaca-update-packages 'drover :rebuild t)` with `emacs-eval-async`.
+- Core runs its own drover, from GitHub: once main is pushed, `ssh core "/ucrt64/bin/emacsclient -f ~/.emacs.d/server/server --eval \"(maintenance-elpaca-update-packages 'drover)\""`.
+- Both run in the background. The outcome, such as `updated a1b2c3d → e4f5a6b · rebuilt · reloaded`, or the failure: `(list (car (gethash (maintenance-elpaca-package-key 'drover) maintenance-elpaca-stories)) (maintenance-failure 'update (maintenance-elpaca-package-key 'drover)))`.
 
 ## Boundaries
 
