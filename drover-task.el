@@ -34,8 +34,10 @@
 ;; as the repository's settings say (`drover-task-repositories'), then
 ;; cleans up: a snapshot of the worktree kept as a ref, the worktree
 ;; removed, the branch deleted once merged, the sessions archived, the
-;; heading marked done on the user's word.  `drover-task-sweep', W,
-;; lists the worktrees that may go, deleting nothing.
+;; heading marked done on the user's word.  `drover-task-review-how', T,
+;; shows how the repository works, as drover read it, and changes it for
+;; the task.  `drover-task-sweep', W, lists the worktrees that may go,
+;; deleting nothing.
 ;;
 ;; Drover keeps no index of tasks: the heading is read when needed,
 ;; what was read kept in memory until its buffer changes.  A session
@@ -107,10 +109,10 @@ How the repository works is the repository's to say, never this
 option's: how finished work lands, where its worktrees go when it
 says, the setup of a new worktree and the checks before a push are
 read from its AGENTS.md or CLAUDE.md and its conventional files (see
-`drover-repo-facts'), shown for confirmation the first time, and a
-heading's DROVER_FINISH, DROVER_WORKTREES, DROVER_SETUP, DROVER_CHECKS,
-DROVER_TEARDOWN and DROVER_TARGET, inherited, override them for its
-tasks.  The repository of an Org file not named here is known by its
+`drover-repo-facts'), and a heading's DROVER_FINISH, DROVER_WORKTREES,
+DROVER_SETUP, DROVER_CHECKS, DROVER_TEARDOWN and DROVER_TARGET,
+inherited, override them for its tasks (see `drover-task-review-how').
+The repository of an Org file not named here is known by its
 remote's name, and works in worktrees under the root."
   :type '(alist :key-type (string :tag "Name")
                 :value-type (plist :options ((:checkout (choice directory (alist :key-type string :value-type directory)))
@@ -1161,7 +1163,10 @@ FACTS are what `drover-repo-facts' read; OVERRIDES what the task's
 heading says, parsed (see `drover-task--overrides').  A plist: :finish,
 a method of `drover-repo-finish-methods' or nil, nothing merged;
 :placement, `sibling' or nil; :setup, :checks and :teardown, shell
-commands; :target, the branch work lands on, or nil for the default."
+commands; :target, the branch work lands on, or nil for the default;
+:how-note, all that in a line (see `drover-task--how-note');
+:finish-unknown, why finishing cannot tell how the work lands, or nil
+\(see `drover-task--finish-unknown')."
   (cl-flet ((commands (key)
               (if (plist-member overrides key)
                   (plist-get overrides key)
@@ -1177,7 +1182,57 @@ commands; :target, the branch work lands on, or nil for the default."
           :setup (commands :setup)
           :checks (commands :checks)
           :teardown (plist-get overrides :teardown)
-          :target (plist-get overrides :target))))
+          :target (plist-get overrides :target)
+          :how-note (drover-task--how-note facts overrides)
+          :finish-unknown (drover-task--finish-unknown facts overrides))))
+
+(defconst drover-task--how-note-limit 1500
+  "Characters at most of the line telling how a task works.")
+
+(defun drover-task--unread (facts)
+  "Return that the instructions FACTS tell of were not read, and why, or nil."
+  (when-let* ((why (plist-get facts :note)))
+    (format "%s not read: %s" (string-join (plist-get facts :documents) " and ") why)))
+
+(defun drover-task--how-note (facts overrides)
+  "Return how a task works, from FACTS and OVERRIDES, as a line for its LOGBOOK.
+How its work lands, its setup and its checks, each with the files it
+was read from, or the heading; then why the instructions were not
+read, if they were not.  See `drover-task--how'."
+  (cl-flet ((commands (label key)
+              (let* ((given (plist-member overrides key))
+                     (items (plist-get (if given overrides facts) key)))
+                (concat label " " (if items (drover-repo-join-commands items) "none")
+                        (cond (given " (heading)")
+                              (items (format " (%s)" (string-join (drover-repo-source-files items) ", ")))
+                              (t ""))))))
+    (let ((finish (plist-get facts :finish)))
+      (drover-bound-line
+       (string-join
+        (delq nil
+              (list (cond ((plist-get overrides :finish)
+                           (format "How: finish %s (heading)" (plist-get overrides :finish)))
+                          (finish (format "How: finish %s (%s)" (plist-get finish :method)
+                                          (string-join (drover-repo-source-files (list finish)) ", ")))
+                          ((plist-get facts :note) "How: finish not known")
+                          (t "How: finish none, the repository does not say"))
+                    (commands "setup" :setup)
+                    (commands "checks" :checks)
+                    (drover-task--unread facts)))
+        "; ")
+       drover-task--how-note-limit))))
+
+(defun drover-task--finish-unknown (facts overrides)
+  "Return why finishing a task cannot tell how its work lands, a line, or nil.
+That is when the instructions FACTS tell of were not read and the
+heading's OVERRIDES do not say it: finishing would clean the task up
+unmerged, or push work that passed other checks than prescribed."
+  (when-let* ((unread (drover-task--unread facts))
+              (missing (cond ((not (plist-get overrides :finish)) "DROVER_FINISH")
+                             ((and (eq (plist-get overrides :finish) 'merge-push)
+                                   (not (plist-member overrides :checks)))
+                              "DROVER_CHECKS"))))
+    (format "%s; finish it again, or give %s on its heading" unread missing)))
 
 (defconst drover-task--finish-labels
   '((merge-push . "merged into the main branch here, checked, then pushed")
@@ -1186,7 +1241,7 @@ commands; :target, the branch work lands on, or nil for the default."
   "How finished work lands, in words, by method.")
 
 (defun drover-task--describe-how (facts overrides)
-  "Return how the repository of FACTS works, with OVERRIDES, as lines to confirm."
+  "Return how the repository of FACTS works, with OVERRIDES, as lines to review."
   (let ((heading "the task's heading"))
     (string-join
      (delq nil
@@ -1217,32 +1272,31 @@ commands; :target, the branch work lands on, or nil for the default."
             (and (plist-get facts :note) (concat "Note: " (plist-get facts :note)))))
      "\n")))
 
-(defun drover-task--confirm-how (marker info facts)
-  "Have the user confirm how the repository of FACTS works, for the task at MARKER.
+(defun drover-task--review-how (marker info facts)
+  "Show the user how the repository of FACTS works, for the task at MARKER.
 INFO is what was read of the heading.  What the user changes is
 written on the heading, as its DROVER_ properties, for this task and
-those below it; accepted, the facts are kept confirmed (see
-`drover-repo-confirm').  Return (FACTS . INFO), as accepted; signal a
-`user-error' when cancelled."
-  (catch 'done
-    (while t
+those below it, until the user is done."
+  (let ((choice nil))
+    (while (not (equal choice "Done"))
       (let* ((overrides (drover-task--overrides (plist-get info :overrides)))
-             (choice (completing-read
+             (how (drover-task--how facts overrides))
+             (write (lambda (property value)
+                      (drover-task-org-write marker (list (cons property value)))
+                      (setq info (if-let* ((id (plist-get info :id)))
+                                     (drover-task-read marker id)
+                                   (drover-task-org-read marker))))))
+        (setq choice (completing-read
                       (format "How %s works, as %s says:\n%s\n> " (plist-get facts :key)
                               (if (plist-get facts :documents)
                                   (string-join (plist-get facts :documents) " and ")
                                 "its conventional files")
                               (drover-task--describe-how facts overrides))
-                      '("Accept" "Finish otherwise for this task" "Worktrees otherwise for this task"
+                      '("Done" "Finish otherwise for this task" "Worktrees otherwise for this task"
                         "Setup otherwise for this task" "Checks otherwise for this task"
-                        "Read the instructions again" "Cancel")
-                      nil t nil nil "Accept"))
-             (write (lambda (property value)
-                      (drover-task-org-write marker (list (cons property value)))
-                      (setq info (drover-task-read marker (plist-get info :id))))))
+                        "Read the instructions again")
+                      nil t nil nil "Done"))
         (pcase choice
-          ("Accept"
-           (throw 'done (cons (if (plist-get facts :confirmed) facts (drover-repo-confirm facts)) info)))
           ("Finish otherwise for this task"
            (funcall write "DROVER_FINISH"
                     (completing-read "Finish: " '("merge-push" "merge" "pr" "none") nil t)))
@@ -1251,27 +1305,22 @@ those below it; accepted, the facts are kept confirmed (see
           ("Setup otherwise for this task"
            (funcall write "DROVER_SETUP"
                     (let ((text (read-string "Setup, joined by &&, or none: "
-                                             (drover-repo-join-commands (plist-get facts :setup)))))
+                                             (drover-repo-join-commands (plist-get how :setup)))))
                       (if (string-blank-p text) "true" text))))
           ("Checks otherwise for this task"
            (funcall write "DROVER_CHECKS"
                     (let ((text (read-string "Checks, joined by &&, or none: "
-                                             (drover-repo-join-commands (plist-get facts :checks)))))
+                                             (drover-repo-join-commands (plist-get how :checks)))))
                       (if (string-blank-p text) "true" text))))
           ("Read the instructions again"
-           (setq facts (drover-repo-facts-now (plist-get facts :root) t)))
-          (_ (user-error "Task %s left as it is" (plist-get info :title))))))))
+           (setq facts (drover-repo-facts-now (plist-get facts :root) t))))))))
 
-(defun drover-task-how (marker info directory &optional quiet)
-  "Return how the task INFO tells of, at MARKER, works, in DIRECTORY's repository.
+(defun drover-task-how (info directory)
+  "Return how the task INFO tells of works, in DIRECTORY's repository.
 Read from the repository, waited for (see `drover-repo-facts'), the
-heading's overrides over it, and confirmed by the user the first time
-unless QUIET.  See `drover-task--how' for the value."
-  (let ((facts (drover-repo-facts-now directory)))
-    (when (and (not quiet) marker (not (plist-get facts :confirmed)))
-      (pcase-let ((`(,accepted . ,read) (drover-task--confirm-how marker info facts)))
-        (setq facts accepted info read)))
-    (drover-task--how facts (drover-task--overrides (plist-get info :overrides)))))
+heading's overrides over it.  See `drover-task--how' for the value."
+  (drover-task--how (drover-repo-facts-now directory)
+                    (drover-task--overrides (plist-get info :overrides))))
 
 (defconst drover-task--wire-overrides
   '((:finish . :finish-method) (:placement . :placement) (:setup . :setup-commands)
@@ -1393,7 +1442,7 @@ from which base are asked too."
              (checkout (and (null host) (drover-task-checkout entry))))
         (when (and (null host) (not (and checkout (file-directory-p checkout))))
           (user-error "No checkout of %s on this host: see `drover-task-repositories'" (car entry)))
-        (let* ((how (and checkout (drover-task-how marker info checkout)))
+        (let* ((how (and checkout (drover-task-how info checkout)))
                (target (or (plist-get how :target)
                            (and checkout (drover-git-default-branch checkout t))
                            "main"))
@@ -1412,7 +1461,7 @@ from which base are asked too."
                         :directory (and (eq kind 'in-place) checkout)
                         :finish (plist-get how :finish) :placement (plist-get how :placement)
                         :setup (plist-get how :setup) :checks (plist-get how :checks)
-                        :teardown (plist-get how :teardown))
+                        :teardown (plist-get how :teardown) :how-note (plist-get how :how-note))
                   (list :overrides (plist-get info :overrides))
                   plan))))))
 
@@ -1453,6 +1502,18 @@ Those of the attempt NUMBER, the first by default, end in its suffix
               (if-let* ((note (plist-get plan :base-note))) (concat "; " note) ""))
     (format "Working in %s, on %s." (abbreviate-file-name (plist-get plan :directory)) (or host drover-host))))
 
+(defun drover-task--with-how-note (note plan)
+  "Return NOTE, on the worktree of PLAN, and how PLAN's repository works.
+A task in place or in a folder has no setup, nor anything to merge:
+NOTE is all there is to tell."
+  (if-let* ((how (and (eq (plist-get plan :kind) 'worktree) (plist-get plan :how-note))))
+      (format "%s\n%s." note how)
+    note))
+
+(defun drover-task--start-note (plan &optional host)
+  "Return the LOGBOOK note telling where and how PLAN works, on HOST."
+  (drover-task--with-how-note (drover-task--made-note plan host) plan))
+
 (defun drover-task--start-here (marker plan &optional before-session)
   "Start PLAN, the task at MARKER, here: its place, then a session there.
 BEFORE-SESSION, if any, is called with PLAN and a function of a plan
@@ -1490,7 +1551,7 @@ that function later, with the plan completed, or never."
                  (funcall start plan))))))))
      (lambda (plan)
        (drover-task-org-write marker (drover-task--attempt-properties plan)
-                              (drover-task--made-note plan))
+                              (drover-task--start-note plan))
        (drover-task-read marker)))))
 
 (defun drover-task-start-heading (marker before-session &optional plan goal)
@@ -1538,7 +1599,7 @@ under that goal, which the host runs (see `drover-remote-goal')."
          :carry (if (plist-get plan :carry) t :false)
          :body (or (plist-get plan :body) :false))
    (drover-task--request-agent plan)
-   (drover-task--request-overrides plan '(:placement :setup :target))))
+   (drover-task--request-overrides plan '(:finish :placement :setup :checks :target))))
 
 (defun drover-task--request-agent (plan)
   "Return the agent PLAN's session runs, as a request carries it, or nil.
@@ -1573,17 +1634,19 @@ Where it works goes on the heading, and its session is noted as the
 task's.  Return a plist: :failure, why it did not start, ERROR when the
 host did not answer; else :key, its session's key here, or nil when
 the answer names none; and with either, :directory and :branch, where
-it works there, when the answer tells."
+it works there, and :how-note, how its repository works there, when
+the answer tells."
   (let* ((field (lambda (key) (drover-task--remote-string (and (listp reply) (plist-get reply key)) 1024)))
          (made (or (funcall field :worktree) (funcall field :directory)))
-         (place (list :directory made :branch (funcall field :branch))))
+         (how (drover-bound-line (and (listp reply) (plist-get reply :how)) drover-task--how-note-limit))
+         (place (list :directory made :branch (funcall field :branch) :how-note how)))
     (when made
       (let ((there (list :kind (plist-get plan :kind) :worktree (funcall field :worktree)
                          :directory (funcall field :directory) :branch (funcall field :branch)
                          :base (or (funcall field :base) "") :base-ref (or (funcall field :base-ref) "its base")
-                         :repo (plist-get plan :repo))))
+                         :repo (plist-get plan :repo) :how-note how)))
         (drover-task-org-write marker (drover-task--attempt-properties there host)
-                               (drover-task--made-note there host))
+                               (drover-task--start-note there host))
         (drover-task-read marker)))
     (cond
      (error (append (list :failure error) place))
@@ -1733,14 +1796,14 @@ them, never as this host's file names."
                                           (drover-warn "No session started for %s: %s" (plist-get info :title) session))))
          (drover-task--remote-session plan)))
       ('setup
-       (let ((context (drover-task--context (drover-task--with-how marker info plan))))
+       (let ((context (drover-task--context (drover-task--with-how info plan))))
          (drover-task-git-steps (list #'drover-task--step-setup) context
                                 (lambda (why)
                                   (drover-with-reporting "task setup"
                                     (if why
                                         (drover-warn "Task %s: %s" (plist-get info :title) why)
                                       (drover-task-start-session plan)))))))
-      ('recreate (drover-task--recreate marker (drover-task--with-how marker info plan))))))
+      ('recreate (drover-task--recreate marker (drover-task--with-how info plan))))))
 
 (defun drover-task--recreate (marker plan)
   "Make the worktree of PLAN, the task at MARKER, again from its branch."
@@ -1754,9 +1817,11 @@ them, never as this host's file names."
                          (if (not (plist-get result :ok))
                              (drover-warn "Could not make %s again: %s" worktree (drover-task-git-why result))
                            (drover-task-git-write-marker worktree (plist-get plan :id) 'running)
-                           (drover-task-org-write marker nil (format "Worktree %s made again from %s."
-                                                                     (abbreviate-file-name worktree)
-                                                                     (plist-get plan :branch)))
+                           (drover-task-org-write marker nil (drover-task--with-how-note
+                                                              (format "Worktree %s made again from %s."
+                                                                      (abbreviate-file-name worktree)
+                                                                      (plist-get plan :branch))
+                                                              plan))
                            (let ((context (drover-task--context plan)))
                              (drover-task-git-steps (list #'drover-task--step-lock #'drover-task--step-include
                                                           #'drover-task--step-submodules #'drover-task--step-setup)
@@ -1926,10 +1991,9 @@ values that work, when a choice is left (see `drover-task--refuse')."
 (defun drover-task--plan-how (plan info callback)
   "Call CALLBACK with PLAN, of the task of INFO, and how its repository works.
 Read in its checkout here, never waited for (see `drover-repo-facts').
-CALLBACK gets the plan, or a string: why it cannot start, the facts of
-its repository not accepted by the user yet, which only the user does,
-as `drover-task-start' shows them.  A plan without a checkout here, a
-folder's or another host's, is given as it is, with its target."
+CALLBACK gets the plan, or a string: why it cannot start.  A plan
+without a checkout here, a folder's or another host's, is given as it
+is, with its target."
   (let ((checkout (plist-get plan :checkout)))
     (cond
      ((eq (plist-get plan :kind) 'folder) (funcall callback plan))
@@ -1942,15 +2006,12 @@ folder's or another host's, is given as it is, with its target."
            (funcall
             callback
             (condition-case err
-                (if (not (plist-get facts :confirmed))
-                    (format "How %s works was not accepted yet: the user accepts it once, starting a task of it with `drover-task-start' in Emacs, which shows what drover read of its instructions"
-                            (plist-get plan :repo))
-                  (let ((how (drover-task--how facts (drover-task--overrides (plist-get info :overrides)))))
-                    (append (list :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
-                                  :finish (plist-get how :finish) :placement (plist-get how :placement)
-                                  :setup (plist-get how :setup) :checks (plist-get how :checks)
-                                  :teardown (plist-get how :teardown))
-                            plan)))
+                (let ((how (drover-task--how facts (drover-task--overrides (plist-get info :overrides)))))
+                  (append (list :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
+                                :finish (plist-get how :finish) :placement (plist-get how :placement)
+                                :setup (plist-get how :setup) :checks (plist-get how :checks)
+                                :teardown (plist-get how :teardown) :how-note (plist-get how :how-note))
+                          plan))
               (error (drover-error-message err)))))))))))
 
 (defun drover-task--started-plist (outcome plan session &optional note)
@@ -1996,12 +2057,14 @@ answers."
                          (if (stringp session)
                              (list :failure (concat "its place is made, but no session started: " session)
                                    :directory (plist-get plan :directory) :branch (plist-get plan :branch))
-                           (drover-task--started-plist 'started plan session))))))))))
+                           (drover-task--started-plist 'started plan session
+                                                       (and (eq (plist-get plan :kind) 'worktree)
+                                                            (plist-get plan :how-note))))))))))))
      (lambda (plan)
        (condition-case err
            (drover-quietly
              (drover-task-org-write marker (drover-task--attempt-properties plan)
-                                    (drover-task--made-note plan))
+                                    (drover-task--start-note plan))
              (drover-task-read marker))
          (error (setq unwritten (drover-error-message err))))))))
 
@@ -2085,7 +2148,8 @@ here, which this host may not list yet."
                    (t (list :outcome outcome :key (plist-get noted :key) :host host
                             :id (plist-get plan :id) :title (plist-get plan :title)
                             :directory (or (plist-get noted :directory) (plist-get plan :directory))
-                            :branch (or (plist-get noted :branch) (plist-get plan :branch)))))))))
+                            :branch (or (plist-get noted :branch) (plist-get plan :branch))
+                            :note (plist-get noted :how-note))))))))
    (+ drover-task-setup-timeout 120)))
 
 (defun drover-task-start-host (info choices)
@@ -2116,11 +2180,10 @@ A task working somewhere already continues: another session starts in
 its place, on the host it is on, nothing written.  Otherwise its place
 is made and a session started there, sent a prompt linking the heading.
 What the heading and CHOICES leave open is refused, never asked:
-several repositories, neither a repository nor a folder, a repository
-whose facts the user has not accepted yet.  So is an agent its harness
-does not offer where it works, those it offers named, before its place
-is made (see `drover-task--agent-refusal'); the host starting it tells
-of its own.
+several repositories, neither a repository nor a folder.  So is an
+agent its harness does not offer where it works, those it offers named,
+before its place is made (see `drover-task--agent-refusal'); the host
+starting it tells of its own.
 
 CALLBACK is called once, perhaps before this returns, with a plist:
 \(:failure WHY), WHY naming what is missing and the values that work,
@@ -2128,7 +2191,7 @@ with :directory and :branch when its place was made all the same; else
 :outcome, `started' or `continued', :session, its session, or for one
 of another host :key, its key here, and :host, then :id and :title, the
 task's, :directory and :branch, where it works, and :note, a line more
-or nil."
+or nil, such as how the repository of a new worktree works."
   (let ((callback (drover-task--once callback))
         (repo (plist-get choices :repo))
         (directory (plist-get choices :directory))
@@ -2168,6 +2231,35 @@ or nil."
                         (if why
                             (funcall callback (list :failure (concat why "; nothing started")))
                           (drover-task--start-unshown marker plan callback))))))))))))))))
+
+;;;; Reviewing how a task works
+
+;;;###autoload
+(defun drover-task-review-how ()
+  "Show how the repository of the task point refers to works, to change it.
+The task is that of the Org heading point refers to (see
+`drover-task-org-at-point'), else of the session at point.  What drover
+read of the repository shows with where it read it: how finished work
+lands, where worktrees go, the setup and the checks.  A change is
+written on the heading, as its DROVER_ properties, for this task and
+those below it.  Starting a task asks none of it, and notes it in the
+heading's LOGBOOK."
+  (interactive)
+  (drover-start)
+  (pcase-let* ((`(,marker . ,info)
+                (if (drover-task-org-here-p)
+                    (let ((marker (drover-task--heading-marker)))
+                      (cons marker (drover-task-org-read marker)))
+                  (drover-task--finish-context)))
+               (repository (or (drover-task-repository (plist-get (car (plist-get info :attempts)) :repo))
+                               (drover-task--resolve-repository info marker nil)))
+               (_ (when (eq repository 'folder)
+                    (user-error "Task %s works in a folder, of no repository" (plist-get info :title))))
+               (checkout (drover-task-checkout repository)))
+    (unless (and checkout (file-directory-p checkout))
+      (user-error "No checkout of %s on this host: see `drover-task-repositories'" (car repository)))
+    ;; Asking for the repository may have written it on the heading.
+    (drover-task--review-how marker (drover-task-org-read marker) (drover-repo-facts-now checkout))))
 
 ;;;; Finishing
 
@@ -2242,26 +2334,29 @@ first.  A task of another host is finished by that host."
     (let ((data (json-parse-string (plist-get result :output) :object-type 'plist)))
       (list :state (plist-get data :state) :head (plist-get data :headRefOid)))))
 
-(defun drover-task--with-how (marker info plan)
-  "Return PLAN, the task INFO tells of at MARKER, with how its repository works.
-Read in its main checkout, confirmed the first time (see
-`drover-task-how'); PLAN alone without a checkout here."
+(defun drover-task--with-how (info plan)
+  "Return PLAN, the task INFO tells of, with how its repository works.
+Read in its main checkout (see `drover-task-how'); PLAN alone without a
+checkout here."
   (let ((checkout (plist-get plan :checkout)))
     (if (not (and checkout (file-directory-p checkout)))
         plan
-      (let ((how (drover-task-how marker info checkout)))
+      (let ((how (drover-task-how info checkout)))
         (append (list :finish (plist-get how :finish) :placement (plist-get how :placement)
                       :setup (plist-get how :setup) :checks (plist-get how :checks)
-                      :teardown (plist-get how :teardown))
+                      :teardown (plist-get how :teardown) :how-note (plist-get how :how-note)
+                      :finish-unknown (plist-get how :finish-unknown))
                 plan)))))
 
 (defun drover-task--finish-here (marker info plan)
   "Finish PLAN, the task INFO tells of at MARKER, on this host."
   (let* ((title (plist-get info :title))
-         (plan (drover-task--with-how marker info plan))
+         (plan (drover-task--with-how info plan))
          (method (and (plist-get plan :worktree) (plist-get plan :finish)))
          (worktree (plist-get plan :worktree))
          (exists (and worktree (file-directory-p worktree)))
+         (_ (when-let* ((why (and exists (plist-get plan :finish-unknown))))
+              (user-error "Task %s left as it is: %s" title why)))
          (pr-state (and (eq method 'pr) (plist-get plan :pr) exists (drover-task--pr-state plan)))
          (cleanup (or (not (eq method 'pr))
                       (and pr-state (not (equal (plist-get pr-state :state) "OPEN")))))
@@ -3312,11 +3407,12 @@ heading overrides it.  Its session starts in no window."
           :directory (and (eq mode 'in-place) checkout) :hidden t
           :agent (drover-task--remote-agent message)
           :placement (plist-get how :placement) :setup (plist-get how :setup)
-          :teardown (plist-get how :teardown) :checks (plist-get how :checks))))
+          :teardown (plist-get how :teardown) :checks (plist-get how :checks)
+          :how-note (plist-get how :how-note))))
 
 (defun drover-task--remote-prepare (peer message reply plan)
   "Make the place of PLAN, as MESSAGE asks for PEER, then a session there.
-REPLY tells where it works.  PLAN is as `drover-task--remote-plan'
+REPLY tells where and how it works.  PLAN is as `drover-task--remote-plan'
 makes it."
   (drover-task-prepare
    plan
@@ -3327,7 +3423,9 @@ makes it."
                                 :directory (or (plist-get plan :directory) :false)
                                 :branch (or (plist-get plan :branch) :false)
                                 :base (or (plist-get plan :base) :false)
-                                :base-ref (or (plist-get plan :base-ref) :false))))
+                                :base-ref (or (plist-get plan :base-ref) :false)
+                                :how (or (and (eq (plist-get plan :kind) 'worktree) (plist-get plan :how-note))
+                                         :false))))
          (cond
           ((and why (not (plist-get plan :made)) (eq (plist-get plan :kind) 'worktree)) (funcall reply nil why))
           (why (funcall reply (append (list :failure why) made)))
@@ -3429,52 +3527,54 @@ changes are told back unless the peer said to discard them."
        checkout
        (lambda (facts)
          (drover-with-reporting "remote task finish"
-				(let* ((how (drover-task--how facts (drover-task--message-overrides message)))
-				       (exists (file-directory-p worktree))
-				       (plan (list :id id :title (or (drover-task--remote-string (plist-get message :title) 300) id)
-						   :jira (drover-task--remote-string (plist-get message :jira) 40)
-						   :repo (car entry) :entry entry :checkout checkout
-						   :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
-						   :checks (plist-get how :checks) :teardown (plist-get how :teardown)
-						   :worktree worktree :directory worktree :branch branch
-						   :pr (drover-task--remote-string (plist-get message :pr) 300)
-						   :method (plist-get how :finish) :exists exists)))
-				  (drover-task-git
-				   (if exists worktree checkout) (if exists '("status" "--porcelain=v1" "--untracked-files=all") '("--version"))
-				   (lambda (status)
-				     (drover-with-reporting "remote task finish"
-							    (let ((dirty (and exists (drover-task-git-parse-status (plist-get status :output)))))
-							      (if (and dirty (not (eq (plist-get message :discard) t)))
-								  (funcall reply (list :dirty (string-join (seq-take dirty 10) ", ")))
-								(let ((finish
-								       (lambda (pr-state)
-									 (let ((cleanup (or (not (eq (plist-get plan :method) 'pr))
-											    (and pr-state (not (equal (plist-get pr-state :state) "OPEN"))))))
-									   (if (and pr-state (equal (plist-get pr-state :state) "OPEN"))
-									       (funcall reply nil (format "its pull request is still open: %s" (plist-get plan :pr)))
-									     (drover-task-finish-plan
-									      (append (list :dirty dirty :pr-state pr-state :cleanup cleanup) plan) t
-									      (lambda (outcome)
-										(funcall reply (append (list :note (or (plist-get outcome :note) :false)
-													     :removed (if (plist-get outcome :removed) t :false))
-												       (and (plist-get outcome :failure)
-													    (list :failure (plist-get outcome :failure)))
-												       (and (plist-get outcome :pr)
-													    (list :pr (plist-get outcome :pr))))))))))))
-								  (if (and (eq (plist-get plan :method) 'pr) (plist-get plan :pr) exists)
-								      (drover-task-run worktree drover-task-gh-program
-										       (list "pr" "view" (plist-get plan :pr) "--json" "state,headRefOid")
-										       (lambda (result)
-											 (let ((data (and (plist-get result :ok)
-													  (ignore-errors (json-parse-string (plist-get result :output)
-																	    :object-type 'plist)))))
-											   (if data
-											       (funcall finish (list :state (plist-get data :state)
-														     :head (plist-get data :headRefOid)))
-											     (funcall reply nil (concat "gh pr view failed: "
-															(drover-task-git-why result))))))
-										       :timeout 30)
-								    (funcall finish nil))))))))))))))))
+                                (let* ((how (drover-task--how facts (drover-task--message-overrides message)))
+                                       (exists (file-directory-p worktree))
+                                       (plan (list :id id :title (or (drover-task--remote-string (plist-get message :title) 300) id)
+                                                   :jira (drover-task--remote-string (plist-get message :jira) 40)
+                                                   :repo (car entry) :entry entry :checkout checkout
+                                                   :target (or (plist-get how :target) (drover-git-default-branch checkout t) "main")
+                                                   :checks (plist-get how :checks) :teardown (plist-get how :teardown)
+                                                   :worktree worktree :directory worktree :branch branch
+                                                   :pr (drover-task--remote-string (plist-get message :pr) 300)
+                                                   :method (plist-get how :finish) :exists exists)))
+                                  (if-let* ((why (and exists (plist-get how :finish-unknown))))
+                                      (funcall reply nil why)
+                                    (drover-task-git
+                                     (if exists worktree checkout) (if exists '("status" "--porcelain=v1" "--untracked-files=all") '("--version"))
+                                     (lambda (status)
+                                       (drover-with-reporting "remote task finish"
+                                                              (let ((dirty (and exists (drover-task-git-parse-status (plist-get status :output)))))
+                                                                (if (and dirty (not (eq (plist-get message :discard) t)))
+                                                                    (funcall reply (list :dirty (string-join (seq-take dirty 10) ", ")))
+                                                                  (let ((finish
+                                                                         (lambda (pr-state)
+                                                                           (let ((cleanup (or (not (eq (plist-get plan :method) 'pr))
+                                                                                              (and pr-state (not (equal (plist-get pr-state :state) "OPEN"))))))
+                                                                             (if (and pr-state (equal (plist-get pr-state :state) "OPEN"))
+                                                                                 (funcall reply nil (format "its pull request is still open: %s" (plist-get plan :pr)))
+                                                                               (drover-task-finish-plan
+                                                                                (append (list :dirty dirty :pr-state pr-state :cleanup cleanup) plan) t
+                                                                                (lambda (outcome)
+                                                                                  (funcall reply (append (list :note (or (plist-get outcome :note) :false)
+                                                                                                               :removed (if (plist-get outcome :removed) t :false))
+                                                                                                         (and (plist-get outcome :failure)
+                                                                                                              (list :failure (plist-get outcome :failure)))
+                                                                                                         (and (plist-get outcome :pr)
+                                                                                                              (list :pr (plist-get outcome :pr))))))))))))
+                                                                    (if (and (eq (plist-get plan :method) 'pr) (plist-get plan :pr) exists)
+                                                                        (drover-task-run worktree drover-task-gh-program
+                                                                                         (list "pr" "view" (plist-get plan :pr) "--json" "state,headRefOid")
+                                                                                         (lambda (result)
+                                                                                           (let ((data (and (plist-get result :ok)
+                                                                                                            (ignore-errors (json-parse-string (plist-get result :output)
+                                                                                                                                              :object-type 'plist)))))
+                                                                                             (if data
+                                                                                                 (funcall finish (list :state (plist-get data :state)
+                                                                                                                       :head (plist-get data :headRefOid)))
+                                                                                               (funcall reply nil (concat "gh pr view failed: "
+                                                                                                                          (drover-task-git-why result))))))
+                                                                                         :timeout 30)
+                                                                      (funcall finish nil)))))))))))))))))
 
 (defun drover-task-remote-answer (peer access message reply)
   "Answer the request MESSAGE of PEER, of ACCESS, about tasks, through REPLY.

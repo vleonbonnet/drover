@@ -126,25 +126,26 @@ Settings show their value beside the key that changes it, as Magit's menus show 
 The menu has no fixed shape: its groups fill columns of balanced height as wide as its window, one after the other as text fills a newspaper's columns, and in rows of such columns when the window is narrow, so that it takes as few lines as the width allows: across 240 columns, ten to fourteen; across 160, ten to nineteen; across 100, twenty-eight in one of drover's lists, in rows. A group may show in two or three columns side by side, or in one, as the room asks. While the menu stays open, its groups keep their place as long as they fit, as values change or you move in the list. In a session's buffer, the list in sight, 160 columns wide, it reads:
 
 #+begin_example
-Sessions         Session settings           Input                 Session                            Field       Filter     Column     Columns
- j Next           w Auto-bury on             RET Send              o Other window     + New session   subagents  =u [all|active|none]   -b branch
- B Bury quiet     ! Notify off               S-<return> Schedule   u Parent           g Refresh       older      =O [hidden|shown]      -x context
- b Select         J Jobs busy off            i Attach              c Subagent         r Rename        archived   =z [hidden|shown]      -+ changes
- l List           M Stall watch on           k Clear               v Peek             x Delete        project    =p drover  -p shown    -c created
- L Side list                                 / Slash command       R Review           z Archive       status     =s any                 -k cache
- p Project       Task                        @ Mention             A Answer           Z Wrap up       agent      =a any     -a shown    -s summary
- S Search         n Start or continue        y Copy block          <tab> Build + go   D Dismiss       model      =m any     -m shown    -$ cost
- $ Usage          F Finish                                         K Interrupt        G Goal          provider   =v any     -v shown    -g goal
-                  I Link session            Conversation           s Mark seen        h Hand off      harness    =H any     -H shown    -# attempt
-Prompt            & Attempts                 U Revert here                                            host                  -h shown
- " Prompt         W Worktrees                Y Cancel revert      View                                updated    =d any     -d shown   List
- N Task prompt                               C Compact             =o sort urgency                    text       =f any                 1…9 0 Open by number
- E Edit pending  Session runs                f Fork                =r order [asc|desc]                           =c clear
- ' Show prompt    a Agent build              H Clone               =g group status
- # Scheduled      m Model Opus 5.5           . Last answer         -f follow [off|on]
-                  P Provider Anthropic       * Items 4
-                  e Effort max               t Threads+Turns
-                  d Directory ~/src/drover   O Open link
+Sessions         Session settings           Input                 Session            View                              Columns
+ j Next           w Auto-bury on             RET Send              o Other window     =o sort urgency                   -b branch
+ B Bury quiet     ! Notify off               S-<return> Schedule   u Parent           =r order [asc|desc]               -x context
+ b Select         J Jobs busy off            i Attach              c Subagent         =g group status                   -+ changes
+ l List           M Stall watch on           k Clear               v Peek             -f follow [off|on]                -c created
+ L Side list                                 / Slash command       R Review                                             -k cache
+ p Project       Task                        @ Mention             A Answer          Field       Filter     Column      -s summary
+ S Search         n Start or continue        y Copy block          <tab> Build + go   subagents  =u [all|active|none]   -$ cost
+ $ Usage          F Finish                                         K Interrupt        older      =O [hidden|shown]      -g goal
+                  T How it works            Conversation           s Mark seen        archived   =z [hidden|shown]      -# attempt
+Prompt            I Link session             U Revert here         + New session      project    =p drover  -p shown
+ " Prompt         & Attempts                 Y Cancel revert       g Refresh          status     =s any                List
+ N Task prompt    W Worktrees                C Compact             r Rename           agent      =a any     -a shown    1…9 0 Open by number
+ E Edit pending                              f Fork                x Delete           model      =m any     -m shown
+ ' Show prompt   Session runs                H Clone               z Archive          provider   =v any     -v shown
+ # Scheduled      a Agent build              . Last answer         Z Wrap up          harness    =H any     -H shown
+                  m Model Opus 5.5           * Items 4             D Dismiss          host                  -h shown
+                  P Provider Anthropic       t Threads+Turns       G Goal             updated    =d any     -d shown
+                  e Effort max               O Open link           h Hand off         text       =f any
+                  d Directory ~/src/drover                                                       =c clear
 #+end_example
 
 The settings of a field share a row of the Field table, aligned: its filter, an option, then whether the list shows its column, a switch, on the same letter, such as ~=m~ and =-m= for the model, the value beside each key; the subagents, older and archived sessions shown head it, as they keep sessions out as the filter does, and ~=c~ under the filters clears them. Where room is short, the table's two halves stack, aligned alike.
@@ -284,6 +285,7 @@ Everywhere, through the menu.
 | =#= | =drover-schedule-list=       | scheduled prompts and automations (see [[*Scheduled prompts][Scheduled prompts]])      |
 | =n= | =drover-task-start=          | start the task point refers to, or continue it                 |
 | =F= | =drover-task-finish=         | finish the task: merge or open a pull request, then clean up   |
+| =T= | =drover-task-review-how=     | show how the task's repository works, change it for the task    |
 | =I= | =drover-task-link-session=   | link a session to a task by hand, or unlink it                 |
 | =&= | =drover-fanout=              | give the task to several agents, or compare its attempts (see [[*Fan-outs][Fan-outs]]) |
 | =W= | =drover-task-sweep=          | list the worktrees that may go (see [[*Tasks][Tasks]])                  |
@@ -810,20 +812,30 @@ Starting a task:
 - names it after the heading, its Jira key first when it has one (its ID, as ejira makes it, or a =JIRA= property): =RNDSEC-4975-onboard-the-scanner=, accents dropped, cut between words (=drover-task-slug-length=);
 - fetches the repository's default branch from origin, within =drover-task-fetch-timeout= seconds and never prompting, and makes the worktree from it, on a branch of that name (prefixed as the repository says), falling back to =HEAD= when origin is out of reach; =C-u= offers =HEAD=, another branch, and carrying the main checkout's uncommitted changes into it;
 - locks the worktree (=git worktree lock=, its reason naming the task), copies the ignored files =.worktreeinclude= names, as Claude Code and Codex do (only those Git ignores, on the task's branch too), initializes submodules, and runs the repository's setup visibly in =*drover task: TITLE*=; a failing setup starts no session, and says so;
-- writes =DROVER_WORKTREE=, =DROVER_BRANCH=, =DROVER_BASE=, =DROVER_HOST= on the heading, and a note in its LOGBOOK;
+- writes =DROVER_WORKTREE=, =DROVER_BRANCH=, =DROVER_BASE=, =DROVER_HOST= on the heading, and a note in its LOGBOOK, which also tells how the repository works (see [[*How a repository works][How a repository works]]);
 - starts a session there, of the prompt's first new session (=drover-task-harness=), its first prompt linking the heading and quoting its body (=drover-task-prompt-function=).
 
 ** Tasks agents start
 
-An agent starts the task of a heading with the tool =drover-task-start= (see [[*Agents][Agents]]), as =C-' n= starts it, in no window and asking nothing.  It names the heading by its ID, or by a link to it.  =repo=, a name of =drover-task-repositories=, is written on the heading as =DROVER_REPO= first.  =directory=, the folder of a task that works in a folder, is written as =DROVER_FOLDER=, and the folder is made.  =host= names the host that starts it.  =agent= names the agent its session runs, such as =build= or =plan=; without it, the session runs =drover-task-agent=, else the harness's default.  The tool returns the session's key, its link, its directory and its branch.
+An agent starts the task of a heading with the tool =drover-task-start= (see [[*Agents][Agents]]), as =C-' n= starts it, in no window and asking nothing.  It names the heading by its ID, or by a link to it.  =repo=, a name of =drover-task-repositories=, is written on the heading as =DROVER_REPO= first.  =directory=, the folder of a task that works in a folder, is written as =DROVER_FOLDER=, and the folder is made.  =host= names the host that starts it.  =agent= names the agent its session runs, such as =build= or =plan=; without it, the session runs =drover-task-agent=, else the harness's default.  The tool returns the session's key, its link, its directory and its branch, and its =note= tells how the repository of a new worktree works.
 
-What =C-' n= would ask, the tool refuses, and the refusal names what is missing and the values that work.  That is a heading naming several repositories, a heading naming neither a repository nor a folder, and a repository whose way of working you have not accepted yet (see [[*How a repository works][How a repository works]]): you accept it once, starting a task of it with =C-' n=.  An agent the harness does not offer where the task works is refused too, before its place is made, and the refusal names the agents it offers; a harness that cannot tell its agents refuses none.  The host that starts the task tells of its own harness, and a host running an older drover is not asked for an agent.  A task that works somewhere already continues: another session starts in its place, on the host of that place, and nothing is written on the heading.  Its first session owns it, so another caller needs an override (see [[*One owner per item][One owner per item]]).  When it works in several places, =directory= names the one.  A place that is gone is not made again: =C-' n= does that.
+What =C-' n= would ask, the tool refuses, and the refusal names what is missing and the values that work.  That is a heading naming several repositories, or a heading naming neither a repository nor a folder.  An agent the harness does not offer where the task works is refused too, before its place is made, and the refusal names the agents it offers; a harness that cannot tell its agents refuses none.  The host that starts the task tells of its own harness, and a host running an older drover is not asked for an agent.  A task that works somewhere already continues: another session starts in its place, on the host of that place, and nothing is written on the heading.  Its first session owns it, so another caller needs an override (see [[*One owner per item][One owner per item]]).  When it works in several places, =directory= names the one.  A place that is gone is not made again: =C-' n= does that.
 
 =h= on a session has its agent start such a task for one item of its work (see [[*Session keys][Session keys]]).
 
 ** How a repository works
 
-How a task's repository works is the repository's to say, never your configuration's: how finished work lands, where its worktrees go when it says, the setup of a new worktree and the checks before a push.  Drover reads it from the repository as a task starts (=drover-repo.el=): its AGENTS.md and CLAUDE.md, read by the host's cheap model, which reports what they prescribe with the line each item comes from quoted, an item whose quote is not in the text, or a command neither the text nor the repository's files name, dropped, so that nothing is invented; and its conventional files, the scripts of =package.json=, the targets of a Makefile, the recipes of a justfile, =pyproject.toml=, =go.mod=, =Cargo.toml= and the lockfiles, whose checks and setup are taken when the instructions name none.  The first time, or once the instructions changed, it shows what it read, each with its source, to accept, or to change for the task, which writes the heading's =DROVER_= properties.  What was read is kept in =repo-facts.eld= of =drover-state-directory=, a cache by repository and by the content of what was read: it can be deleted at any time.
+How a task's repository works is the repository's to say, never your configuration's: how finished work lands, where its worktrees go when it says, the setup of a new worktree and the checks before a push.  Drover reads it from the repository as a task starts (=drover-repo.el=): its AGENTS.md and CLAUDE.md, read by the host's cheap model, which reports what they prescribe with the line each item comes from quoted, an item whose quote is not in the text, or a command neither the text nor the repository's files name, dropped, so that nothing is invented; and its conventional files, the scripts of =package.json=, the targets of a Makefile, the recipes of a justfile, =pyproject.toml=, =go.mod=, =Cargo.toml= and the lockfiles, whose checks and setup are taken when the instructions name none.  What was read is kept in =repo-facts.eld= of =drover-state-directory=, a cache by repository and by the content of what was read: it can be deleted at any time.
+
+Starting a task asks you to approve none of it.  The note in the heading's LOGBOOK tells what a new worktree uses, each value with the file it comes from, or =heading= for a property of the heading:
+
+#+begin_example
+How: finish merge-push (AGENTS.md); setup npm ci (package-lock.json); checks npm run typecheck && npm test (AGENTS.md).
+#+end_example
+
+The setup runs as the task starts, so start tasks only in repositories whose instructions you trust.  =C-' T= (=drover-task-review-how=), on the heading or on one of its sessions, shows what drover read, each item with the line it comes from, before or after a start.  From there you change how the work finishes, the worktrees, the setup or the checks for the task, which writes the heading's =DROVER_= properties, or have the instructions read again.
+
+When the cheap model cannot read the instructions, the task starts all the same.  Its setup and checks are those of the conventional files, and the note tells why the instructions were not read.  The next start asks the model again.  =C-' F= finishes no task meanwhile, unless the heading has =DROVER_FINISH=, and =DROVER_CHECKS= too for =merge-push=: the worktree would go with its branch unmerged, or work would be pushed after other checks than those prescribed.
 
 A heading's properties, inherited, override it for its tasks: =DROVER_FINISH= (=merge-push=, =merge=, =pr= or =none=), =DROVER_WORKTREES= (=sibling=, beside the checkout as =CHECKOUT-TOPIC=, or =default=), =DROVER_SETUP=, =DROVER_CHECKS= and =DROVER_TEARDOWN= (shell commands joined by =&&=), =DROVER_TARGET= (the branch work lands on, the default branch otherwise).  A task of another host is read there, the heading's overrides sent with the request.
 

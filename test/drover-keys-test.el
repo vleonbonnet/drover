@@ -805,7 +805,7 @@ Both through the remote layer, never in this host's directory."
   '(("Sessions" ("j" "B" "b" "l" "L" "p" "S" "$"))
     ("Prompt" ("\"" "N" "E" "'" "#"))
     ("Session settings" ("!" "J" "M"))
-    ("Task" ("n" "F" "I" "&" "W"))
+    ("Task" ("n" "F" "T" "I" "&" "W"))
     ("Prompt runs" ("a" "m" "P" "e" "d"))
     ("Input" ("RET"))
     ("Conversation" ("C" "f" "H" "." "*" "t"))
@@ -941,6 +941,7 @@ show the fault: the menu's state does.)"
   (dolist (entry '(("j" . drover-next) ("B" . drover-bury-quiet-sessions) ("b" . drover-select)
                    ("\"" . drover-prompt-dwim)
                    ("N" . drover-prompt-org-task) ("n" . drover-task-start) ("F" . drover-task-finish)
+                   ("T" . drover-task-review-how)
                    ("I" . drover-task-link-session) ("W" . drover-task-sweep) ("&" . drover-fanout) ("G" . drover-goal) ("'" . drover-prompt-toggle) ("l" . drover-list)
                    ("L" . drover-list-side) ("p" . drover-select-project) ("S" . drover-search)
                    ("a" . drover-prompt-agent)
@@ -1780,7 +1781,7 @@ table's title, the names one column in."
               (should (seq-find (lambda (line) (string-search "=p drover" line)) lines)))))))))
 
 (defconst drover-keys-test-menu-heights
-  '((view 160 17) (view 240 13) (prompt-list 160 19) (prompt-list 240 14)
+  '((view 160 17) (view 240 14) (prompt-list 160 19) (prompt-list 240 14)
     (elsewhere 160 10) (elsewhere 240 10) (view-menu 160 8))
   "The most lines each menu takes, where, as wide: (WHERE WIDTH LINES).
 In one of drover's lists, in a prompt buffer with a list in sight, in
@@ -1792,7 +1793,8 @@ shows the List group's entry opening sessions by number, a line more
 at 160 columns.  Work through, t, made the Conversation group a line
 longer, and the menus at 160 columns a line longer, 17 lines in a list
 and 19 in a prompt buffer with a list in sight: every column was
-full.")
+full.  How it works, T, made the menu in a list at 240 columns a line
+longer, as high as in a prompt buffer.")
 
 (ert-deftest drover-keys-test-menu-heights ()
   "The menus take few lines: the settings of a field share a row."

@@ -733,7 +733,21 @@ Worktrees go beside the checkout, as ../repo-<topic>.
     (let ((facts (drover-repo-facts-now drover-goal-test-repo)))
       (should (string-match-p "the model could not be asked: no model in tests" (plist-get facts :note)))
       (should (equal (plist-get (car (plist-get facts :checks)) :command) "make test"))
+      (should-not (drover-repo--entries)))
+    ;; One that never answers does too, once waited for.
+    (let* ((drover-repo-wait 0.1)
+           (drover-repo-generate-function #'ignore)
+           (facts (drover-repo-facts-now drover-goal-test-repo)))
+      (should (equal (plist-get facts :note) "the model did not answer within 0.1 s"))
+      (should (equal (plist-get facts :documents) '("AGENTS.md")))
+      (should (equal (plist-get (car (plist-get facts :checks)) :command) "make test"))
       (should-not (drover-repo--entries)))))
+
+(ert-deftest drover-repo-test-source-files ()
+  "The files items come from: of a line quoted, a script, a target, or a lockfile, each once."
+  (should (equal (drover-repo-source-files '((:source "AGENTS.md: “Run a: “b””") (:source "AGENTS.md: “c”")
+                                             (:source "package.json script test") (:source "uv.lock") (:source nil)))
+                 '("AGENTS.md" "package.json" "uv.lock"))))
 
 (ert-deftest drover-repo-test-conventional ()
   "The checks of the first conventional file naming any; the setup of lockfiles and install targets."

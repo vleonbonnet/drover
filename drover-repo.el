@@ -41,9 +41,8 @@
 ;; What was read is kept in `drover-state-directory' as a cache, by
 ;; repository and by the content of what was read, so that a change of
 ;; the instructions is read anew; the file can be deleted at any time.
-;; Facts the user confirmed are not asked about again until they
-;; change.  A task's heading overrides any of them for that task, by its
-;; DROVER_ properties.
+;; Nothing asks the user to approve what was read.  A task's heading
+;; overrides any of it for that task, by its DROVER_ properties.
 
 ;;; Code:
 
@@ -489,12 +488,6 @@ cannot be read again."
   (seq-find (lambda (entry) (and (equal (plist-get entry :key) key) (equal (plist-get entry :hash) hash)))
             (drover-repo--entries)))
 
-(defun drover-repo-confirm (facts)
-  "Note that the user confirmed FACTS, and keep them so; return them."
-  (let ((facts (plist-put (copy-sequence facts) :confirmed t)))
-    (drover-repo--keep facts)
-    facts))
-
 ;;;; Reading a repository
 
 (defun drover-repo--hash (documents hints)
@@ -535,10 +528,9 @@ from the conventional files, the instructions naming none; :finish,
 `drover-repo-finish-methods'; :placement, (:place sibling :source
 WHERE) or nil; :documents, the instruction files read; :dropped, how
 many items of the model's answer were dropped as not grounded; :note,
-why the instructions could not be read, or nil; :confirmed, non-nil
-once the user confirmed them.  From the cache when the instructions
-and conventional files are as read last, unless ANEW.  CALLBACK may be
-called before this returns."
+why the instructions could not be read, or nil.  From the cache when
+the instructions and conventional files are as read last, unless ANEW.
+CALLBACK may be called before this returns."
   (let* ((root (drover-repo-root directory))
          (key (drover-repo-key root))
          (documents (drover-repo-documents root))
@@ -580,9 +572,9 @@ called before this returns."
 
 (defun drover-repo-facts-now (directory &optional anew)
   "Return the facts of the repository of DIRECTORY, waited for in a command.
-See `drover-repo-facts'; ANEW reads them again.  Within
-`drover-repo-wait' seconds, past which a `user-error' tells it;
-\\[keyboard-quit] stops waiting."
+See `drover-repo-facts'; ANEW reads them again.  Past
+`drover-repo-wait' seconds, they are those of the conventional files,
+their :note telling it; \\[keyboard-quit] stops waiting."
   (let ((box (list 'waiting))
         (deadline (+ (float-time) drover-repo-wait)))
     (drover-repo-facts directory (lambda (facts) (setcar box facts)) anew)
@@ -590,9 +582,12 @@ See `drover-repo-facts'; ANEW reads them again.  Within
       (message "Reading how %s works…" (abbreviate-file-name (drover-repo-root directory))))
     (while (and (eq (car box) 'waiting) (< (float-time) deadline))
       (accept-process-output nil 0.05))
-    (when (eq (car box) 'waiting)
-      (user-error "The instructions of %s were not read in time" (abbreviate-file-name directory)))
-    (car box)))
+    (if (eq (car box) 'waiting)
+        (let ((root (drover-repo-root directory)))
+          (drover-repo--settle (drover-repo-key root) root nil (drover-repo-documents root)
+                               (drover-repo-hints root) nil
+                               (format "the model did not answer within %s s" drover-repo-wait)))
+      (car box))))
 
 ;;;; Commands of headings
 
@@ -628,6 +623,16 @@ Quotes are respected: a \"&&\" within them joins nothing."
                              "")))
                  items "\n")
     "  none"))
+
+(defun drover-repo-source-files (items)
+  "Return the files the ITEMS, plists of :source, come from, each once.
+The name an item's source begins with, before the line quoted of the
+instructions, or the script or target of a conventional file."
+  (delete-dups
+   (seq-keep (lambda (item)
+               (when-let* ((source (plist-get item :source)))
+                 (substring source 0 (or (string-search ": “" source) (string-search " " source)))))
+             items)))
 
 (defun drover-repo-setup-needed (setup directory)
   "Return the commands of SETUP to run in DIRECTORY: those not needless there."

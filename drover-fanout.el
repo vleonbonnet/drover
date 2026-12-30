@@ -693,7 +693,7 @@ place, :host telling it: that host fans it out (see
           (user-error "Task %s: its worktree or its repository's checkout is not here" title))
         (if there
             (append (list :existing t :body body) plan)
-          (let* ((how (drover-task-how marker info checkout))
+          (let* ((how (drover-task-how info checkout))
                  (base (or (plist-get plan :base)
                            (drover-task-git-line
                             (drover-task--git-now checkout (list "merge-base" (plist-get plan :branch)
@@ -704,6 +704,7 @@ place, :host telling it: that host fans it out (see
                           :branch-prefix (or (plist-get (cdr entry) :branch-prefix) "")
                           :placement (plist-get how :placement) :setup (plist-get how :setup)
                           :teardown (plist-get how :teardown) :checks (plist-get how :checks)
+                          :how-note (plist-get how :how-note)
                           :body body)
                     plan)))))))
 
@@ -1042,6 +1043,7 @@ peer's request, HOW how the repository works."
           :branch-prefix (or (plist-get (cdr entry) :branch-prefix) "")
           :placement (plist-get how :placement) :setup (plist-get how :setup)
           :teardown (plist-get how :teardown) :checks (plist-get how :checks)
+          :how-note (plist-get how :how-note)
           :body (and (stringp (plist-get message :body))
                      (drover-bound-text (plist-get message :body) 400 drover-task-org-body-limit)))))
 
@@ -1263,7 +1265,7 @@ the repository run, for the estimates.  Return the fan-out."
       (drover-prompt-consume content))
     (drover-fanout--write
      fanout nil
-     (format "Fan-out, %s: %s.  Prompt: %s.%s"
+     (format "Fan-out, %s: %s.  Prompt: %s.%s%s"
              (if (eq mode 'ladder) "a ladder, one attempt at a time" "side by side")
              (mapconcat (lambda (attempt)
                           (format "attempt %d %s" (plist-get attempt :n)
@@ -1272,7 +1274,8 @@ the repository run, for the estimates.  Return the fan-out."
              (if content "drover's prompt" "the task's heading")
              (if goal
                  (format "  Each under the goal: %s." (drover-repo-join-commands (car goal)))
-               ""))
+               "")
+             (if-let* ((how (plist-get plan :how-note))) (format "\n%s." how) ""))
      marker)
     (unless (plist-get fanout :peer)
       (drover-message "Fan-out of %s: %d attempts%s" title
@@ -2053,8 +2056,8 @@ A heading not visited is left alone."
                       :key (lambda (attempt) (plist-get attempt :n)))))))
     fanout))
 
-(defun drover-fanout--adopt (marker info)
-  "Return a fan-out of the attempts of the task INFO at MARKER, made for them.
+(defun drover-fanout--adopt (info)
+  "Return a fan-out of the attempts of the task INFO, made for them.
 For a task working in several places drover did not start together."
   (let* ((attempt (car (plist-get info :attempts)))
          (plan (drover-task--plan-of-attempt info attempt))
@@ -2062,7 +2065,7 @@ For a task working in several places drover did not start together."
          (checkout (or (plist-get plan :checkout)
                        (and worktree (file-directory-p worktree) (drover-task-git-main-checkout worktree))
                        (user-error "Task %s: its repository's checkout is not here" (plist-get info :title))))
-         (how (drover-task-how marker info checkout t))
+         (how (drover-task-how info checkout))
          (stem (drover-fanout--stem (or (plist-get plan :branch) "")
                                     (or (plist-get (cdr (or (plist-get plan :entry)
                                                             (drover-task-repository-of checkout)))
@@ -2099,7 +2102,7 @@ see `drover-remote-fanout-compare'."
                (drover-remote-fanout-compare there task (plist-get info :title)))
       (let* ((fanout (or fanout
                          (if (cdr (plist-get info :attempts))
-                             (drover-fanout--adopt marker info)
+                             (drover-fanout--adopt info)
                            (or (drover-fanout--last-of-task task)
                                (user-error "Task %s works in one place: nothing to compare" (plist-get info :title))))))
              (buffer (drover-attempts--buffer task (plist-get fanout :title))))

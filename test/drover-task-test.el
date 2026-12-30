@@ -1231,32 +1231,91 @@ prompt (see `drover-session-first-prompt')."
                                " \"worktree\": {\"placement\": \"\", \"evidence\": \"\"}}"))))
 
 (ert-deftest drover-task-test-how-from-the-repository ()
-  "How a task works is the repository's, its heading overriding it; changes go on the heading."
+  "How a task works is the repository's, its heading overriding it, never asked about."
   (drover-task-test-with-repo
     (drover-task-test-commit checkout "AGENTS.md" drover-task-test-agents "Agents")
     (let ((drover-repo--cache 'unread)
           (drover-repo-generate-function #'drover-task-test-model))
-      (drover-task-test-with-org "* Work\n:PROPERTIES:\n:DROVER_REPO: test/repo\n:DROVER_SETUP: make deps\n:END:\n** TODO Fix\n:PROPERTIES:\n:ID: fix\n:END:\n"
-        (let* ((marker (drover-task-org-marker "fix"))
-               (answers (list "Finish otherwise for this task" "pr" "Accept")))
-          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (pop answers))))
-            (let ((how (drover-task-how marker (drover-task-read marker "fix") checkout)))
-              (should (eq (plist-get how :finish) 'pr))
+      (drover-task-test-with-org "* Work\n:PROPERTIES:\n:DROVER_SETUP: make deps\n:END:\n** TODO Fix\n:PROPERTIES:\n:ID: fix\n:END:\n"
+        (let ((marker (drover-task-org-marker "fix")))
+          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Asked"))))
+            (let ((how (drover-task-how (drover-task-read marker "fix") checkout)))
+              (should (eq (plist-get how :finish) 'merge))
               (should (equal (plist-get how :setup) '("make deps")))
               (should (equal (plist-get how :checks) '("sh check.sh")))
-              (should-not (plist-get how :placement))))
-          ;; Written on the heading, for this task alone; the parent's setup inherited.
-          (org-with-point-at marker
-            (should (equal (org-entry-get nil "DROVER_FINISH") "pr")))
-          (should-not (org-entry-get (point-min) "DROVER_FINISH"))
-          ;; Confirmed once: not asked again until the instructions change.
-          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Asked again"))))
-            (should (eq (plist-get (drover-task-how marker (drover-task-read marker "fix") checkout) :finish) 'pr)))
-          (drover-task-test-commit checkout "AGENTS.md" (concat drover-task-test-agents "\nMore.\n") "More")
-          (let ((asked nil))
-            (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (setq asked t) "Accept")))
-              (drover-task-how marker (drover-task-read marker "fix") checkout))
-            (should asked)))))))
+              (should-not (plist-get how :placement))
+              (should-not (plist-get how :finish-unknown)))
+            ;; Nor once the instructions changed.
+            (drover-task-test-commit checkout "AGENTS.md" (concat drover-task-test-agents "\nMore.\n") "More")
+            (should (eq (plist-get (drover-task-how (drover-task-read marker "fix") checkout) :finish) 'merge))))))))
+
+(ert-deftest drover-task-test-review-how ()
+  "How a task works shows with its sources when asked; what changes goes on its heading alone."
+  (drover-task-test-with-repo
+    (drover-task-test-commit checkout "AGENTS.md" drover-task-test-agents "Agents")
+    (let ((drover-repo--cache 'unread)
+          (drover-repo-generate-function #'drover-task-test-model)
+          (answers (list "Finish otherwise for this task" "pr" "Setup otherwise for this task" "Done"))
+          (offered nil)
+          (prompts nil))
+      ;; A heading without an ID is no task yet: it is given none.
+      (drover-task-test-with-org "* Work\n:PROPERTIES:\n:DROVER_REPO: test/repo\n:DROVER_SETUP: make deps\n:END:\n** TODO Fix\n"
+        (goto-char (point-min))
+        (re-search-forward "Fix")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt &rest _) (push prompt prompts) (pop answers)))
+                  ((symbol-function 'read-string) (lambda (_prompt initial) (setq offered initial) "make all")))
+          (drover-task-review-how))
+        (should-not answers)
+        (should (equal offered "make deps"))
+        (let ((first (car (last prompts))))
+          (should (string-match-p "Finish: merged into the main branch here, not pushed — AGENTS.md: “When a task is done" first))
+          (should (string-match-p "Checks:\n  sh check.sh  — AGENTS.md" first)))
+        (should (string-match-p "Finish: a pull request, which people merge — the task's heading" (car prompts)))
+        (should (equal (org-entry-get nil "DROVER_FINISH") "pr"))
+        (should (equal (org-entry-get nil "DROVER_SETUP") "make all"))
+        (should-not (org-entry-get nil "ID"))
+        (should-not (org-entry-get (point-min) "DROVER_FINISH"))
+        (should (equal (org-entry-get (point-min) "DROVER_SETUP") "make deps")))
+      (drover-task-test-with-org (format "* Read\n:PROPERTIES:\n:DROVER_FOLDER: %s\n:END:\n" root)
+        (should (string-match-p "works in a folder, of no repository"
+                                (cadr (should-error (drover-task-review-how) :type 'user-error)))))
+      (let ((drover-task-repositories '(("test/repo" :checkout (("core" . "/r/"))))))
+        (drover-task-test-with-org "* Fix\n:PROPERTIES:\n:DROVER_REPO: test/repo\n:END:\n"
+          (should (string-match-p "\\`No checkout of test/repo on this host"
+                                  (cadr (should-error (drover-task-review-how) :type 'user-error)))))))))
+
+(ert-deftest drover-task-test-how-note ()
+  "The line noting how a task works tells each command with its files, or the heading."
+  (let ((facts '(:documents ("AGENTS.md")
+                 :finish (:method merge-push :source "AGENTS.md: “push main”")
+                 :setup ((:command "npm ci" :source "package-lock.json"))
+                 :checks ((:command "npm test" :source "AGENTS.md: “test”")
+                          (:command "make lint" :source "AGENTS.md: “lint”")))))
+    (should (equal (drover-task--how-note facts nil)
+                   "How: finish merge-push (AGENTS.md); setup npm ci (package-lock.json); checks npm test && make lint (AGENTS.md)"))
+    (should (equal (drover-task--how-note facts '(:finish pr :setup ("true") :checks nil))
+                   "How: finish pr (heading); setup true (heading); checks none (heading)"))
+    (should-not (drover-task--finish-unknown facts nil)))
+  (should (equal (drover-task--how-note nil nil)
+                 "How: finish none, the repository does not say; setup none; checks none"))
+  (should-not (drover-task--finish-unknown nil nil))
+  ;; Instructions not read: said, and how the work lands is not known but from the heading.
+  (let ((unread '(:documents ("AGENTS.md") :note "no model"
+                  :checks ((:command "npm test" :source "package.json script test")))))
+    (should (equal (drover-task--how-note unread nil)
+                   "How: finish not known; setup none; checks npm test (package.json); AGENTS.md not read: no model"))
+    (should (string-match-p "give DROVER_FINISH on its heading" (drover-task--finish-unknown unread nil)))
+    (should (string-match-p "give DROVER_CHECKS on its heading"
+                            (drover-task--finish-unknown unread '(:finish merge-push))))
+    (should-not (drover-task--finish-unknown unread '(:finish merge-push :checks ("make test"))))
+    (should-not (drover-task--finish-unknown unread '(:finish pr)))
+    (should-not (drover-task--finish-unknown unread '(:finish none))))
+  ;; Of worktrees alone, and bounded.
+  (should (equal (drover-task--with-how-note "Made." '(:kind worktree :how-note "How: x")) "Made.\nHow: x."))
+  (should (equal (drover-task--with-how-note "Made." '(:kind in-place :how-note "How: x")) "Made."))
+  (should (<= (length (drover-task--how-note `(:checks ((:command ,(make-string 4000 ?a) :source "x"))) nil))
+              (1+ drover-task--how-note-limit))))
 
 (ert-deftest drover-task-test-overrides-parsed ()
   "A heading's overrides read as drover takes them; what does not parse is left out."
@@ -1264,9 +1323,11 @@ prompt (see `drover-session-first-prompt')."
                                           :target "release/1.0" :teardown "x"))
                  '(:finish merge-push :placement sibling :checks ("a" "b") :teardown ("x") :target "release/1.0")))
   (should-not (drover-task--overrides '(:finish "squash" :placement "elsewhere" :target "a b")))
-  (should (equal (drover-task--how (list :finish '(:method pr :source "x") :checks '((:command "c")))
+  (should (equal (drover-task--how '(:finish (:method pr :source "x")
+                                     :checks ((:command "c" :source "Makefile target c")))
                                    '(:finish none))
-                 '(:finish nil :placement nil :setup nil :checks ("c") :teardown nil :target nil)))
+                 '(:finish nil :placement nil :setup nil :checks ("c") :teardown nil :target nil
+                   :how-note "How: finish none (heading); setup none; checks c (Makefile)" :finish-unknown nil)))
   (should (equal (drover-task--message-overrides '(:finish-method "merge" :check-commands "make test" :setup-commands :false))
                  '(:finish merge :checks ("make test")))))
 
@@ -1280,17 +1341,13 @@ prompt (see `drover-session-first-prompt')."
             (drover-task-mode t)
             (drover-session-task-function #'drover-task--session-task)
             (drover-repo--cache 'unread)
-            (drover-repo-generate-function #'drover-task-test-model)
-            (asked nil))
+            (drover-repo-generate-function #'drover-task-test-model))
         (drover-task-test-with-org "* Work\n:PROPERTIES:\n:DROVER_REPO: test/repo\n:END:\n** TODO Fix the login\n:PROPERTIES:\n:ID: 5A0E0000-0000-4000-8000-000000000001\n:END:\nIt fails after the redirect.\n"
           (goto-char (point-min))
           (re-search-forward "Fix the login")
-          ;; How the repository works is shown once, and accepted.
-          (cl-letf (((symbol-function 'completing-read)
-                     (lambda (prompt &rest _) (setq asked prompt) "Accept")))
+          ;; How the repository works is noted, never asked.
+          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Asked"))))
             (drover-task-start))
-          (should (string-match-p "Finish: merged into the main branch here, not pushed — AGENTS.md: “When a task is done" asked))
-          (should (string-match-p "Checks:\n  sh check.sh  — AGENTS.md" asked))
           (should (drover-task-test-wait (lambda () (seq-find (lambda (call) (eq (car call) :send)) drover-test-calls))))
           (let* ((marker (drover-task-org-marker "5A0E0000-0000-4000-8000-000000000001"))
                  (worktree (expand-file-name "worktrees/test-repo/fix-the-login/" root))
@@ -1302,7 +1359,7 @@ prompt (see `drover-session-first-prompt')."
               (should (equal (org-entry-get nil "DROVER_BASE") (drover-task-test-git origin "rev-parse" "main")))
               ;; Not inherited from the parent, nor written there.
               (should-not (org-entry-get (point-min) "DROVER_WORKTREE")))
-            (should (string-match-p "- Note taken on .*\n +Worktree .*fix-the-login/ on branch fix-the-login, from origin/main"
+            (should (string-match-p "- Note taken on .*\n +Worktree .*fix-the-login/ on branch fix-the-login, from origin/main.*\n +How: finish merge (AGENTS.md); setup none; checks sh check.sh (AGENTS.md)\\.$"
                                     (buffer-string)))
             (should-not (buffer-modified-p))
             (should (equal (drover-session-directory session) worktree))
@@ -1323,6 +1380,13 @@ prompt (see `drover-session-first-prompt')."
             (should (= (length (drover-task-sessions (drover-task-read marker))) 2))
             ;; Finished: merged, cleaned up, the sessions archived, the heading done.
             (drover-task-test-commit worktree "fix.txt" "fixed\n" "Fix it")
+            ;; Not while its instructions cannot be read: it would go unmerged.
+            (let ((drover-repo--cache nil)
+                  (drover-repo-generate-function
+                   (lambda (_prompt _system callback) (funcall callback '(:failure "no model")))))
+              (should (string-match-p "left as it is: AGENTS.md not read: the model could not be asked: no model"
+                                      (cadr (should-error (drover-task-finish) :type 'user-error))))
+              (should (file-directory-p worktree)))
             (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
               (drover-task-finish))
             (should (drover-task-test-wait (lambda () (not (file-exists-p worktree)))))

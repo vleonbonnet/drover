@@ -66,8 +66,7 @@ A job failing signals, as the tool's refusal does."
 (defmacro drover-anvil-task-test-with-task (content &rest body)
   "Run BODY visiting an Org file of CONTENT, with a repository and the tools.
 The fake backend starts the sessions of tasks, the tools are called by
-the fake session \"me\", and `checkout' is the checkout of test/repo,
-whose facts the user has not accepted yet."
+the fake session \"me\", and `checkout' is the checkout of test/repo."
   (declare (indent 1) (debug t))
   `(drover-anvil-test-with nil "me"
      (drover-task-test-with-repo
@@ -96,12 +95,7 @@ whose facts the user has not accepted yet."
 (ert-deftest drover-anvil-task-test-task-start ()
   "A heading's task starts unshown, by its ID or its link; started again, it continues."
   (drover-anvil-task-test-with-task drover-anvil-task-test-org
-    ;; How its repository works is the user's to accept, once.
-    (should (string-match-p "\\`How test/repo works was not accepted yet"
-                            (drover-anvil-task-test-refusal drover-anvil-task-test-id)))
-    (should-not (assq :create drover-test-calls))
-    (should-not (drover-anvil-task-test-property drover-anvil-task-test-id "DROVER_WORKTREE"))
-    (drover-repo-confirm (drover-repo-facts-now checkout))
+    (drover-task-test-commit checkout "AGENTS.md" drover-task-test-agents "Agents")
     (let ((answer (drover-anvil-task-test-start (format "[[id:%s][Fix the login]]" drover-anvil-task-test-id)))
           (worktree (expand-file-name "worktrees/test-repo/fix-the-login/" root)))
       (should (equal (alist-get 'outcome answer) "started"))
@@ -110,6 +104,10 @@ whose facts the user has not accepted yet."
       (should (equal (alist-get 'branch answer) "fix-the-login"))
       (should (equal (alist-get 'task answer) drover-anvil-task-test-id))
       (should (equal (alist-get 'title answer) "Fix the login"))
+      ;; How its repository works, read just now, is told and noted, never asked.
+      (let ((how "How: finish merge (AGENTS.md); setup none; checks sh check.sh (AGENTS.md)."))
+        (should (string-prefix-p how (alist-get 'note answer)))
+        (should (string-search how (buffer-string))))
       ;; Its conversation is not known yet: no link.
       (should-not (assq 'link answer))
       ;; Nothing tells its model: its harness's default runs.
@@ -165,7 +163,6 @@ whose facts the user has not accepted yet."
 (ert-deftest drover-anvil-task-test-task-start-repo ()
   "A heading naming no repository is refused with those that work; one given is written first."
   (drover-anvil-task-test-with-task (drover-anvil-task-test-alone)
-    (drover-repo-confirm (drover-repo-facts-now checkout))
     (should (string-match-p "neither a repository nor a folder: give repo, one of test/repo, or directory, the folder it works in\\'"
                             (drover-anvil-task-test-refusal drover-anvil-task-test-id)))
     (should (string-match-p "\\`No repository nosuch in .drover-task-repositories.: give repo, one of test/repo\\'"
@@ -252,7 +249,6 @@ whose facts the user has not accepted yet."
 (ert-deftest drover-anvil-task-test-task-start-agent ()
   "A task's session runs the agent given; one its harness does not offer is refused, those it offers named."
   (drover-anvil-task-test-with-task drover-anvil-task-test-org
-    (drover-repo-confirm (drover-repo-facts-now checkout))
     (setq drover-test-engine-agents '((fake "build" "plan")))
     (let ((worktree (expand-file-name "worktrees/test-repo/fix-the-login/" root)))
       ;; Refused before its place is made: nothing starts.

@@ -2,6 +2,8 @@
 # failed in `make test-all', which `make test-promote' puts first, with
 # the date.  A test's name a line, then that date for one that failed.
 # Past its budget on a machine, `make test' names tests to move out.
+drover-task-test-how-note 2026-12-30
+drover-repo-test-source-files 2026-12-30
 drover-cheap-test-external 2026-12-13
 drover-cheap-test-external-failures 2026-12-13
 drover-cheap-test-external-refused 2026-12-13

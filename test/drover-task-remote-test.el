@@ -113,6 +113,37 @@ process still uses."
         (should-not reply)
         (should (string-match-p "no repository other/repo" error))))))
 
+(ert-deftest drover-task-remote-test-how ()
+  "How its repository works on another host, the heading's word over it, is noted here, never asked.
+While that host cannot read the instructions, it finishes no task whose
+heading does not say how."
+  (drover-remote-test-with nil
+    (drover-task-remote-test-with-repo
+      (drover-task-test-commit checkout "AGENTS.md" drover-task-test-agents "Agents")
+      (with-environment-variables (("DROVER_AGENT_ACCESS" "full") ("DROVER_AGENT_TASKS" checkout))
+        (drover-remote-test-connect (drover-remote-test-start-agent dir)))
+      (drover-remote-test-wait (lambda () (eq (drover-remote--peer-granted (drover-remote--peer "agent")) 'full)))
+      (drover-task-test-with-org
+          "* TODO Task t8\n:PROPERTIES:\n:ID: T8\n:DROVER_REPO: test/repo\n:DROVER_FINISH: pr\n:DROVER_CHECKS: make test\n:END:\nDo it.\n"
+        (let* ((marker (drover-task-org-marker "T8"))
+               (how "How: finish pr (heading); setup none; checks make test (heading); AGENTS.md not read: the model could not be asked: no model in tests")
+               (result (drover-task-test-call
+                        (lambda (callback) (drover-task-start-quietly marker (list :host "agent") callback)))))
+          (should-not (plist-get result :failure))
+          (should (equal (plist-get result :note) how))
+          (should (string-match-p (concat "- Note taken on .*\n +Worktree .* on agent\\.\n +" (regexp-quote how) "\\.$")
+                                  (buffer-string)))
+          (let ((worktree (plist-get result :directory)))
+            (drover-task-test-commit worktree "fix.txt" "fixed\n" "Fix it")
+            (pcase-let ((`(,reply ,error)
+                         (drover-task-remote-test-ask
+                          (list :kind "finish" :task "T8" :title "Task t8" :repo "test/repo" :worktree worktree
+                                :directory worktree :branch (plist-get result :branch)
+                                :jira :false :pr :false :discard :false))))
+              (should-not reply)
+              (should (string-match-p "AGENTS.md not read: .*give DROVER_FINISH on its heading" error)))
+            (should (file-directory-p worktree))))))))
+
 (ert-deftest drover-task-remote-test-access ()
   "A peer of act access starts tasks but finishes none; one of read access does neither."
   (drover-remote-test-with nil
@@ -442,7 +473,10 @@ attempts, and keeps one, the others going, telling the heading here."
               (should (drover-remote-test-wait (lambda () (org-entry-get marker "DROVER_WORKTREE_2")) 60))
               (should (equal (org-entry-get marker "DROVER_HOST") "agent"))
               (should (equal (org-entry-get marker "DROVER_HOST_2") "agent"))
-              (should (string-match-p "Fan-out, side by side: attempt 1 Fake.*, attempt 2 Fake" (buffer-string))))
+              (should (string-match-p "Fan-out, side by side: attempt 1 Fake.*, attempt 2 Fake.*\n +How: finish none, the repository does not say"
+                                      (buffer-string)))
+              ;; Once, not with each worktree.
+              (should (= (how-many "How: finish" (point-min) (point-max)) 1)))
             ;; & compares them, as that host draws them.
             (let ((buffer (save-window-excursion
                             (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
