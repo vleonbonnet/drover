@@ -38,7 +38,7 @@ The OpenCode backend loads with opencode.el, which drover does not load before y
 
 They are opencode.el's, which its mode line and session pickers show too: =opencode-session-status-icons= changes them everywhere (see [[*Look][Look]]); the icons need a Nerd Font. In the list, the icons of Working and Retrying are animated (see [[*Animated icons][Animated icons]]).
 
-The first three need you (=drover-attention-statuses=). Sessions are ranked by =drover-status-order=, and among those that need you the longest wait comes first; among the others, the newest turn or the latest activity, as the order of last activity places them. Whether you saw a finished turn is the backend's to know: OpenCode records it in the service, so a turn read in any client, the TUI, the desktop app or Emacs, is no longer Done.
+The first three need you (=drover-attention-statuses=), but for a finished turn whose summary begins with =Done:=, which leaves you nothing to do: it stays in the list as Done until you see it, and the count of the mode line leaves it out. Sessions are ranked by =drover-status-order=, and among those that need you the longest wait comes first; among the others, the newest turn or the latest activity, as the order of last activity places them. Whether you saw a finished turn is the backend's to know: OpenCode records it in the service, so a turn read in any client, the TUI, the desktop app or Emacs, is no longer Done.
 
 Subagent sessions show under their parent, their icon under its title. Which of them show, =drover-show-subagents= says, and ~=u~ in the Field table of the menu (=V= in the list) cycles it:
 

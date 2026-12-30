@@ -2614,7 +2614,7 @@ below while not shown (see `drover-list--details')."
                           right)
                   (and cache width)))
            (below-fields (funcall narrow 'below))
-           (below (and (drover-session-attention-p session)
+           (below (and (or (drover-session-attention-p session) (drover-session-finished-p session))
                        (string-join (seq-remove #'string-empty-p
                                                 (mapcar (lambda (field) (or (alist-get field texts) ""))
                                                         below-fields))
@@ -3547,15 +3547,18 @@ washer `magit-insert-section-body' makes does, for the section
 
 (defun drover-list--count-row (counts row delta)
   "Count the session of ROW DELTA times in COUNTS, a hash table by status.
-Archived sessions count apart, as `archived'."
+Archived sessions count apart, as `archived', and those whose work is
+finished as `finished' (see `drover-session-finished-p')."
   (let* ((session (drover-list--row-session row))
-         (key (if (drover-session-archived session) 'archived (drover-session-status session))))
+         (key (cond ((drover-session-archived session) 'archived)
+                    ((drover-session-finished-p session) 'finished)
+                    (t (drover-session-status session)))))
     (puthash key (+ (gethash key counts 0) delta) counts)))
 
 (defun drover-list--status-counts (counts)
   "Return how many sessions need the user, per status, as one string, or nil.
 COUNTS is a hash table of the sessions of each status, see
-`drover-list--count-row'; archived sessions never count."
+`drover-list--count-row'; those archived or finished never count."
   (when-let* ((parts (delq nil
                            (mapcar (lambda (status)
                                      (let ((count (gethash status counts 0)))
