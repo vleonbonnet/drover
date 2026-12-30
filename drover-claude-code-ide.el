@@ -1572,11 +1572,12 @@ touched (see `drover-claude-code-ide-input-empty-p').  The backend's
 (defun drover-claude-code-ide--deliver (session text then else)
   "Paste TEXT in the terminal of SESSION, submit it, then call THEN.
 ELSE gets a message instead when the paste fails, or the terminal
-exits before the return that submits it.  The backend's :submit."
+exits before the return that submits it, with t, since nothing went;
+when pressing return fails, the message alone.  The backend's :submit."
   (let ((buffer (drover-claude-code-ide--buffer session))
         (failure nil))
     (if (not buffer)
-        (funcall else "the terminal is gone")
+        (funcall else "the terminal is gone" t)
       (with-current-buffer buffer
         (setq-local drover-claude-code-ide--submitting t)
         (condition-case err
@@ -1584,7 +1585,7 @@ exits before the return that submits it.  The backend's :submit."
           (error (setq-local drover-claude-code-ide--submitting nil)
                  (setq failure (drover-error-message err)))))
       (if failure
-          (funcall else failure)
+          (funcall else failure t)
         (run-at-time
          drover-claude-code-ide--submit-delay nil
          (lambda ()
@@ -1593,7 +1594,7 @@ exits before the return that submits it.  The backend's :submit."
                (with-current-buffer buffer
                  (setq-local drover-claude-code-ide--submitting nil)))
              (if (not (and (buffer-live-p buffer) (process-live-p (get-buffer-process buffer))))
-                 (funcall else "the session exited before its prompt was submitted")
+                 (funcall else "the session exited before its prompt was submitted" t)
                (with-current-buffer buffer
                  (condition-case err
                      (drover-claude-code-ide--press 'return)

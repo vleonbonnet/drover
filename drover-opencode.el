@@ -100,6 +100,7 @@
   (load "drover-core" nil t))
 
 (declare-function drover-drafts-catch-up-waiting "drover-drafts" (backend))
+(declare-function drover-prompts-match "drover-prompts" (wanted text))
 
 ;; Recent additions to opencode.el.
 (declare-function opencode-fetch-sessions "opencode-sessions" (query callback &optional else cursor accumulated))
@@ -644,7 +645,8 @@ notes.  The engine's :changes."
                 :build-agent "build"
                 :model-resets-variant t
                 :directory #'drover-opencode--directory
-                :changes #'drover-opencode--changes)))
+                :changes #'drover-opencode--changes
+                :received #'drover-opencode--received)))
   (drover-register-model-source 'opencode #'drover-opencode--catalog-source 0))
 
 (drover-opencode--register-engine)
@@ -1896,12 +1898,19 @@ message when the session cannot be opened, or when FUNCTION signals."
 
 (defun drover-opencode--switch-failure (buffer label next)
   "Return a switch's failure handler passing LABEL of BUFFER to NEXT.
-The handler takes an `opencode-error', or
-opencode.el's message for an agent the session cannot run."
+The handler takes an `opencode-error', or opencode.el's message for an
+agent the session cannot run.  The failure passed says, by its text
+property `drover-failure', `lost', that the service did not answer
+rather than refused, as a scheduled prompt applying the options reads
+it (see `drover-schedule--switch-outcome')."
   (lambda (error)
     (drover-with-reporting "OpenCode options"
-      (funcall next (format "%s refused %s (%s)"
-                            (buffer-name buffer) label (opencode-error-describe error))))))
+      (let ((lost (and (opencode-error-p error)
+                       (let ((status (opencode-error-status error)))
+                         (not (and (integerp status) (<= 400 status 499)))))))
+        (funcall next (propertize (format (if lost "%s did not take %s (%s)" "%s refused %s (%s)")
+                                          (buffer-name buffer) label (opencode-error-describe error))
+                                  'drover-failure (and lost 'lost)))))))
 
 (defun drover-opencode--variant-ref (variant)
   "Return the model reference this session buffer runs, naming VARIANT, or nil."
@@ -2111,7 +2120,37 @@ the prompt then goes as text.  The backend's :commands."
 They come from an agent, a schedule or another host, never from the
 user typing in this session, which code deciding on the user's behalf,
 such as a plugin approving what the user's last prompt asked, can tell
-from the stored message: {\"drover\": {\"submitted\": true}}.")
+from the stored message: {\"drover\": {\"submitted\": true}}.  A prompt
+of drover's queue adds its run (see `drover-opencode--submitted').")
+
+(defun drover-opencode--submitted (text)
+  "Return the metadata of the prompt TEXT drover submits.
+`drover-opencode-submitted-metadata', with the identifier of the run of
+the scheduled prompt TEXT is, its text property `drover-run', as `run'
+beside `submitted': by it the prompt is found again once recorded (see
+`drover-opencode--received')."
+  (let ((run (and (stringp text) (not (string-empty-p text)) (get-text-property 0 'drover-run text)))
+        (metadata (copy-tree drover-opencode-submitted-metadata)))
+    (when run
+      (setf (alist-get 'run (alist-get 'drover metadata)) (substring-no-properties run)))
+    metadata))
+
+(defun drover-opencode--not-sent (error)
+  "Return what ERROR, of a prompt's request, tells of the prompt, in a list.
+As the ELSE of a backend's :submit takes it: `refused' when the service
+answered that it does not take it; t when it did not go, for a cause
+that may pass, such as a session at work or a directory not mounted;
+nothing when it may have gone.  Told by ERROR's status, tag and method
+alone.  opencode.el tells no connection that never opened from one lost
+once the prompt was on its way: neither has a status, and the prompt is
+then looked for (see `drover-opencode--received')."
+  (when (opencode-error-p error)
+    (let ((status (opencode-error-status error)))
+      (cond ((or (memql status '(401 408 425 429))
+                 (member (opencode-error-tag error) '("SessionBusyError" "LocationNotFoundError")))
+             (list t))
+            ((and (integerp status) (<= 400 status 499)) (list 'refused))
+            ((drover-opencode--restore-refused-p error) (list t))))))
 
 (defun drover-opencode--command (session name arguments options)
   "Run the slash command NAME of SESSION with ARGUMENTS, as its buffer runs one.
@@ -2146,7 +2185,7 @@ once.  The backend's :command."
            (opencode-session-command
             name arguments
             :metadata (if submitted
-                          (copy-tree drover-opencode-submitted-metadata)
+                          (drover-opencode--submitted name)
                         (plist-get (plist-get options :token) :metadata))
             :accept-thinking-loss (and submitted drover-opencode-accept-thinking-loss)
             :then (lambda (_)
@@ -2158,8 +2197,10 @@ once.  The backend's :command."
                               (drover-opencode--send-failure session (buffer-name buffer) error)))
                      ((not else))
                      ((drover-opencode--restore-refused-p error)
-                      (settle else (drover-opencode--restore-failure session error) t))
-                     (t (settle else (opencode-error-describe error))))))))
+                      (apply #'settle else (drover-opencode--restore-failure session error)
+                             (drover-opencode--not-sent error)))
+                     (t (apply #'settle else (opencode-error-describe error)
+                               (drover-opencode--not-sent error))))))))
        (lambda (message)
          (if (and submitted else)
              (settle else message t)
@@ -2187,8 +2228,8 @@ Stale-thinking consent follows `drover-opencode-accept-thinking-loss'.
 A session without a buffer, as one archiving closed, is opened first,
 not shown, as `drover-opencode--send' opens it; an archived session is
 restored by opencode.el first.  When nothing was sent, the session not
-opened or not restored, ELSE gets a second argument, t.  The backend's
-:submit."
+opened or not restored, or the service refusing TEXT, ELSE gets a second
+argument (see `drover-opencode--not-sent').  The backend's :submit."
   (let ((settled nil))
     (cl-flet ((settle (function &rest arguments)
                 (unless settled
@@ -2200,13 +2241,90 @@ opened or not restored, ELSE gets a second argument, t.  The backend's
        (lambda ()
          (opencode-session-send
           text :show t :accept-thinking-loss drover-opencode-accept-thinking-loss
-          :metadata (copy-tree drover-opencode-submitted-metadata) :attachments attachments
+          :metadata (drover-opencode--submitted text) :attachments attachments
           :then (lambda (_item) (settle then))
           :else (lambda (error)
-                  (if (drover-opencode--restore-refused-p error)
-                      (settle else (drover-opencode--restore-failure session error) t)
-                    (settle else (opencode-error-describe error))))))
+                  (apply #'settle else
+                         (if (drover-opencode--restore-refused-p error)
+                             (drover-opencode--restore-failure session error)
+                           (opencode-error-describe error))
+                         (drover-opencode--not-sent error)))))
        (lambda (message) (settle else message t))))))
+
+(defconst drover-opencode--received-page 100
+  "Prompts of a session read in one request, looking for one it got.")
+
+(defun drover-opencode--received (query callback)
+  "Tell CALLBACK whether a session got the prompt QUERY tells.
+The service is asked for the prompts the session has not taken yet,
+its inbox, then for those it took since QUERY's :since, the newest
+first: one taken meanwhile leaves the first for the second.  A prompt
+this backend submitted carries QUERY's :run in its metadata, which
+alone tells it, a command's text being what the command expands to; one
+of another front end, or without a run, is told by its text (see
+`drover-prompts-match').  The engine's :received (see
+`drover-register-engine')."
+  (let* ((path (format "/api/session/%s/" (url-hexify-string (plist-get query :id))))
+         (directory (plist-get query :directory))
+         (since (plist-get query :since))
+         (run (and (eq (plist-get query :backend) 'opencode) (plist-get query :run)))
+         (alike nil)
+         (answered nil))
+    (unless run
+      (require 'drover-prompts))
+    (cl-labels
+        ((answer (&rest found)
+           (unless answered
+             (setq answered t)
+             (apply callback found)))
+         (ask (what parameters then)
+           (opencode-request
+            'get (concat path what) :directory directory :buffer nil :query parameters
+            :then (lambda (response)
+                    (condition-case err
+                        (funcall then response)
+                      (error (answer nil (drover-error-message err)))))
+            :else (lambda (error)
+                    (if (equal (opencode-error-tag error) "SessionNotFoundError")
+                        (answer 'gone)
+                      (answer nil (opencode-error-describe error))))))
+         (this-p (text metadata)
+           (if run
+               (equal run (alist-get 'run (alist-get 'drover metadata)))
+             (pcase (and (stringp text) (drover-prompts-match (plist-get query :text) text))
+               ('same t)
+               ('alike (setq alike t) nil))))
+         (time (record)
+           (opencode-time-seconds (alist-get 'created (alist-get 'time record))))
+         (waiting (response)
+           (let ((item (seq-find (lambda (item)
+                                   (let ((payload (alist-get 'payload item)))
+                                     (and (equal (alist-get 'type item) "user")
+                                          (this-p (alist-get 'text payload) (alist-get 'metadata payload)))))
+                                 (opencode-request-data response))))
+             (if item
+                 (answer 'received (time item))
+               (page nil))))
+         (page (cursor)
+           (ask "message"
+                `((type . "user") (limit . ,drover-opencode--received-page)
+                  ,(if cursor (cons 'cursor cursor) '(order . "desc")))
+                (lambda (response)
+                  (let* ((messages (seq-filter (lambda (message) (equal (alist-get 'type message) "user"))
+                                               (opencode-request-data response)))
+                         (recent (seq-take-while (lambda (message)
+                                                   (>= (or (time message) since) since))
+                                                 messages))
+                         (found (seq-find (lambda (message)
+                                            (this-p (alist-get 'text message) (alist-get 'metadata message)))
+                                          recent))
+                         (next (alist-get 'next (alist-get 'cursor response))))
+                    (cond
+                     (found (answer 'received (time found)))
+                     ((and next (length= recent (length messages))) (page next))
+                     (alike (answer 'untold "its session got a prompt that begins as it does, but differs"))
+                     (t (answer 'absent))))))))
+      (ask "inbox" nil #'waiting))))
 
 ;;;; Files attached
 

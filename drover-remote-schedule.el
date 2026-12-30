@@ -40,7 +40,9 @@
 ;; it tells those its own user's prompt quotes (see `drover-handoff').
 ;; Telling `jobs-chain', it schedules the prompts a request names to
 ;; follow the one asked, each once the turn the one before it starts
-;; ended (:then, see `drover-schedule-add-followers').
+;; ended (:then, see `drover-schedule-add-followers').  Telling
+;; `received', it tells whether a conversation of its own got a prompt a
+;; peer's queue may have sent it.
 ;;
 ;; The viewer follows the queue of each peer telling `jobs' as the peer
 ;; grants it access, and gives `drover-schedule-list' the prompts told,
@@ -75,6 +77,10 @@
   "Sessions at most a prompt a peer schedules has told once it went.
 Those it quotes, each with its piece: a request naming more is refused,
 none left out.")
+
+(defconst drover-remote-schedule--clock-margin 2
+  "Seconds before a prompt began to be sent what its host got counts from.
+The clocks of two hosts are known to agree within less.")
 
 (defconst drover-remote-schedule-wait 5
   "Seconds a command waits for a peer to tell the events of its queue.")
@@ -463,6 +469,64 @@ gets how many prompts were released, :n."
             (funcall reply (list :n count)))
         (error (funcall reply nil (drover-error-message err))))))))
 
+(defun drover-remote-schedule--on-received (state peer key message reply)
+  "Tell PEER, through REPLY, whether a conversation here got a prompt.
+A prompt of PEER's queue, whose sending, an action `send', told no
+outcome.  MESSAGE names its run, :run, its conversation, :c [ENGINE ID],
+its :text, and :since, when it began to be sent, on this host's clock;
+KEY is its session's, when PEER lists it.  Taken in by this host's
+queue, or by an action of STATE that went well, it was received: what
+becomes of it is this host's to tell.  Else its conversation is read, as
+for a prompt of this host's queue (see :received of
+`drover-register-engine').  REPLY gets :r, \"received\", with :at, when,
+or false; \"absent\"; \"gone\", the conversation no longer existing;
+\"untold\", nothing here ever telling, or \"unread\", not now, with :why."
+  (let* ((run (plist-get message :run))
+         (text (plist-get message :text))
+         (since (drover-remote--number (plist-get message :since)))
+         (c (plist-get message :c))
+         (engine (and (vectorp c) (length= c 2) (drover-remote--symbol (aref c 0))))
+         (id (and engine (drover-remote--line (aref c 1) 200))))
+    (cl-flet ((tell (found &rest more) (funcall reply (append (list :r found) more))))
+      (cond
+       ((drover-remote-schedule--refused peer "look for a prompt" reply))
+       ((not (and (stringp run) (string-match-p drover-remote--id-regexp run) since id
+                  (stringp text) (not (string-blank-p text)) (<= (length text) drover-remote-prompt-limit)))
+        (funcall reply nil "a prompt of no known shape"))
+       ((progn (drover-schedule-load)
+               (seq-some (lambda (job) (equal (plist-get job :run) run)) (drover-schedule--jobs)))
+        (tell "received" :at :false))
+       ((seq-some (lambda (task) (equal (plist-get (plist-get task :args) :run) run))
+                  (drover-remote--state-tasks state))
+        (tell "unread" :why "it is still being sent there"))
+       ((seq-some (lambda (outcome)
+                    (let ((answer (and (car outcome) (cdr outcome))))
+                      (and (consp answer) (equal (plist-get answer :run) run)
+                           (eq (aref (plist-get answer :out) 0) t))))
+                  (hash-table-values (drover-remote--state-outcomes state)))
+        (tell "received" :at :false))
+       (t
+        (let ((record (or (car (and key (drover-remote--served key)))
+                          (drover-find-engine-session engine id)))
+              (received (drover-engine-property engine :received)))
+          (if (not (functionp received))
+              (tell "untold" :why "nothing there reads its conversation")
+            (funcall received
+                     (list :id id :text (substring-no-properties text) :run run :since since
+                           :backend (and record (drover-session-backend record))
+                           :directory (and record (drover-session-directory record)))
+                     (lambda (found &optional detail)
+                       (pcase found
+                         ('received (tell "received" :at (or (drover-remote--number detail) :false)))
+                         ('absent (tell "absent"))
+                         ;; Shown by a running front end, it exists, though nothing is recorded of it yet.
+                         ('gone (tell (if (and record (process-live-p (get-buffer-process
+                                                                       (drover-session-buffer record))))
+                                          "absent"
+                                        "gone")))
+                         (_ (tell (if (eq found 'untold) "untold" "unread")
+                                  :why (or (drover-remote--plain detail) :false)))))))))))))
+
 ;;;###autoload
 (defun drover-remote-schedule-answer (state peer connection key message reply)
   "Answer PEER's request MESSAGE about this host's queue, through REPLY.
@@ -475,6 +539,7 @@ the session it names, if any."
     ("unschedule" (drover-remote-schedule--on-unschedule peer message reply))
     ("retry" (drover-remote-schedule--on-retry peer message reply))
     ("fire" (drover-remote-schedule--on-fire peer message reply))
+    ("received" (drover-remote-schedule--on-received state peer key message reply))
     (_ (funcall reply nil "unknown request"))))
 
 ;;;; On the viewer
@@ -838,6 +903,40 @@ turn or its next run now.  Waited for in the command: signal a
                                       drover-remote-request-timeout)))
       (when error
         (user-error "%s: %s" (drover-remote--label peer) error)))))
+
+;;;###autoload
+(defun drover-remote-schedule-received (name query callback)
+  "Ask the peer NAME whether a conversation of its own got the prompt of QUERY.
+QUERY and CALLBACK are as :received of `drover-register-engine' takes
+them, QUERY with :engine too.  The peer answers from its queue, the
+actions it performed and what its engine recorded (see
+`drover-remote-schedule--on-received'), times moved between the clocks
+of both hosts, a margin allowed for how well that is known.  Not
+connected, it cannot be read now."
+  (let ((peer (drover-remote--peer name)))
+    (if (not peer)
+        (funcall callback nil (format "%s is not a peer" name))
+      (let* ((engine (plist-get query :engine))
+             (id (plist-get query :id))
+             (offset (drover-remote-schedule--offset peer))
+             (session (seq-find (lambda (session)
+                                  (equal (drover-session-engine-key session) (cons name (cons engine id))))
+                                (drover-known-sessions))))
+        (drover-remote--request
+         peer (append (list :op "received" :run (plist-get query :run) :c (vector (symbol-name engine) id)
+                            :text (substring-no-properties (plist-get query :text))
+                            :since (- (+ (plist-get query :since) offset) drover-remote-schedule--clock-margin))
+                      (and session (list :key (drover-remote--wire-key session))))
+         (lambda (reply error)
+           (drover-with-reporting "remote scheduled prompts"
+             (let ((why (drover-remote--line (plist-get reply :why) 300)))
+               (pcase (and (not error) (plist-get reply :r))
+                 ("received" (funcall callback 'received (drover-remote--time (plist-get reply :at) offset)))
+                 ("absent" (funcall callback 'absent))
+                 ("gone" (funcall callback 'gone))
+                 ("untold" (funcall callback 'untold (or why "its host cannot tell")))
+                 (_ (funcall callback nil (or error why (format "%s told nothing of it"
+                                                                (drover-remote--label peer))))))))))))))
 
 ;;;###autoload
 (defun drover-remote-schedule-jobs-later (callback &optional seconds)

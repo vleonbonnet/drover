@@ -641,7 +641,10 @@ A turn running holds it back no more: the shell queues it."
           (with-current-buffer shell
             (setq-local shell-maker--busy nil))
           (kill-buffer shell)
-          (should (equal (drover-agent-shell--blocker session) "the shell is gone")))))))
+          (should (equal (drover-agent-shell--blocker session) "the shell is gone"))
+          ;; Told as not sent, unlike an error of the shell taking it.
+          (drover-agent-shell--deliver session "gone" #'ignore (lambda (&rest told) (setq outcome told)))
+          (should (equal outcome '("the shell is gone" t))))))))
 
 (ert-deftest drover-agent-shell-test-send-failures ()
   "A prompt a shell cannot take is reported as in the kill ring."
