@@ -219,6 +219,14 @@ below it, which took the identifier of one that ended."
             (should-not (drover-anvil--caller))
             (let ((anvil-server-transport-pid 100))
               (should (equal (drover-anvil--caller) '(fake . "first")))
+              ;; The processes are this machine's, wherever Emacs is.
+              (let ((attributes (symbol-function 'process-attributes)))
+                (cl-letf (((symbol-function 'process-attributes)
+                           (lambda (pid)
+                             (should-not (file-remote-p default-directory))
+                             (funcall attributes pid))))
+                  (let ((default-directory "/ssh:elsewhere:/"))
+                    (should (equal (drover-anvil--claude-code-conversation 100) first)))))
               (drover-anvil-test-claude-record 200 second 10)
               (should (equal (drover-anvil--caller) '(fake . "second")))
               ;; The session OpenCode names comes first.
