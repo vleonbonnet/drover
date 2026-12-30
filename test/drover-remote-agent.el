@@ -214,6 +214,16 @@ A session not told replied \"Reply of ID\".")
 (defvar drover-remote-agent--blockers (make-hash-table :test #'equal)
   "Why a session's buffer cannot take a prompt now, by identifier: \"blocker\" sets it.")
 
+(defvar drover-remote-agent--failing nil
+  "What the fake backend tells of a prompt instead of taking it: \"fail\" sets it.
+A message, then `refused' or t when it knows that nothing went.")
+
+(defvar drover-remote-agent--received '(nil "no answer set")
+  "What the engine tells of a prompt looked for, as its :received: \"received\" sets it.")
+
+(defvar drover-remote-agent--looked nil
+  "The prompts looked for in the fake engine's conversations, latest first, as queries.")
+
 (defvar drover-remote-agent--pending (make-hash-table :test #'equal)
   "The prompts a session holds unsent, oldest first, by identifier: \"pending\" sets them.")
 
@@ -535,7 +545,10 @@ directory named \"fail\"; in one named \"slow\", a second later."
                           ;; Its conversations linked, as engines telling where they ran are.
                           (append
                            (and (getenv "DROVER_AGENT_LINKABLE")
-                                (list :directory (lambda (_id then _else) (funcall then "/work/project/"))))
+                                (list :directory (lambda (_id then _else) (funcall then "/work/project/"))
+                                      :received (lambda (query callback)
+                                                  (push query drover-remote-agent--looked)
+                                                  (apply callback drover-remote-agent--received))))
                            (list
                           :defaults (lambda (_directory callback)
                                       (run-at-time 0.02 nil (lambda () (funcall callback (list :agent "build")))))
@@ -583,9 +596,11 @@ directory named \"fail\"; in one named \"slow\", a second later."
              (drover-remote-agent--set (drover-session-id session)
                                        (drover-remote-agent--with session :title title))
              (drover-changed-now))
-   :submit (lambda (session text then _else &optional attachments)
+   :submit (lambda (session text then else &optional attachments)
              (push (drover-remote-agent--call "send" session text attachments) drover-remote-agent--calls)
-             (drover-remote-agent--confirm then))
+             (if drover-remote-agent--failing
+                 (apply else drover-remote-agent--failing)
+               (drover-remote-agent--confirm then)))
    ;; A fork is a session of its own, given once it exists, a moment later.
    :fork-hidden (lambda (session then _else)
                   (let* ((id (drover-session-id session))
@@ -1005,6 +1020,26 @@ be, :live, those live, and :sentinels, the timers of
            (puthash (plist-get args :id) (plist-get args :why) drover-remote-agent--blockers)
          (remhash (plist-get args :id) drover-remote-agent--blockers))
        (funcall reply (list :ok t)))
+      ("fail"
+       ;; The backend fails its prompts, WHY saying why and FACT what it
+       ;; knows of them; without WHY, it takes them again.
+       (setq drover-remote-agent--failing
+             (and (plist-get args :why)
+                  (cons (plist-get args :why)
+                        (pcase (plist-get args :fact) ("refused" '(refused)) ("unsent" '(t))))))
+       (funcall reply (list :ok t)))
+      ("received"
+       ;; The engine tells FOUND of the prompts looked for from now on, or
+       ;; nothing, WHY saying why; answered with those looked for so far.
+       (when (or (plist-get args :found) (plist-get args :why))
+         (setq drover-remote-agent--received
+               (list (and (plist-get args :found) (intern (plist-get args :found)))
+                     (or (plist-get args :why) (plist-get args :at)))))
+       (funcall reply (list :looked (vconcat (mapcar (lambda (query)
+                                                       (list :id (plist-get query :id) :text (plist-get query :text)
+                                                             :run (plist-get query :run) :since (plist-get query :since)
+                                                             :backend (symbol-name (plist-get query :backend))))
+                                                     (reverse drover-remote-agent--looked))))))
       ("add"
        (seq-doseq (id (plist-get args :ids))
          (drover-remote-agent--set id (drover-remote-agent--session

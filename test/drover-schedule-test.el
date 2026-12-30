@@ -602,7 +602,9 @@ killed."
             (should (eq (plist-get modelled :backend) 'agent-shell))
             ;; A model that does not read goes with its variant; the job stays.
             (should (equal (plist-get modelled :options) '(:agent nil :model nil :variant nil)))
-            (should (eq (plist-get modelled :status) 'interrupted))))
+            ;; It may have gone: it is looked for before it goes again.
+            (should (eq (plist-get modelled :status) 'pending))
+            (should (numberp (plist-get modelled :uncertain)))))
         (should-not (file-exists-p former))
         (should (file-exists-p (concat former ".migrated")))
         ;; Saved in drover's file, of its version, read alone next time.
@@ -626,21 +628,26 @@ killed."
         (should (file-exists-p former))))))
 
 (ert-deftest drover-schedule-test-roundtrip-and-recovery ()
-  "Prompts Emacs stopped while opening their session go again; one it stopped while submitting is interrupted."
+  "Prompts Emacs stopped while opening their session go again; one it stopped while submitting may have gone."
   (drover-schedule-test-state
     (let ((job (drover-schedule-test-job)))
       (setf (plist-get job :due) (- (float-time) 60) (plist-get job :status) 'waiting)
       (drover-schedule--save)
       (drover-schedule-test-reload)
       (should (eq (plist-get (car (drover-schedule--jobs)) :status) 'pending))
+      (should-not (plist-get (car (drover-schedule--jobs)) :uncertain))
       (should (= 1 (hash-table-count (drover-schedule--timers))))
       (drover-schedule--start)
       (should (= 1 (hash-table-count (drover-schedule--timers))))
       (setf (plist-get (car (drover-schedule--jobs)) :status) 'sending)
       (drover-schedule--save)
       (drover-schedule-test-reload)
-      (should (eq (plist-get (car (drover-schedule--jobs)) :status) 'interrupted))
-      (should (= 0 (hash-table-count (drover-schedule--timers)))))))
+      (let ((job (car (drover-schedule--jobs))))
+        (should (eq (plist-get job :status) 'pending))
+        (should (numberp (plist-get job :uncertain)))
+        ;; Saved by a drover keeping no time: it began to be sent once due, at the earliest.
+        (should (= (plist-get job :run-at) (plist-get job :due)))
+        (should (gethash (plist-get job :id) (drover-schedule--timers)))))))
 
 (ert-deftest drover-schedule-test-corrupt-file ()
   "A queue that does not read is neither replaced nor added to; restoring tells it on one line."
@@ -1209,7 +1216,7 @@ The questions asked go to `questions', newest first."
         (should (equal (drover-schedule-triggers) '((restart . "Emacs restart"))))))))
 
 (ert-deftest drover-schedule-test-delivery-interrupted ()
-  "A submission the front end refuses is interrupted: whether it went out is not known."
+  "A prompt that may have gone is interrupted where nothing reads its conversation."
   (drover-schedule-test-state
     (drover-schedule-test-session)
     (drover-schedule-test-buffer)
@@ -1254,11 +1261,15 @@ The questions asked go to `questions', newest first."
              (job (drover-schedule-test-job)) (run (list :buffer closed)) then)
         (setf (plist-get job :options) '(:agent "plan"))
         (puthash (plist-get job :id) run (drover-schedule--active))
+        (with-current-buffer closed
+          (setq-local drover-session-at-point-function (lambda () session)))
         (cl-letf (((symbol-function 'drover-prompt-apply-options) (lambda (_ _ next &optional _else) (setq then next))))
           (drover-schedule--send job run)
           (kill-buffer closed)
           (funcall then))
-        (should (eq (plist-get job :status) 'failed))))))
+        ;; Nothing went: its conversation opens again.
+        (should (eq (plist-get job :status) 'waiting))
+        (should (equal (plist-get job :error) "its buffer was closed"))))))
 
 (ert-deftest drover-schedule-test-switch-refused ()
   "A refused scheduled option marks the job failed without submitting its text."
@@ -1312,7 +1323,7 @@ The questions asked go to `questions', newest first."
         (should (eq (plist-get job :status) 'waiting))))))
 
 (ert-deftest drover-schedule-test-resume-later ()
-  "A front end opening the conversation later attaches its buffer then; one failing fails the prompt."
+  "A front end opening the conversation later attaches its buffer then; one failing is tried again."
   (drover-schedule-test-state
     (let ((drover--resumers nil)
           (drover--resumer-properties nil)
@@ -1325,7 +1336,6 @@ The questions asked go to `questions', newest first."
         (drover-schedule--run (plist-get job :id))
         (setq run (gethash (plist-get job :id) (drover-schedule--active)))
         (should (eq (plist-get job :status) 'opening))
-        (should (equal (drover-schedule--wait-reason job run) "the session never opened"))
         (funcall (car later) (drover-schedule-test-buffer))
         (should (eq (plist-get job :status) 'waiting))
         (drover-schedule-cancel job)
@@ -1333,8 +1343,18 @@ The questions asked go to `questions', newest first."
       (let ((job (drover-schedule-test-job)))
         (drover-schedule--run (plist-get job :id))
         (funcall (cadr later) "No OpenCode session")
-        (should (eq (plist-get job :status) 'failed))
-        (should (equal (plist-get job :error) "No OpenCode session"))))))
+        (should (eq (plist-get job :status) 'waiting))
+        (should (equal (plist-get job :error) "No OpenCode session"))
+        (let ((run (gethash (plist-get job :id) (drover-schedule--active))))
+          (setq later nil)
+          ;; Nothing tells whether the conversation exists: it opens again.
+          (drover-schedule--poll job run)
+          (drover-schedule--poll job run)
+          (should later)
+          ;; One that never answers is given up, and tried again too.
+          (plist-put run :spent (1+ drover-schedule-wait-seconds))
+          (drover-schedule--poll job run)
+          (should (equal (plist-get job :error) "its session never opened")))))))
 
 (defun drover-schedule-test--archived-by-drover ()
   "Have drover archive the fake sessions itself, as for a backend without an archive."
@@ -1423,7 +1443,7 @@ One that cannot be restored is sent nothing and fails, saying why."
         (should (gethash (plist-get job :id) (drover-schedule--timers)))))))
 
 (ert-deftest drover-schedule-test-submit-not-sent ()
-  "A front end telling nothing was sent fails the prompt, rather than leave it uncertain."
+  "A front end telling nothing was sent has the prompt tried again, later each time; one refusing it fails it."
   (drover-schedule-test-state
     (drover-schedule-test-session)
     (drover-schedule-test-buffer)
@@ -1431,18 +1451,45 @@ One that cannot be restored is sent nothing and fails, saying why."
       (drover-schedule--run (plist-get job :id))
       (setq run (gethash (plist-get job :id) (drover-schedule--active)))
       (drover-schedule--poll job run)
-      (funcall (nth 3 (car drover-schedule-test-submitted)) "Could not restore it from the archive" t)
+      (dolist (seconds '(2 4 8 16 32 64 128 256 300 300))
+        (should (eq (plist-get job :status) 'sending))
+        (funcall (nth 3 (car drover-schedule-test-submitted)) "The service is away" t)
+        (should (eq (plist-get job :status) 'waiting))
+        (should (equal (plist-get job :error) "The service is away"))
+        (should-not (plist-get job :uncertain))
+        (should (= (plist-get run :delay) seconds))
+        (drover-schedule--poll job run)
+        (drover-schedule--poll job run))
+      (should (length= drover-schedule-test-submitted 11))
+      (funcall (nth 3 (car drover-schedule-test-submitted)) "No such agent" 'refused)
       (should (eq (plist-get job :status) 'failed))
-      (should (equal (plist-get job :error) "Could not restore it from the archive")))))
+      (should (equal (plist-get job :error) "No such agent")))))
 
 (ert-deftest drover-schedule-test-delivery-refused ()
-  "A conversation of a missing directory or a backend not delivering fails at once."
+  "A prompt no front end resumes, or takes, fails at once; one of a directory away waits, no window shown."
   (drover-schedule-test-state
-    (let ((gone (drover-schedule-add (plist-put (drover-schedule-test-target) :directory "/nonexistent/dir/")
-                                     (time-add (current-time) 3600) "check")))
-      (drover-schedule--run (plist-get gone :id))
-      (should (eq (plist-get gone :status) 'failed))
-      (should (string-match-p "unavailable" (plist-get gone :error))))
+    (let* ((displayed nil)
+           (drover-schedule-display-function (lambda (&rest _) (setq displayed t) nil))
+           (away (drover-schedule-add (plist-put (drover-schedule-test-target) :directory "/nonexistent/dir/")
+                                      (time-add (current-time) 3600) "check")))
+      ;; A volume not mounted comes back.
+      (drover-schedule--run (plist-get away :id))
+      (should (eq (plist-get away :status) 'waiting))
+      (should (string-match-p "unavailable" (plist-get away :error)))
+      (should-not displayed)
+      (drover-schedule-cancel away))
+    (let ((job (drover-schedule-test-job)))
+      (drover-schedule--run (plist-get job :id))
+      (should (eq (plist-get job :status) 'failed))
+      (should (string-match-p "does not resume" (plist-get job :error))))
+    (drover-schedule-test-session)
+    (drover-schedule-test-buffer)
+    (setf (alist-get 'fake drover--backends) (plist-put (alist-get 'fake drover--backends) :submit nil))
+    (let ((job (drover-schedule-test-job)))
+      (drover-schedule--run (plist-get job :id))
+      (drover-schedule--poll job (gethash (plist-get job :id) (drover-schedule--active)))
+      (should (eq (plist-get job :status) 'failed))
+      (should (string-match-p "takes no scheduled prompt" (plist-get job :error))))
     (should (= 0 (hash-table-count (drover-schedule--active))))))
 
 (ert-deftest drover-schedule-test-delivery-there ()
@@ -1454,17 +1501,16 @@ One that cannot be restored is sent nothing and fails, saying why."
                                      (time-add (current-time) 3600) "over there"))
            (applied nil))
       (should (equal (drover-schedule--key job) '("aiur" claude-code . "x")))
-      ;; Its host not connected: it waits, nothing shown here, then times out.
+      ;; Its host not connected: it waits, nothing shown here, however long.
       (drover-schedule--run (plist-get late :id))
       (should (eq (plist-get late :status) 'waiting))
       (let ((run (gethash (plist-get late :id) (drover-schedule--active))))
         (should (plist-get run :there))
-        (drover-schedule--poll late run)
-        (should (eq (plist-get late :status) 'waiting))
-        (setf (plist-get run :deadline) (1- (float-time)))
+        (plist-put run :spent (* 10 drover-schedule-wait-seconds))
         (drover-schedule--poll late run))
-      (should (eq (plist-get late :status) 'failed))
-      (should (string-match-p "aiur was not connected" (plist-get late :error)))
+      (should (eq (plist-get late :status) 'waiting))
+      (should (string-match-p "aiur is not connected" (plist-get late :error)))
+      (drover-schedule-cancel late)
       ;; Connected, its session listed: submitted there, its options applied first.
       (setq drover-test-sessions (list (drover-test-session "far" :host "aiur" :engine 'claude-code :engine-id "x")))
       (drover-backend-changed 'fake)
@@ -1513,35 +1559,606 @@ One that cannot be restored is sent nothing and fails, saying why."
       (should (= 0 (hash-table-count (drover-schedule--timers))))
       (should-error (drover-schedule-cancel job) :type 'user-error))))
 
-(ert-deftest drover-schedule-test-timeout ()
-  "A session that never opens fails the prompt at the deadline, the prompt kept."
-  (drover-schedule-test-state
-    (let* ((job (drover-schedule-test-job)) (run (list :deadline (- (float-time) 1))))
-      (puthash (plist-get job :id) run (drover-schedule--active))
-      (drover-schedule--status job 'waiting)
-      (drover-schedule--poll job run)
-      (should (eq (plist-get job :status) 'failed))
-      (should (equal (plist-get job :error) "Timed out: the session never opened"))
-      (should (equal (plist-get job :prompt) "check"))
-      (should (= 0 (hash-table-count (drover-schedule--active)))))))
+;;;; Waiting for the session, trying again, and looking for what may have gone
 
-(ert-deftest drover-schedule-test-timeout-reason ()
-  "A deadline passed tells what the session's buffer was still waiting for."
+(defvar drover-schedule-test-reads nil
+  "What was asked of the conversations read, newest first, as (QUERY . CALLBACK).")
+
+(defmacro drover-schedule-test-read (&rest body)
+  "Run BODY in `drover-schedule-test-state', the fixture's session served in a buffer.
+Its engine reads its conversation, answering as BODY calls what
+`drover-schedule-test-reads' holds."
+  (declare (indent 0) (debug t))
+  `(drover-schedule-test-state
+     (let ((drover-schedule-test-reads nil))
+       (drover-test-register-engine 'claude-code :directory #'ignore
+                                    :received (lambda (query callback)
+                                                (push (cons query callback) drover-schedule-test-reads)))
+       (drover-schedule-test-session)
+       (drover-schedule-test-buffer)
+       ,@body)))
+
+(defun drover-schedule-test-start (job)
+  "Start delivering JOB, as its timer would, and return its run."
+  (drover-schedule--run (plist-get job :id))
+  (gethash (plist-get job :id) (drover-schedule--active)))
+
+(defun drover-schedule-test-lose (job &optional message)
+  "Deliver JOB, whose front end then fails with MESSAGE, telling not whether it went.
+Return its run."
+  (let ((run (drover-schedule-test-start job)))
+    (drover-schedule--poll job run)
+    (should (eq (plist-get job :status) 'sending))
+    (funcall (nth 3 (car drover-schedule-test-submitted))
+             (or message "no connection to 127.0.0.1:28894 within 5 s"))
+    run))
+
+(ert-deftest drover-schedule-test-question-open ()
+  "A prompt whose session waits for its user waits however long, then goes once the user answered."
+  (drover-schedule-test-state
+    (let* ((session (drover-schedule-test-session
+                     :status 'waiting :requests (list (list :id "q1" :kind 'question :summary "Which one?"))))
+           (job (drover-schedule-test-job))
+           (run (progn (drover-schedule-test-buffer) (drover-schedule-test-start job))))
+      ;; Past every bound, as when the user is away for hours.
+      (dolist (deadline (list (+ (float-time) 100) 0))
+        (plist-put run :deadline deadline)
+        (plist-put run :spent (- (float-time) deadline))
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'waiting))
+        (should (equal (plist-get job :error) "its session waits for your answer to a question")))
+      (should-not drover-schedule-test-submitted)
+      (should (equal (drover-schedule--status-text job)
+                     "waiting: its session waits for your answer to a question"))
+      ;; Nothing changed: it is looked at when its timer says.
+      (drover-schedule--later job run 20)
+      (drover-schedule--wake)
+      (should (= (plist-get run :delay) 20))
+      (setf (drover-session-status session) 'idle)
+      (drover-backend-changed 'fake "fixture")
+      (drover-schedule--wake)
+      (should (= (plist-get run :delay) 0))
+      (drover-schedule--poll job run)
+      (should (equal (mapcar #'cadr drover-schedule-test-submitted) '("check")))
+      (funcall (nth 2 (car drover-schedule-test-submitted)))
+      (should (eq (plist-get job :status) 'sent)))
+    (should (equal (drover-schedule--asking-line
+                    (drover-test-session "p" :status 'waiting :requests '((:id "p1" :kind permission))))
+                   "its session waits for your answer to a permission request"))))
+
+(ert-deftest drover-schedule-test-looks-spread ()
+  "A session that takes no prompt is looked at less and less often, within bounds, and told once."
   (drover-schedule-test-state
     (drover-schedule-test-session)
-    (let* ((buffer (drover-schedule-test-buffer))
-           (drover-schedule-test-blocker "the cursor is not in an empty input box")
+    (drover-schedule-test-buffer)
+    (let* ((drover-schedule-test-blocker "the input holds a draft")
            (job (drover-schedule-test-job))
-           (run (list :buffer buffer :deadline (- (float-time) 1))))
-      (puthash (plist-get job :id) run (drover-schedule--active))
-      (drover-schedule--status job 'waiting)
+           (run (drover-schedule-test-start job))
+           (delays nil)
+           (saves 0)
+           (save (symbol-function 'drover-schedule--save)))
+      (cl-letf (((symbol-function 'drover-schedule--save) (lambda () (cl-incf saves) (funcall save))))
+        (dotimes (_ 40)
+          (drover-schedule--poll job run)
+          (push (plist-get run :delay) delays)))
+      (should (= saves 1))
+      (should (= (car (last delays)) 0.5))
+      (should (= (car delays) drover-schedule--look-seconds))
+      (should (equal delays (sort delays :reverse t)))
+      (should (equal (plist-get job :error) "the input holds a draft"))
+      ;; Asked to go now, it is looked at now, and waits on.
+      (should-error (drover-schedule-retry-job job))
+      (drover-schedule-retry-job job t)
+      (should (= (plist-get run :delay) 0))
       (drover-schedule--poll job run)
-      (should (eq (plist-get job :status) 'failed))
-      (should (equal (plist-get job :error) "Timed out: the cursor is not in an empty input box"))
-      ;; A buffer showing another conversation is no session of the prompt.
-      (should (equal (drover-schedule--blocker (plist-put (copy-sequence job) :link "agent-session:claude-code/x")
-                                               buffer)
-                     "the buffer shows another session")))))
+      (should-not drover-schedule-test-submitted)
+      (should (eq (plist-get job :status) 'waiting)))))
+
+(ert-deftest drover-schedule-test-timeout-then-sent ()
+  "A connection that failed is not the end of a prompt: known not to have gone, it goes again."
+  (drover-schedule-test-read
+    (let* ((job (drover-schedule-test-job))
+           (run (drover-schedule-test-lose job)))
+      (should (eq (plist-get job :status) 'waiting))
+      (should (string-search "no connection to 127.0.0.1:28894" (plist-get job :error)))
+      (should (numberp (plist-get job :uncertain)))
+      (drover-schedule--poll job run)
+      (let ((drover-schedule--settle-seconds 0))
+        (funcall (cdr (car drover-schedule-test-reads)) 'absent))
+      (should-not (plist-get job :uncertain))
+      (drover-schedule--poll job run)
+      (should (length= drover-schedule-test-submitted 2))
+      (funcall (nth 2 (car drover-schedule-test-submitted)))
+      (should (eq (plist-get job :status) 'sent))
+      (should-not (plist-get job :error)))))
+
+(ert-deftest drover-schedule-test-uncertain-received ()
+  "A prompt that may have gone, found in its conversation, is sent, when it went, and goes once."
+  (drover-schedule-test-read
+    (let* ((before (float-time))
+           (job (drover-schedule-test-job))
+           (run (drover-schedule-test-lose job)))
+      (drover-schedule--poll job run)
+      (pcase-let ((`(,query . ,callback) (car drover-schedule-test-reads)))
+        (should (equal (plist-get query :id) "fixture-session"))
+        (should (equal (plist-get query :text) "check"))
+        (should (eq (plist-get query :backend) 'fake))
+        ;; Only what came since it began to be sent.
+        (should (<= before (plist-get query :since) (float-time)))
+        (should (equal (plist-get query :run) (plist-get job :run)))
+        (should (equal (get-text-property 0 'drover-run (nth 1 (car drover-schedule-test-submitted)))
+                       (plist-get job :run)))
+        ;; While it is read, it is neither read again nor sent.
+        (drover-schedule--poll job run)
+        (should (length= drover-schedule-test-reads 1))
+        (funcall callback 'received (+ before 1))
+        (funcall callback 'absent))
+      (should (eq (plist-get job :status) 'sent))
+      (should (= (plist-get job :sent-at) (+ before 1)))
+      (should (length= drover-schedule-test-submitted 1))
+      (should (= 0 (hash-table-count (drover-schedule--active)))))))
+
+(ert-deftest drover-schedule-test-uncertain-absent ()
+  "A prompt not found goes again, as the same run, only once what may still record it had its time."
+  (drover-schedule-test-read
+    (let* ((job (drover-schedule-test-job))
+           (run (drover-schedule-test-lose job))
+           (identifier (plist-get job :run))
+           (since (plist-get job :run-at)))
+      (drover-schedule--poll job run)
+      ;; Read at once, it may still be on its way.
+      (funcall (cdr (car drover-schedule-test-reads)) 'absent)
+      (should (plist-get job :uncertain))
+      (should (< 10 (plist-get run :delay) 16))
+      (should (length= drover-schedule-test-submitted 1))
+      (plist-put job :uncertain (- (float-time) 60))
+      (drover-schedule--poll job run)
+      (funcall (cdr (car drover-schedule-test-reads)) 'absent)
+      (should-not (plist-get job :uncertain))
+      (drover-schedule--poll job run)
+      (should (length= drover-schedule-test-submitted 2))
+      (should (equal (plist-get job :run) identifier))
+      (should (equal (get-text-property 0 'drover-run (nth 1 (car drover-schedule-test-submitted))) identifier))
+      (should (= (plist-get job :run-at) since))
+      ;; The try given up answers late: it went.
+      (funcall (nth 3 (cadr drover-schedule-test-submitted)) "late failure")
+      (should (eq (plist-get job :status) 'sending))
+      (funcall (nth 2 (cadr drover-schedule-test-submitted)))
+      (should (eq (plist-get job :status) 'sent)))))
+
+(ert-deftest drover-schedule-test-uncertain-unreadable ()
+  "A prompt that may have gone is never sent again while its conversation cannot be read."
+  (drover-schedule-test-read
+    (let* ((job (drover-schedule-test-job))
+           (run (drover-schedule-test-lose job))
+           (delays nil))
+      (plist-put job :uncertain 1.0)
+      (dotimes (n 12)
+        (drover-schedule--poll job run)
+        (should (length= drover-schedule-test-reads (1+ n)))
+        (funcall (cdr (car drover-schedule-test-reads)) nil "the service is away")
+        (push (plist-get run :delay) delays)
+        (should (eq (plist-get job :status) 'waiting))
+        (should (string-search "cannot be read: the service is away" (plist-get job :error))))
+      (should (length= drover-schedule-test-submitted 1))
+      (should (equal (nreverse delays) '(4 8 16 32 64 128 256 300 300 300 300 300)))
+      ;; A reading that signals, or never ends, is one that failed.
+      (drover-test-register-engine 'claude-code :received (lambda (&rest _) (error "Torn file")))
+      (drover-schedule--poll job run)
+      (should (string-search "cannot be read: " (plist-get job :error)))
+      (should (string-search "Torn file" (plist-get job :error)))
+      (drover-test-register-engine 'claude-code :received #'ignore)
+      (drover-schedule--poll job run)
+      (plist-put run :spent (1+ drover-schedule-wait-seconds))
+      (drover-schedule--poll job run)
+      (should (string-search "reading it did not end" (plist-get job :error)))
+      (should (length= drover-schedule-test-submitted 1))
+      ;; Its conversation deleted meanwhile, nobody will ever know.
+      (kill-buffer (plist-get run :buffer))
+      (drover-test-register-engine 'claude-code :received (lambda (_query callback) (funcall callback 'gone)))
+      (drover-schedule--poll job run)
+      (should (eq (plist-get job :status) 'interrupted))
+      (should (string-search "no longer exists" (plist-get job :error))))))
+
+(ert-deftest drover-schedule-test-startup-mid-send ()
+  "A prompt Emacs ended while sending is looked for as the queue is read again, before anything opens."
+  (dolist (found '(received absent))
+    (drover-schedule-test-read
+      (let* ((job (drover-schedule-test-job))
+             (run (drover-schedule-test-start job)))
+        (setf (plist-get job :due) (- (float-time) 60))
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'sending))
+        (let ((identifier (plist-get job :run))
+              (since (plist-get job :run-at)))
+          (should (stringp identifier))
+          (drover-schedule-test-reload)
+          (setq job (car (drover-schedule--jobs)))
+          (should (eq (plist-get job :status) 'pending))
+          (should (gethash (plist-get job :id) (drover-schedule--timers)))
+          (let* ((displayed nil)
+                 (drover-schedule-display-function (lambda (&rest _) (setq displayed t) nil))
+                 (run (drover-schedule-test-start job)))
+            (should (length= drover-schedule-test-reads 1))
+            (should (equal (plist-get (car (car drover-schedule-test-reads)) :run) identifier))
+            (should (= (plist-get (car (car drover-schedule-test-reads)) :since) since))
+            (should-not displayed)
+            (should (length= drover-schedule-test-submitted 1))
+            (let ((drover-schedule--settle-seconds 0))
+              (funcall (cdr (car drover-schedule-test-reads)) found (and (eq found 'received) (float-time))))
+            (if (eq found 'received)
+                (should (eq (plist-get job :status) 'sent))
+              (drover-schedule--poll job run)
+              (drover-schedule--poll job run)
+              (should displayed)
+              (should (length= drover-schedule-test-submitted 2)))))))))
+
+(ert-deftest drover-schedule-test-asleep ()
+  "The time the machine slept while a prompt was sent does not count against it."
+  (drover-schedule-test-read
+    (let* ((job (drover-schedule-test-job))
+           (run (drover-schedule-test-start job)))
+      (drover-schedule--poll job run)
+      ;; Asleep for eight hours: the front end answers a moment after it woke.
+      (plist-put run :looked (- (float-time) (* 8 3600)))
+      (plist-put run :deadline (- (float-time) (* 7 3600)))
+      (drover-schedule--poll job run)
+      (should (eq (plist-get job :status) 'sending))
+      (funcall (nth 2 (car drover-schedule-test-submitted)))
+      (should (eq (plist-get job :status) 'sent)))
+    ;; Awake, one that never answers is given up, and looked for.
+    (let* ((job (drover-schedule-test-job))
+           (run (drover-schedule-test-start job)))
+      (drover-schedule--poll job run)
+      (plist-put run :spent (1+ drover-schedule-wait-seconds))
+      (drover-schedule--poll job run)
+      (should (eq (plist-get job :status) 'waiting))
+      (should (plist-get job :uncertain)))))
+
+(ert-deftest drover-schedule-test-stuck ()
+  "A prompt is stuck while nothing its user does lets it go, for as long as the machine is awake."
+  (drover-schedule-test-state
+    (let* ((buffer (drover-schedule-test-buffer))
+           (session (drover-schedule-test-session))
+           (other (drover-test-session "other" :engine 'claude-code :engine-id "other-session"))
+           (shows session)
+           (drover-schedule-test-blocker "a draft is being written")
+           (job (drover-schedule-test-job)))
+      (with-current-buffer buffer
+        (setq-local drover-session-at-point-function (lambda () shows)))
+      (let ((run (drover-schedule-test-start job)))
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'waiting))
+        (should-not (drover-schedule-stuck job))
+        ;; Its terminal turns to another conversation.
+        (setq shows other)
+        (plist-put run :opened buffer)
+        (cl-letf (((symbol-function 'drover-schedule--buffer) #'ignore))
+          (drover-schedule--poll job run)
+          (pcase-let ((`(,since . ,seconds) (drover-schedule-stuck job)))
+            (should (< (- (float-time) since) 60))
+            (should (= seconds 0))
+            (plist-put run :looked (- (float-time) (* 8 3600)))
+            (plist-put run :delay 30)
+            (drover-schedule--poll job run)
+            (should (equal (car (drover-schedule-stuck job)) since))
+            (should (<= 30 (cdr (drover-schedule-stuck job)) 36))))
+        (setq shows session)
+        (drover-schedule--poll job run)
+        (should-not (drover-schedule-stuck job))
+        (setq drover-schedule-test-blocker nil)
+        (drover-schedule--poll job run)
+        (funcall (nth 2 (car drover-schedule-test-submitted)))
+        (should (eq (plist-get job :status) 'sent))
+        (should-not (drover-schedule-stuck job))))))
+
+(ert-deftest drover-schedule-test-stuck-directory ()
+  "A prompt whose conversation cannot be opened, its directory gone, is stuck."
+  (drover-schedule-test-state
+    (drover-schedule-test-session)
+    (let* ((job (drover-schedule-add (plist-put (drover-schedule-test-target) :directory "/drover-no-such/")
+                                     (time-add (current-time) 3600) "check"))
+           (run (drover-schedule-test-start job)))
+      (should run)
+      (should (eq (plist-get job :status) 'waiting))
+      (should (string-search "directory" (plist-get job :error)))
+      (should (drover-schedule-stuck job)))))
+
+(ert-deftest drover-schedule-test-cancel-waiting ()
+  "A prompt cancelled while it waits, or is looked for, stays so; retried, it is looked for first."
+  (drover-schedule-test-read
+    (let* ((drover-schedule-test-blocker "the input holds a draft")
+           (job (drover-schedule-test-job))
+           (run (drover-schedule-test-start job)))
+      (drover-schedule--poll job run)
+      (drover-schedule-cancel job)
+      (setq drover-schedule-test-blocker nil)
+      (drover-schedule--poll job run)
+      (drover-schedule--wake)
+      (should (eq (plist-get job :status) 'cancelled))
+      (should-not drover-schedule-test-submitted))
+    (let* ((job (drover-schedule-test-job))
+           (run (drover-schedule-test-lose job))
+           (identifier (plist-get job :run)))
+      (drover-schedule--poll job run)
+      (drover-schedule-cancel job)
+      (funcall (cdr (car drover-schedule-test-reads)) 'absent)
+      (funcall (nth 2 (car drover-schedule-test-submitted)))
+      (should (eq (plist-get job :status) 'cancelled))
+      (should (string-search "may have gone" (plist-get job :error)))
+      (drover-schedule-retry-job job)
+      (drover-schedule-test-start job)
+      (should (length= drover-schedule-test-reads 2))
+      (should (equal (plist-get job :run) identifier))
+      (should (length= drover-schedule-test-submitted 1))
+      (funcall (cdr (car drover-schedule-test-reads)) 'received (float-time))
+      (should (eq (plist-get job :status) 'sent)))))
+
+(ert-deftest drover-schedule-test-edited-waiting ()
+  "A prompt changed while it waits goes as it is then; a watch's copy that may have gone stays as it went."
+  (drover-schedule-test-read
+    (drover-schedule-test-replies
+      (let* ((watch (drover-schedule-add-after-trigger (drover-schedule-test-target) 'reply "Look" nil "T1"))
+             (drover-schedule-test-blocker "the input holds a draft"))
+        (drover-schedule-fire (plist-get watch :after) nil "one")
+        (let* ((copy (car (drover-schedule-test-notices watch)))
+               (run (drover-schedule-test-start copy)))
+          (drover-schedule--poll copy run)
+          (should (eq (plist-get copy :status) 'waiting))
+          (drover-schedule-fire (plist-get watch :after) nil "two")
+          (should (length= (drover-schedule-test-notices watch) 1))
+          (setq drover-schedule-test-blocker nil)
+          (drover-schedule--poll copy run)
+          (should (equal (nth 1 (car drover-schedule-test-submitted)) "Look\n\none\ntwo"))
+          (funcall (nth 3 (car drover-schedule-test-submitted)) "Connection lost")
+          (drover-schedule-fire (plist-get watch :after) nil "three")
+          (should (equal (plist-get copy :prompt) "Look\n\none\ntwo"))
+          (should (length= (drover-schedule-test-notices watch) 2)))))))
+
+(ert-deftest drover-schedule-test-recurring-waiting ()
+  "A recurring prompt whose run still waits past the next ones, or is looked for, stacks no other."
+  (drover-schedule-test-read
+    (let* ((drover-schedule-test-blocker "the input holds a draft")
+           (job (drover-schedule-test-recurring '(:interval 1800))))
+      (drover-schedule-test-due job 1)
+      (let* ((copy (car (drover-schedule-test-copies job)))
+             (run (drover-schedule-test-start copy)))
+        (drover-schedule--poll copy run)
+        (should (eq (plist-get copy :status) 'waiting))
+        (dotimes (_ 3) (drover-schedule-test-due job 1))
+        (should (equal (drover-schedule-test-copies job) (list copy)))
+        (setq drover-schedule-test-blocker nil)
+        (drover-schedule--poll copy run)
+        (funcall (nth 3 (car drover-schedule-test-submitted)) "Connection lost")
+        (drover-schedule-test-due job 1)
+        (should (equal (drover-schedule-test-copies job) (list copy)))
+        (should (= (plist-get job :skipped) 4))
+        (drover-schedule--poll copy run)
+        (funcall (cdr (car drover-schedule-test-reads)) 'received (float-time))
+        (let ((first (plist-get copy :run)))
+          (drover-schedule-test-due job 1)
+          (should (length= (drover-schedule-test-copies job) 2))
+          ;; The next run is another, looked for since it began.
+          (let ((next (car (drover-schedule-test-copies job))))
+            (drover-schedule--poll next (drover-schedule-test-start next))
+            (should-not (equal (plist-get next :run) first))
+            (should (> (plist-get next :run-at) (plist-get copy :run-at)))))))))
+
+(ert-deftest drover-schedule-test-buffer-found-anew ()
+  "Each try finds the buffer of the conversation again, and tells what the one it had shows."
+  (drover-schedule-test-state
+    (let* ((other (drover-test-session "other" :engine 'claude-code :engine-id "other-session" :title "Other work"))
+           (session (drover-schedule-test-session))
+           (buffer (drover-schedule-test-buffer))
+           (job (drover-schedule-test-job))
+           (run (drover-schedule-test-start job)))
+      (should (eq (plist-get run :buffer) buffer))
+      (push other drover-test-sessions)
+      (drover-schedule-test-buffer "other")
+      ;; Its conversation shows in another buffer, the one it had in none.
+      (setf (alist-get "fixture" drover-schedule-test-buffers nil nil #'equal) nil)
+      (let ((shown (drover-schedule-test-buffer)))
+        (with-current-buffer buffer
+          (setq-local drover-session-at-point-function #'ignore))
+        (drover-schedule--poll job run)
+        (should (eq (plist-get run :buffer) shown))
+        (should (eq (plist-get job :status) 'waiting))
+        (should-not (plist-get job :error))
+        (drover-schedule--poll job run)
+        (should (length= drover-schedule-test-submitted 1)))
+      (kill-buffer buffer)
+      (should (equal (drover-schedule--shown-line nil) "its buffer shows no session yet"))
+      (should (equal (drover-schedule--shown-line (drover-test-session "new" :engine 'claude-code))
+                     "its buffer shows a session whose conversation is not known yet"))
+      (should (equal (drover-schedule--shown-line other)
+                     "its buffer shows another session, Other work (claude-code/other-session)"))
+      (should (equal (drover-schedule--shown-line session)
+                     "its buffer shows another session, Session fixture (claude-code/fixture-session)")))))
+
+(ert-deftest drover-schedule-test-buffer-not-yet ()
+  "A buffer opened for the conversation is waited for while it shows none or another, and never opened twice."
+  (drover-schedule-test-state
+    (let* ((drover--resumers nil)
+           (drover--resumer-properties nil)
+           (opened 0)
+           (shows nil)
+           (other (drover-test-session "other" :engine 'claude-code :engine-id "other-session" :title "Other work")))
+      (drover-schedule-test-session)
+      (drover-register-resumer 'claude-code 'fake
+                               (lambda (&rest _)
+                                 (cl-incf opened)
+                                 (let ((buffer (drover-schedule-test-buffer "resumed")))
+                                   (with-current-buffer buffer
+                                     (setq-local drover-session-at-point-function (lambda () shows)))
+                                   buffer)))
+      (let* ((job (drover-schedule-test-job))
+             (run (drover-schedule-test-start job)))
+        (dolist (case (list (cons nil "its buffer shows no session yet")
+                            (cons other "its buffer shows another session, Other work (claude-code/other-session)")))
+          (setq shows (car case))
+          (plist-put run :spent (* 2 drover-schedule-wait-seconds))
+          (drover-schedule--poll job run)
+          (should (eq (plist-get job :status) 'waiting))
+          (should (equal (plist-get job :error) (cdr case))))
+        (should (= opened 1))
+        (setq shows (drover-find 'fake "fixture"))
+        (drover-schedule--poll job run)
+        (should (length= drover-schedule-test-submitted 1))))))
+
+(ert-deftest drover-schedule-test-buffer-closed ()
+  "A buffer closed before the prompt went opens again, in no window once its own was closed."
+  (drover-schedule-test-state
+    (let* ((drover--resumers nil)
+           (drover--resumer-properties nil)
+           (opened 0)
+           (displayed 0)
+           (drover-schedule-display-function (lambda (&rest _) (cl-incf displayed) nil)))
+      (drover-schedule-test-session)
+      (drover-register-resumer 'claude-code 'fake
+                               (lambda (&rest _) (cl-incf opened) (drover-schedule-test-buffer)))
+      (let* ((buffer (drover-schedule-test-buffer))
+             (job (drover-schedule-test-job))
+             (run (drover-schedule-test-start job)))
+        (kill-buffer buffer)
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'waiting))
+        (should (equal (plist-get job :error) "its buffer was closed"))
+        (should (= opened 0))
+        ;; Looked for first, where something reads the conversation.
+        (drover-schedule--poll job run)
+        (drover-schedule--poll job run)
+        (should (= opened 1))
+        (should (= displayed 1))
+        (drover-schedule--poll job run)
+        (should (length= drover-schedule-test-submitted 1))))))
+
+(ert-deftest drover-schedule-test-conversation-gone ()
+  "A conversation that does not open and no longer exists fails its prompt; one that does opens again."
+  (drover-schedule-test-state
+    (let* ((drover--resumers nil)
+           (drover--resumer-properties nil)
+           (opened 0)
+           (found 'absent))
+      (drover-test-register-engine 'claude-code :directory #'ignore
+                                   :received (lambda (_query callback) (funcall callback found)))
+      (drover-register-resumer 'claude-code 'fake
+                               (lambda (_id _directory _then else)
+                                 (cl-incf opened)
+                                 (funcall else "No such conversation"))
+                               :by-id t :async t)
+      (let* ((job (drover-schedule-test-job))
+             (run (drover-schedule-test-start job)))
+        (should (eq (plist-get job :status) 'waiting))
+        (should (equal (plist-get job :error) "No such conversation"))
+        (drover-schedule--poll job run)
+        (drover-schedule--poll job run)
+        (should (= opened 2))
+        (should (eq (plist-get job :status) 'waiting))
+        (setq found 'gone)
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'failed))
+        (should (equal (plist-get job :error) "Its conversation no longer exists"))
+        (should (= opened 2)))
+      ;; Shown by a running front end, it exists, though nothing is recorded of it yet: it did not go.
+      (drover-schedule-test-session)
+      (drover-schedule-test-buffer)
+      (let* ((job (drover-schedule-test-job))
+             (run (drover-schedule-test-lose job)))
+        (plist-put job :uncertain 1.0)
+        (drover-schedule--poll job run)
+        (should (eq (plist-get job :status) 'waiting))
+        (should-not (plist-get job :uncertain))
+        (drover-schedule--poll job run)
+        (should (length= drover-schedule-test-submitted 2))))))
+
+;; Emacs does not declare it special: bound here, `featurep' reads it.
+(defvar features)
+
+(ert-deftest drover-schedule-test-reader-of-host ()
+  "A prompt that may have gone to another host waits for its link, not on yet as Emacs starts."
+  (drover-schedule-test-state
+    (let ((job (drover-schedule-add (plist-put (drover-schedule-test-target) :link "agent-session://aiur/claude-code/x")
+                                    (time-add (current-time) 3600) "over there"))
+          (asked nil))
+      (plist-put job :uncertain 1.0)
+      (let ((run (let ((features (remq 'drover-remote features)))
+                   (drover-schedule-test-start job))))
+        (should (eq (plist-get job :status) 'waiting))
+        (should (string-search "aiur is not connected" (plist-get job :error)))
+        (cl-letf (((symbol-function 'drover-remote-schedule-received)
+                   (lambda (&rest arguments) (push arguments asked))))
+          (let ((features (append '(drover-remote drover-remote-schedule) features)))
+            (drover-schedule--poll job run)))
+        (should (equal (car (car asked)) "aiur"))
+        (should (eq (plist-get (nth 1 (car asked)) :engine) 'claude-code))))))
+
+(ert-deftest drover-schedule-test-options-lost ()
+  "Options that did not apply as the connection was lost are applied again; those refused fail the prompt."
+  (drover-schedule-test-state
+    (drover-schedule-test-session)
+    (let ((buffer (drover-schedule-test-buffer)))
+      (pcase-dolist (`(,reason ,slept ,blocker ,status)
+                     (list (list "Effort refused" nil nil 'failed)
+                           (list (propertize "Effort refused" 'drover-failure 'refused) nil "not connected" 'failed)
+                           (list (propertize "No answer" 'drover-failure 'lost) nil nil 'waiting)
+                           (list "Timed out setting effort" t nil 'waiting)
+                           (list "Not connected" nil "the session is not connected" 'waiting)))
+        (let* ((job (drover-schedule-test-job))
+               (run (list :buffer buffer))
+               (drover-schedule-test-blocker blocker))
+          (setf (plist-get job :options) '(:variant high))
+          (puthash (plist-get job :id) run (drover-schedule--active))
+          (cl-letf (((symbol-function 'drover-prompt-apply-options)
+                     (lambda (_session _options _then &optional else)
+                       (let ((drover-step-timeout (if slept 0 drover-step-timeout)))
+                         (funcall else reason)))))
+            (drover-schedule--send job run))
+          (should (eq (plist-get job :status) status))
+          (should-not (plist-get job :uncertain))
+          (should (equal (plist-get job :error) reason))
+          (when (eq status 'waiting) (drover-schedule-cancel job))))
+      (should-not drover-schedule-test-submitted))))
+
+(ert-deftest drover-schedule-test-next-in-turn ()
+  "The prompts due for one conversation wait for the one before, and go as soon as it is over, in order."
+  (drover-schedule-test-state
+    (drover-schedule-test-session)
+    (drover-schedule-test-buffer)
+    (let* ((first (drover-schedule-test-job))
+           (second (drover-schedule-test-job))
+           (third (drover-schedule-test-job))
+           (later (drover-schedule-test-job))
+           (armed nil))
+      (setf (plist-get second :due) (- (float-time) 20)
+            (plist-get third :due) (- (float-time) 10))
+      (drover-schedule-test-start first)
+      (drover-schedule--run (plist-get third :id))
+      (drover-schedule--run (plist-get second :id))
+      (cl-letf (((symbol-function 'drover-schedule--arm) (lambda (job &optional delay) (push (cons job delay) armed))))
+        (drover-schedule-cancel first))
+      (should (equal (nreverse armed) (list (cons second 0) (cons third 0))))
+      (should (eq (plist-get later :status) 'pending)))))
+
+(ert-deftest drover-schedule-test-followed-uncertain ()
+  "A prompt following one that may have gone waits for the turn that one started, once it is found."
+  (drover-schedule-test-state
+    (drover-test-register-engine 'claude-code :directory #'ignore
+                                 :received (lambda (_query callback) (funcall callback 'received (float-time))))
+    (let ((state (list 'idle (- (float-time) 600))))
+      (drover-schedule-test-chain state
+        (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
+                                                                   '("/threads" "/turns"))))
+          (drover-schedule-test-go threads)
+          (funcall (nth 3 (car drover-schedule-test-submitted)) "Connection lost")
+          (should (plist-get threads :uncertain))
+          (drover-schedule-test-turn state 'working)
+          (should (numberp (plist-get turns :started)))
+          (drover-schedule-test-turn state 'idle)
+          (should (drover-schedule--turn-waiting-p turns))
+          (drover-schedule--poll threads (gethash (plist-get threads :id) (drover-schedule--active)))
+          (should (eq (plist-get threads :status) 'sent))
+          (drover-schedule--turn-check)
+          (should-not (drover-schedule--turn-waiting-p turns)))))))
 
 ;;;; Waiting for a turn to end
 
@@ -1814,7 +2431,7 @@ Return the text submitted, its front end not having answered yet."
         (pcase-let ((`(,threads ,turns) (drover-schedule-add-chain (drover-schedule-test-target)
                                                                    '("/threads" "/turns"))))
           (drover-schedule-test-go threads)
-          (funcall (nth 3 (car drover-schedule-test-submitted)) "refused" t)
+          (funcall (nth 3 (car drover-schedule-test-submitted)) "refused" 'refused)
           (should (eq (plist-get threads :status) 'failed))
           (drover-schedule-test-turn state 'working)
           (drover-schedule-test-turn state 'idle)
@@ -2347,7 +2964,7 @@ prompt or a delivery leading back to the queue would print it all again."
                      (list (plist-get first :id) (plist-get second :id)))))))
 
 (ert-deftest drover-schedule-test-ledger-watch-and-restart ()
-  "A watch's copies and its event called off are told; a submission Emacs stopped in, as interrupted."
+  "An event called off is told; a prompt Emacs stopped submitting only once what became of it is known."
   (drover-schedule-test-state
     (drover-schedule-test-with-restarts
       (let* ((since (- (float-time) 60))
@@ -2358,10 +2975,13 @@ prompt or a delivery leading back to the queue would print it all again."
         (setf (plist-get job :status) 'sending)
         (drover-schedule--save)
         (drover-schedule-test-reload)
-        (should (equal (mapcar (lambda (entry) (list (plist-get entry :id) (plist-get entry :status)))
-                               (drover-schedule-ledger since (+ (float-time) 1)))
-                       (list (list (plist-get waiting :id) "cancelled")
-                             (list (plist-get job :id) "interrupted"))))))))
+        (cl-flet ((told () (mapcar (lambda (entry) (list (plist-get entry :id) (plist-get entry :status)))
+                                   (drover-schedule-ledger since (+ (float-time) 1)))))
+          (should (equal (told) (list (list (plist-get waiting :id) "cancelled"))))
+          ;; Nothing reads its conversation here.
+          (drover-schedule--run (plist-get job :id))
+          (should (equal (told) (list (list (plist-get waiting :id) "cancelled")
+                                      (list (plist-get job :id) "interrupted")))))))))
 
 ;;;; Callers nobody watches
 

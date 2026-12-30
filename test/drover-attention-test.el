@@ -144,6 +144,35 @@ under way is busy, an idle session quiet."
       (drover-attention-mode 1)
       (should (equal (drover-attention-test-count) '(1 waiting))))))
 
+(ert-deftest drover-attention-test-count-leaves-out-finished ()
+  "A session whose brief says its work is finished leaves the count.
+One ended without a brief counts, as does one whose brief names what is
+left to the user, or one that waits or failed, whatever its brief."
+  (drover-attention-test-with (list (drover-test-session "finished" :status 'done :brief "Done: pushed, tests pass")
+                                    (drover-test-session "asks" :status 'done :brief "Asks to approve the push")
+                                    (drover-test-session "untold" :status 'done)
+                                    (drover-test-session "waits" :status 'waiting :brief "Done: merged"))
+    (drover-attention-mode 1)
+    (should (equal (drover-attention-test-count) '(3 waiting)))
+    (should-not (string-search "finished" (drover-attention-test-help)))
+    ;; Its brief comes after its turn ended, and it leaves then.
+    (setf (drover-session-brief (seq-find (lambda (session) (equal (drover-session-id session) "untold"))
+                                          drover-test-sessions))
+          "Done: indexes rebuilt")
+    (drover-backend-changed 'fake "untold")
+    (drover-changed-now)
+    (should (equal (drover-attention-test-count) '(2 waiting)))))
+
+(ert-deftest drover-attention-test-finished-stays-listed-and-told ()
+  "A finished session stays among the sessions, its status and round kept.
+A user who chose to be told of it is told of its end."
+  (drover-attention-test-with (list (drover-test-session "finished" :status 'done :brief "Done: pushed"))
+    (let ((session (car (drover-surfaced-sessions))))
+      (should (eq (drover-session-status session) 'done))
+      (should (drover-session-finished-p session))
+      (should (drover-index-needing (drover-session-key session)))
+      (should (equal (mapcar #'drover-session-id (drover-attention--round-sessions)) '("finished"))))))
+
 (ert-deftest drover-attention-test-count-hidden-when-none ()
   "With no session needing the user, the count hides."
   (drover-attention-test-with (list (drover-test-session "r" :status 'working)

@@ -381,9 +381,9 @@ nothing."
 (define-minor-mode drover-attention-mode
   "Show in the global status how many sessions need you.
 The entry `drover' of the global status (see `global-status-mode')
-shows `drover-attention-glyph' and the count of the sessions whose
-status is one of `drover-attention-statuses', in the state of the most
-urgent of them, and nothing when no session needs you.  It counts the
+shows `drover-attention-glyph' and the count of the sessions that need
+you (see `drover-session-attention-p'), in the state of the most urgent
+of them, and nothing when no session needs you.  It counts the
 sessions lists show under `drover-filter' and `drover-show-subagents',
 and every subagent waiting for you in a tree the filter keeps, whose
 parent waits for its result (see `drover-surfaced-sessions').  Its

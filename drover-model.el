@@ -353,6 +353,19 @@ NAME is the agent program sessions run, such as `opencode',
              `drover-review-fetch' tells them, or (:failure MESSAGE).
              It must never wait.  The review of a session shows them
              (see `drover-review').
+ :received   Function of a QUERY and a CALLBACK telling whether a
+             conversation got a prompt drover may have sent it, from
+             what the engine recorded.  QUERY is a plist of :engine and
+             :id, the conversation's; :text, the prompt; :since, a float time,
+             before which nothing counts, such as the same prompt sent
+             the day before; :run, what identifies the prompt when its
+             front end records it, and :backend, that front end; and
+             :directory.  CALLBACK gets, at most once: `received' and
+             when, a float time or nil; `absent'; `gone', no such
+             conversation existing any more; `untold' and a line, when
+             nothing can ever tell; or nil and a line, when it cannot
+             be read now.  It must never wait, nor answer `absent' on a
+             doubt: the prompt then goes again (see `drover-schedule').
  :providers  The providers the engine runs models through, an alist
              (ID . NAME): their identifiers, as OpenCode spells them,
              and the names the engine's records and settings give

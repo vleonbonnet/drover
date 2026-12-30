@@ -138,6 +138,35 @@
         (should (eq (plist-get (plist-get (car (plist-get gone :runs)) :turn) :found) :false))
         (should (equal (plist-get (drover-routines-test-find result "aut_idle") :wakes) "never"))))))
 
+(ert-deftest drover-routines-test-recent-owner ()
+  "An automation tells the session at the top of its creator's tree, and whether it is archived.
+What it tells of that session stays on this host."
+  (drover-turns-test-with
+    (drover-test-with-state
+      (let ((db (drover-turns-test-oc-db))
+            (now 1796000000.0)
+            (every '(:type "every" :every "1 hour"))
+            (action '(:type "code" :code "return")))
+        (drover-routines-test-oc-tables db)
+        (drover-turns-test-oc-session db "ses_top" nil now)
+        (drover-turns-test-oc-session db "ses_sub" "ses_top" now)
+        (drover-turns-test-oc-session db "ses_old" nil now)
+        (sqlite-execute db "UPDATE session_v2 SET time_archived = 5 WHERE id = 'ses_old'")
+        (drover-routines-test-automation db "aut_sub" "Sub" every action :creator "ses_sub" :created now :updated now)
+        (drover-routines-test-automation db "aut_old" "Old" every action :creator "ses_old" :created now :updated now)
+        (drover-routines-test-automation db "aut_gone" "Gone" every action :creator "ses_none" :created now :updated now)
+        (sqlite-close db)
+        (let* ((routines (drover-routines-recent (- now 60) (+ now 60)))
+               (owner (lambda (id) (plist-get (drover-routines-test-find (list :routines routines) id) :owner))))
+          (should (equal (funcall owner "aut_sub") '(:id "ses_top" :title "Work" :directory "/work" :archived nil)))
+          (should (plist-get (funcall owner "aut_old") :archived))
+          (should-not (funcall owner "aut_gone"))
+          (should (= (plist-get (car routines) :updated) now))
+          (dolist (routine routines)
+            (let ((wire (drover-routines--wire routine)))
+              (should-not (plist-member wire :owner))
+              (should-not (plist-member wire :updated)))))))))
+
 (ert-deftest drover-routines-test-opencode-unrecorded ()
   "An OpenCode recording no runs is told so; its automations are still listed."
   (drover-turns-test-with

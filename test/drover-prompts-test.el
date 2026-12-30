@@ -427,6 +427,131 @@ teammate's message has none.  The line check parses every one of them."
         (should (equal (plist-get first :id) id))
         (should (equal (plist-get first :directory) directory))))))
 
+(defun drover-prompts-test-received (engine id text &optional since)
+  "Return what `drover-prompts-received' answers of TEXT in conversation ID of ENGINE.
+SINCE defaults to the start of the period of the tests."
+  (let ((answer nil))
+    (drover-prompts-received engine (list :id id :text text :since (or since drover-prompts-test--base))
+                             (lambda (&rest found) (should-not answer) (setq answer found)))
+    (with-timeout (10 (error "The conversation was not read in time"))
+      (while (not answer)
+        (accept-process-output nil 0.01)))
+    answer))
+
+(ert-deftest drover-prompts-test-match ()
+  "A prompt recorded is another's own only when all of it is; one with the same opening may be another."
+  (let ((opening "A reply came in the thread you watch, which you should read before anything else: "))
+    (pcase-dolist (`(,wanted ,text ,match)
+                   `(("Check  the\nbuild " "Check the build" same)
+                     ("Check" "<pasted_content id=\"1\">\nCheck\n</pasted_content>" same)
+                     ;; The notices that rode with it.
+                     ("Check" "Check\n\nThe ticket changed." same)
+                     ("Check" "Check the build" nil)
+                     ("Check\n\nthe build" "Check" nil)
+                     (,(concat opening "one") ,(concat opening "one") same)
+                     (,(concat opening "one") ,(concat opening "two") alike)
+                     ("Check" "Deploy" nil)))
+      (should (eq (drover-prompts-match wanted text) match)))))
+
+(ert-deftest drover-prompts-test-received-claude-code ()
+  "A prompt is found in Claude Code's transcript from the time it began to go, whoever sent it."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (id drover-prompts-test--claude)
+           (directory (expand-file-name "repo/" home))
+           (long (make-string 6000 ?x))
+           (file (drover-fixture-claude id directory :start (- base 7200) :prompt "Check the build")))
+      ;; The run of the day before is not this one.
+      (should (equal (drover-prompts-test-received 'claude-code id "Check the build") '(absent)))
+      (should (equal (drover-prompts-test-received 'claude-code id "Check the build" (- base 7300))
+                     (list 'received (- base 7199.0))))
+      (drover-fixture-claude-append
+       file
+       (drover-fixture-claude-user id directory (+ base 2) "Automated notice: a build failed")
+       (drover-fixture-claude-user id directory (+ base 3) long)
+       (drover-fixture-claude-user id directory (+ base 4) "A subagent's task" :sidechain t)
+       (drover-fixture-claude-user
+        id directory (+ base 5)
+        "<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>a <b> c</command-args>")
+       ;; Queued behind the running turn, then read by it.
+       (drover-fixture-line :type "queue-operation" :operation "enqueue" :content "Then deploy"
+                            :timestamp (drover-fixture-time (+ base 6)) :sessionId id)
+       (drover-fixture-line :type "queue-operation" :operation "remove" :content "Not sent"
+                            :timestamp (drover-fixture-time (+ base 7)) :sessionId id)
+       ;; An attachment keeps the time it was queued at, older than the lines before it.
+       (drover-fixture-line :type "attachment" :timestamp (drover-fixture-time (- base 500)) :sessionId id
+                            :attachment (list :type "queued_command" :prompt "Queued before"))
+       (drover-fixture-line :type "attachment" :timestamp (drover-fixture-time (+ base 8)) :sessionId id
+                            :attachment (list :type "queued_command" :prompt "Read in the turn"))
+       (drover-fixture-claude-user id directory (+ base 9) "Automated notice: a build failed"))
+      (pcase-dolist (`(,text . ,answer)
+                     `(("Automated notice: a build failed" received ,(+ base 2.0))
+                       (,long received ,(+ base 3.0))
+                       (,(concat long "y") untold "its conversation got a prompt that begins as it does, but differs")
+                       ("A subagent's task" absent)
+                       ("/review a <b> c" received ,(+ base 5.0))
+                       ("/review a" absent)
+                       ("Then deploy" received ,(+ base 6.0))
+                       ("Not sent" absent)
+                       ("Queued before" absent)
+                       ("Read in the turn" received ,(+ base 8.0))
+                       ("Check the build" absent)
+                       ("/clear" untold "its conversation may not record such a command")
+                       ("!make" untold "its conversation may not record such a command")))
+        (should (equal (drover-prompts-test-received 'claude-code id text) answer)))
+      ;; Read a page at a time, the attachment older than the period does not end the reading.
+      (let ((drover-prompts-file-page 1))
+        (should (equal (drover-prompts-test-received 'claude-code id "Then deploy") (list 'received (+ base 6.0))))
+        (should (equal (drover-prompts-test-received 'claude-code id "Check the build") '(absent))))
+      ;; The same line a program sent, as `claude -p' records one, counts too.
+      (drover-fixture-claude-append
+       file (drover-fixture-claude-user id directory (+ base 20) "By a program" :entrypoint "sdk-cli"))
+      (should (equal (drover-prompts-test-received 'claude-code id "By a program") (list 'received (+ base 20.0))))
+      (should (equal (drover-prompts-test-received 'claude-code id " \n") '(untold "the prompt has no text to look for")))
+      (should (eq 'untold (car (drover-prompts-test-received 'claude-code id (make-string 200000 ?x)))))
+      ;; No transcript, or no identifier of one.
+      (should (equal (drover-prompts-test-received 'claude-code "00000000-0000-4000-8000-000000000000" "Check") '(gone)))
+      (should (equal (drover-prompts-test-received 'claude-code "../secret" "Check") '(gone)))
+      ;; A failure to read is neither.
+      (cl-letf (((symbol-function 'drover-conversation-page-file)
+                 (lambda (_file _function _directory _before _count callback &optional _keep)
+                   (funcall callback (list :failure "Permission denied")) #'ignore)))
+        (should (equal (drover-prompts-test-received 'claude-code id "Check") '(nil "Permission denied")))))))
+
+(ert-deftest drover-prompts-test-received-slices ()
+  "A conversation is read for a prompt in slices, the caller held for one at most."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (id drover-prompts-test--claude)
+           (directory (expand-file-name "repo/" home))
+           (file (drover-fixture-claude id directory :start (+ base 1) :prompt "The first"))
+           (drover-conversation-slice 0.0005)
+           (drover-slice-delay 0)
+           (answer nil))
+      (apply #'drover-fixture-claude-append file
+             (mapcar (lambda (n) (drover-fixture-claude-user id directory (+ base 2 n) (format "Prompt %d" n)))
+                     (number-sequence 1 (* 2 drover-prompts-file-page))))
+      (drover-prompts-received 'claude-code (list :id id :text "The first" :since base)
+                               (lambda (&rest found) (setq answer found)))
+      (should-not answer)
+      (should (equal (drover-prompts-test-received 'claude-code id "The first") (list 'received (+ base 2.0)))))))
+
+(ert-deftest drover-prompts-test-received-codex ()
+  "A prompt is found in Codex's rollout, from the time it began to go; a command may leave no trace."
+  (drover-prompts-test-with
+    (let* ((base drover-prompts-test--base)
+           (directory (expand-file-name "repo/" home))
+           (id "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d")
+           (file (drover-fixture-codex id directory :start (- base 600) :prompt "Check the build")))
+      (drover-fixture-write file (list (drover-fixture-codex-event (+ base 30) "user_message" :message "Now CSV")) t)
+      (should (equal (drover-prompts-test-received 'codex id "Now CSV") (list 'received (+ base 30.0))))
+      (should (equal (drover-prompts-test-received 'codex id "Check the build") '(absent)))
+      (should (eq 'untold (car (drover-prompts-test-received 'codex id "/compact"))))
+      (should (equal (drover-prompts-test-received 'codex "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e" "Now CSV") '(gone)))
+      ;; Each engine answers through its registration.
+      (dolist (engine '(claude-code codex))
+        (should (functionp (drover-engine-property engine :received)))))))
+
 (ert-deftest drover-prompts-test-limit-and-period ()
   "Past the limit the oldest prompts are left out, counted; a period is checked."
   (drover-prompts-test-with

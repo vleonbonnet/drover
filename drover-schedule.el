@@ -40,9 +40,17 @@
 ;; see `drover-register-backend').  A conversation drover archived is
 ;; restored first, as a send restores it; one its front end archived,
 ;; the front end restores as it takes the prompt.  "Sent" means
-;; submitted to the front end, not answered.  A submission Emacs
-;; stopped in the middle of is kept as interrupted: whether it went out
-;; is unknown.
+;; submitted to the front end, not answered.
+;;
+;; A prompt its session cannot take yet waits as long as that lasts, the
+;; list telling why: a question or a permission request open, a draft,
+;; a host away.  One that did not go is tried again, later each time;
+;; one that may have gone, as when the machine slept or Emacs ended
+;; meanwhile, is looked for in what its engine recorded of the
+;; conversation (:received of `drover-register-engine'), and goes again
+;; only once known not to be there.  `drover-schedule--settle' alone
+;; decides so.  "Failed" means never sent, for a cause that does not
+;; pass by itself; "interrupted", that nobody can tell.
 ;;
 ;; `drover-schedule-list' (# in `drover-dispatch') lists the prompts: k
 ;; cancels one, r retries it or sends it now, RET shows it whole, +
@@ -92,6 +100,7 @@
 (require 'drover-model)
 (require 'drover-links)
 (require 'drover-prompt)
+(require 'drover-pending)
 (require 'drover-automations)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
@@ -113,14 +122,34 @@
 (declare-function drover-remote-schedule-views "drover-remote-schedule" ())
 (declare-function drover-remote-schedule-act "drover-remote-schedule" (view action &optional now))
 (declare-function drover-remote-schedule-follow-all "drover-remote-schedule" (&optional again))
+(declare-function drover-remote-schedule-received "drover-remote-schedule" (host query callback))
 
 ;;;; Options
 
 (defcustom drover-schedule-wait-seconds 600
-  "Seconds a scheduled prompt waits for its session to open and take it.
-Past them, the prompt fails, kept in the queue to be retried."
+  "Seconds one step of delivering a scheduled prompt may take at most.
+A step opens its session, hands the prompt to the front end, or looks
+for it in its conversation.  One that did not end by then is given up,
+and the prompt tried again, or looked for first when it may have gone.
+The time the machine slept does not count.  This bounds no wait for the
+session to take the prompt, such as for the user to answer a question."
   :type 'natnum
   :group 'drover)
+
+(defcustom drover-schedule-retry-seconds 300
+  "Seconds at most between two tries to deliver a scheduled prompt.
+The second try comes 2 seconds after the first, and each after that
+twice as late as the one before, up to this."
+  :type 'natnum
+  :group 'drover)
+
+(defconst drover-schedule--look-seconds 30
+  "Seconds at most between two looks at whether a session takes a prompt.
+They come further apart the longer it does not.")
+
+(defconst drover-schedule--settle-seconds 15
+  "Seconds after which a prompt not found in its conversation did not go.
+A front end or a service may still be recording it before.")
 
 (defcustom drover-schedule-candidates '("in 24h" "in 55m" "in 8h" "in 7 days")
   "Times offered when scheduling a prompt, the first being the default.
@@ -351,6 +380,10 @@ of other hosts key theirs."
            (and (stringp (plist-get job :follows)) (eq (plist-get job :turn) t)))
        (or (null (plist-get job :went)) (numberp (plist-get job :went)))
        (or (null (plist-get job :started)) (numberp (plist-get job :started)))
+       ;; What finds it in its conversation (see `drover-schedule--look-for').
+       (or (null (plist-get job :run)) (stringp (plist-get job :run)))
+       (or (null (plist-get job :run-at)) (numberp (plist-get job :run-at)))
+       (or (null (plist-get job :uncertain)) (numberp (plist-get job :uncertain)))
        (memq (plist-get job :status) drover-schedule--statuses)))
 
 (defun drover-schedule--model-in (model)
@@ -454,10 +487,11 @@ As (JOBS . FILES).  A file that does not read is told of and left out."
 (defun drover-schedule-load ()
   "Read the queue of scheduled prompts, once, and return it.
 The prompts of `drover-schedule-former-files' join it, and the files are
-renamed once the queue is saved.  A prompt Emacs stopped while opening
-its session is pending again; one it stopped while submitting is
-interrupted.  Signal an error when the file does not read: it is then
-left as it is, and nothing is scheduled."
+renamed once the queue is saved.  A prompt Emacs stopped while
+delivering is pending again; one it stopped while submitting may have
+gone, and is looked for in its conversation before it goes again (see
+`drover-schedule--look-for').  Signal an error when the file does not
+read: it is then left as it is, and nothing is scheduled."
   (let ((queue (drover-schedule--state)))
     (unless (drover-schedule--queue-loaded queue)
       (let* ((file (drover-schedule-file))
@@ -469,14 +503,19 @@ left as it is, and nothing is scheduled."
             (setq jobs (append jobs (list job)))))
         (dolist (job jobs)
           (pcase (plist-get job :status)
-            ((or 'opening 'waiting) (setf (plist-get job :status) 'pending))
-            ('sending (setf (plist-get job :status) 'interrupted
-                            (plist-get job :error)
-                            "Emacs stopped during submission; inspect the session before retrying")
-                      (drover-schedule--log job 'interrupted))))
+            ((or 'opening 'waiting)
+             (setf (plist-get job :status) 'pending (plist-get job :error) nil))
+            ('sending
+             (setf (plist-get job :status) 'pending)
+             (plist-put job :uncertain (float-time))
+             ;; An older drover kept neither when it went.
+             (unless (plist-get job :due)
+               (plist-put job :due (float-time)))
+             (unless (plist-get job :run-at)
+               (plist-put job :run-at (plist-get job :due))))))
         (setf (drover-schedule--queue-jobs queue) jobs
               (drover-schedule--queue-loaded queue) t)
-        (add-hook 'drover-changed-hook #'drover-schedule--turn-check)
+        (drover-schedule--follow-sessions)
         ;; A prompt keeping the sessions it quotes tells them as it goes.
         (when (seq-some (lambda (job) (plist-get job :handoff)) jobs)
           (require 'drover-handoff))
@@ -490,6 +529,11 @@ left as it is, and nothing is scheduled."
     queue))
 
 ;;;; Timers
+
+(defun drover-schedule--follow-sessions ()
+  "Have the prompts waiting for something of their sessions follow them."
+  (add-hook 'drover-changed-hook #'drover-schedule--turn-check)
+  (add-hook 'drover-changed-hook #'drover-schedule--wake))
 
 (defun drover-schedule--arm (job &optional delay)
   "Arm the timer of JOB, firing when it is due, or after DELAY seconds."
@@ -507,7 +551,7 @@ Overdue prompts go out at once; a prompt waiting for a turn that ended
 meanwhile too; a watch quiet past its lifetime ends.  Signal an error
 when the queue does not read."
   (drover-schedule-load)
-  (add-hook 'drover-changed-hook #'drover-schedule--turn-check)
+  (drover-schedule--follow-sessions)
   (let ((timers (drover-schedule--timers)))
     (maphash (lambda (_ timer) (cancel-timer timer)) timers)
     (clrhash timers)
@@ -535,7 +579,7 @@ The prompts following JOB follow it in the same write (see
 `drover-schedule--lead').  A status a prompt ends in goes to the
 ledger (see `drover-schedule-ledger')."
   (setf (plist-get job :status) status
-        (plist-get job :error) (and error (drover-bound-line error)))
+        (plist-get job :error) (and error (drover-bound-line (substring-no-properties error))))
   (drover-schedule--lead job status)
   (drover-schedule--save)
   (when (memq status '(sent failed interrupted cancelled))
@@ -1046,10 +1090,12 @@ From its timer: a watch sent since, or whose end moved, is armed again."
 
 (defun drover-schedule--notify (watch text)
   "Send a copy of the prompt of WATCH, followed by TEXT, out of every window.
-While the copy sent last has not gone, TEXT joins it instead."
+While the copy sent last has not gone, TEXT joins it instead, unless
+it may have gone already."
   (let ((pending (seq-find (lambda (job)
                              (and (equal (plist-get job :watch) (plist-get watch :id))
-                                  (eq (plist-get job :status) 'pending)))
+                                  (memq (plist-get job :status) '(pending opening waiting))
+                                  (null (plist-get job :uncertain))))
                            (drover-schedule--jobs))))
     (cond
      ((null pending)
@@ -1177,7 +1223,7 @@ and they wait: submitted again, the turn they wait for starts then."
          (drover-schedule--lead follower 'cancelled))))))
 
 (defun drover-schedule--leader-went-p (job)
-  "Return non-nil when the prompt JOB follows went.
+  "Return non-nil when the prompt JOB follows went, surely.
 The turn it starts is the one JOB waits for: that prompt was submitted
 \(:went), and its front end took it, or it left the queue since."
   (and (plist-get job :went)
@@ -1212,7 +1258,8 @@ queue is saved when any changed."
                  (when-let* ((session (drover-schedule--session-of job sessions)))
                    (and (drover-session-turn-active-p session)
                         (or (drover-schedule--leader-went-p job)
-                            (and (eq (plist-get leader :status) 'sending)
+                            (and (or (eq (plist-get leader :status) 'sending)
+                                     (plist-get leader :uncertain))
                                  (>= (or (drover-session-since session) 0) went))))))
             (setf (plist-get job :started) now)
             (setq changed t))))))
@@ -2769,136 +2816,37 @@ follows yet is left archived, for the resumed session to be restored."
         (user-error nil)))))
 
 (defun drover-schedule--blocker (job buffer)
-  "Say why BUFFER cannot take JOB's prompt without touching a draft, or nil."
+  "Say why BUFFER cannot take JOB's prompt now, or nil.
+Another session shows in it, or none yet; its process does not run; its
+user has a request to answer; or its backend tells why it would touch a
+draft (its :blocker)."
   (let ((session (drover-buffer-session buffer)))
     (cond
      ((not (and session (equal (drover-session-engine-key session) (drover-schedule--key job))))
-      "the buffer shows another session")
-     ((not (process-live-p (get-buffer-process buffer))) "the session process is not running")
+      (drover-schedule--shown-line session))
+     ((not (process-live-p (get-buffer-process buffer))) "its process is not running")
+     ((drover-schedule--asking-line session))
      ((functionp (drover-backend-property session :blocker))
       (funcall (drover-backend-property session :blocker) session)))))
 
-(defun drover-schedule--wait-reason (job run)
-  "Say what JOB's RUN was still waiting for when its deadline passed."
-  (let ((buffer (plist-get run :buffer)))
-    (cond ((eq (plist-get job :status) 'sending) "the submission did not complete")
-          ((plist-get run :there)
-           (format "%s was not connected, or took no prompt for the session"
-                   (drover-host-label (drover-schedule--host job))))
-          ((not buffer) "the session never opened")
-          ((not (buffer-live-p buffer)) "the session buffer was closed")
-          ((drover-schedule--blocker job buffer))
-          (t "the session became ready only at the deadline"))))
+(defun drover-schedule--shown-line (session)
+  "Say that a buffer shows SESSION, nil for none, where a prompt's was awaited."
+  (cond ((null session) "its buffer shows no session yet")
+        ((not (drover-session-engine-id session))
+         "its buffer shows a session whose conversation is not known yet")
+        (t (format "its buffer shows another session, %s (%s/%s)"
+                   (drover-bound-line (format "%s" (drover-session-display-title session)) 60)
+                   (drover-session-engine session) (drover-session-engine-id session)))))
 
-(defun drover-schedule--finish (job run status &optional error)
-  "Finish JOB's RUN with STATUS and ERROR, a message or nil, once.
-A RUN finished or cancelled already is left alone."
-  (when (drover-schedule--current-run-p job run)
-    (when-let* ((timer (plist-get run :timer)))
-      (cancel-timer timer))
-    (remhash (plist-get job :id) (drover-schedule--active))
-    (when (eq status 'sent)
-      (setf (plist-get job :sent-at) (float-time)))
-    (drover-schedule--status job status error)
-    (drover-message "Scheduled prompt %s — %s%s" status (plist-get job :title)
-                    (if error (concat ": " error) ""))))
-
-(defmacro drover-schedule--guard (job run status &rest body)
-  "Run BODY for JOB's RUN out of a command, finishing it with STATUS if it fails.
-BODY runs only while RUN is JOB's delivery in progress."
-  (declare (indent 3) (debug t))
-  (let ((err (make-symbol "err")))
-    `(drover-with-reporting "scheduled prompt"
-       (when (drover-schedule--current-run-p ,job ,run)
-         (condition-case ,err
-             (progn ,@body)
-           (error (drover-schedule--finish ,job ,run ,status (drover-error-message ,err))))))))
-
-(defun drover-schedule--attached (job run buffer)
-  "Attach BUFFER, showing its session, to JOB's RUN, if it is in progress."
-  (when (drover-schedule--current-run-p job run)
-    (unless (buffer-live-p buffer)
-      (error "The session did not return a live buffer"))
-    (setf (plist-get run :buffer) buffer)
-    (when-let* ((window (plist-get run :window))
-                ((window-live-p window)))
-      (set-window-buffer window buffer))
-    (drover-schedule--status job 'waiting)))
-
-(defun drover-schedule--open (job run)
-  "Resume the conversation of JOB in its backend, in RUN's window.
-What the resume calls back with stays scoped to RUN."
-  (map-let (:engine :id) (drover-schedule-conversation job)
-    (let ((window (plist-get run :window))
-          (directory (plist-get job :directory))
-          (hidden (or (plist-get job :hidden) (plist-get run :hidden))))
-      (unless (file-directory-p directory)
-        (error "Session directory is unavailable: %s" directory))
-      (cl-flet ((resume ()
-                  (let ((default-directory directory)
-                        (current-prefix-arg nil)
-                        (enable-local-variables :safe)
-                        (enable-local-eval nil)
-                        (display-buffer-overriding-action
-                         (if hidden
-                             '(display-buffer-no-window (allow-no-window . t))
-                           '(display-buffer-same-window)))
-                        (display-buffer-alist nil))
-                    (drover-resume-with (plist-get job :backend) engine id directory
-                                        (lambda (buffer)
-                                          (drover-schedule--guard job run 'failed
-                                            (drover-schedule--attached job run buffer)))
-                                        (lambda (message)
-                                          (drover-schedule--guard job run 'failed
-                                            (drover-schedule--finish job run 'failed message)))))))
-        (if hidden
-            ;; Scheduled by another host, or a goal, or no terminal is
-            ;; graphical: resumed out of every window, asking nobody.
-            (save-window-excursion (drover-quietly (resume)))
-          (with-selected-window (if (window-live-p window) window (selected-window))
-            (resume)))))))
-
-(defun drover-schedule--submit (job run &optional session)
-  "Hand JOB's prompt to RUN's buffer through its backend's :submit.
-To SESSION instead, when given, a session of another host."
-  (let* ((session (or session
-                      (drover-buffer-session (plist-get run :buffer))
-                      (error "The buffer tells no session")))
-         (submit (drover-backend-property session :submit)))
-    (unless (functionp submit)
-      (error "%s takes no scheduled prompt" (drover-backend-label session)))
-    (funcall submit session (drover-schedule--going job)
-             (lambda (&optional _queued)
-               (drover-schedule--guard job run 'interrupted
-                 (drover-schedule--finish job run 'sent)))
-             (lambda (message &optional not-sent)
-               (drover-schedule--guard job run 'interrupted
-                 (drover-schedule--finish job run (if not-sent 'failed 'interrupted) message))))))
-
-(defun drover-schedule--send (job run &optional session)
-  "Submit JOB to RUN's buffer, noting the handoff first.
-To SESSION instead, when given, a session of another host, whose host
-submits it as it does a prompt sent there.  A conversation drover
-archived is restored first: when it cannot be, this signals, nothing
-sent.  The agent, model and effort JOB was scheduled with are applied
-first, as a send applies them; a RUN cancelled or timed out meanwhile
-sends nothing."
-  (let* ((buffer (plist-get run :buffer))
-         (session (or session (drover-buffer-session buffer))))
-    (drover-schedule--restore job session)
-    (drover-schedule--status job 'sending)
-    (if-let* ((options (plist-get job :options)))
-        (drover-prompt-apply-options
-         session options
-         (lambda ()
-           (drover-schedule--guard job run 'interrupted
-             (if (and buffer (not (buffer-live-p buffer)))
-                 (drover-schedule--finish job run 'failed "Session buffer was closed before submission")
-               (drover-schedule--submit job run session))))
-         (lambda (reason)
-           (drover-schedule--guard job run 'failed
-             (drover-schedule--finish job run 'failed reason))))
-      (drover-schedule--submit job run session))))
+(defun drover-schedule--asking-line (session)
+  "Say that SESSION waits for its user to answer, or nil when it does not."
+  (when (drover-pending-p session)
+    (let ((requests (drover-session-requests session)))
+      (format "its session waits for your answer to %s"
+              (cond ((cdr requests) (format "%d requests" (length requests)))
+                    ((null requests) "a request")
+                    ((eq (plist-get (car requests) :kind) 'permission) "a permission request")
+                    (t "a question"))))))
 
 (defun drover-schedule--there (job)
   "Return the session of another host JOB goes to, once that host takes prompts.
@@ -2910,33 +2858,562 @@ Nil while it is not connected, or the session takes none."
                      (drover-supports-p session :submit)))
               (drover-schedule--sessions))))
 
-(defun drover-schedule--poll (job run)
-  "Deliver JOB's prompt once RUN's buffer can take it, or fail past the deadline.
-From RUN's timer; a RUN no longer in progress stops its timer."
-  (drover-with-reporting "scheduled prompt"
-    (if (not (drover-schedule--current-run-p job run))
-        (when-let* ((timer (plist-get run :timer)))
-          (cancel-timer timer))
+(defun drover-schedule--away-line (job)
+  "Say why the session of another host JOB goes to takes no prompt now."
+  (let ((session (drover-schedule--session-of job (drover-schedule--sessions)))
+        (label (drover-host-label (drover-schedule--host job))))
+    (or (and session (drover-unsupported-reason session :submit))
+        (if (and session (not (drover-session-stale session)))
+            (format "%s takes no prompt for its session" label)
+          (format "%s is not connected, or does not list its session" label)))))
+
+(defun drover-schedule--obstacle (job run)
+  "Say why the session JOB goes to in RUN cannot take its prompt now, or nil."
+  (if (plist-get run :there)
+      (if-let* ((session (drover-schedule--there job)))
+          (drover-schedule--asking-line session)
+        (drover-schedule--away-line job))
+    (let ((buffer (plist-get run :buffer)))
+      (if (buffer-live-p buffer)
+          (drover-schedule--blocker job buffer)
+        "its buffer was closed"))))
+
+;;;;; What becomes of a prompt
+
+;; A delivery goes by steps, each from the timer of its run: finding the
+;; buffer of the conversation, opening one, handing the prompt over,
+;; looking for it in the conversation.  What a step comes to, its
+;; outcome, is decided on in one place, `drover-schedule--settle',
+;; whether the prompt goes to a session here or on another host, and
+;; whoever scheduled it.
+
+(defun drover-schedule--settle (job run outcome &optional detail)
+  "Decide what becomes of JOB after OUTCOME, what a step of its RUN came to.
+DETAIL is a line telling why, but as said.  OUTCOME is one of:
+
+ `sent'        The front end took the prompt.  It is sent.
+ `received'    Its conversation holds it, since DETAIL, a time or nil.
+               It is sent.
+ `refused'     The front end, its engine or its host does not take it,
+               which does not pass by itself.  It failed.
+ `gone'        Its conversation no longer exists.  It failed, or, when
+               it may have gone, is interrupted.
+ `untold'      It may have gone, and nothing can ever tell.  It is
+               interrupted.
+ `blocked'     Its session cannot take it now.  It waits, however long,
+               and is looked at again.
+ `unsent'      It did not go, for a cause that may pass.  It is tried
+               again, later each time.
+ `unknown'     It may have gone.  It is looked for in its conversation.
+ `unreadable'  Its conversation cannot be read now.  It is looked for
+               again, later each time, and never sent meanwhile.
+ `absent'      Its conversation, read from DETAIL, a time, on, does not
+               hold it.  It goes again.
+
+A RUN finished or cancelled already is left alone."
+  (when (drover-schedule--current-run-p job run)
+    (let ((uncertain (plist-get job :uncertain))
+          (line (if (and (stringp detail) (not (string-blank-p detail))) detail "no reason told")))
+      (when (memq outcome '(blocked unsent unknown unreadable))
+        (plist-put run :stuck (and (drover-schedule--stuck-p job run outcome)
+                                   (or (plist-get run :stuck) (cons (float-time) 0)))))
+      (pcase-exhaustive outcome
+        ('sent (drover-schedule--finish job run 'sent))
+        ('received (drover-schedule--finish job run 'sent nil detail))
+        ('refused (drover-schedule--finish job run 'failed line))
+        ('gone
+         (if uncertain
+             (drover-schedule--finish job run 'interrupted
+                                      "Its conversation no longer exists, so nothing tells whether it went")
+           (drover-schedule--finish job run 'failed "Its conversation no longer exists")))
+        ;; Read only to learn whether the conversation is gone, a prompt that did not go is tried again.
+        ((and (or 'untold 'unreadable 'absent) (guard (not uncertain)))
+         (drover-schedule--later job run 0))
+        ('untold (drover-schedule--finish job run 'interrupted line))
+        ('blocked (drover-schedule--wait job run line (drover-schedule--pace run)))
+        ('unsent
+         (plist-put run :opening nil)
+         (plist-put run :doubt t)
+         ;; What arrives before the next try is not this prompt.
+         (plist-put job :run-at nil)
+         (drover-schedule--wait job run line (drover-schedule--backoff run t)))
+        ('unknown
+         (if (not (drover-schedule--reader job))
+             (drover-schedule--finish job run 'interrupted line)
+           (plist-put job :uncertain (float-time))
+           (drover-schedule--backoff run t)
+           (drover-schedule--wait job run (format "it may have gone, and is looked for in its conversation: %s" line)
+                                  2)))
+        ('unreadable
+         (drover-schedule--wait job run (format "it may have gone, and its conversation cannot be read: %s" line)
+                                (drover-schedule--backoff run t)))
+        ('absent
+         (let ((settled (+ uncertain drover-schedule--settle-seconds)))
+           (if (< detail settled)
+               (drover-schedule--later job run (max 0.5 (- settled (float-time))))
+             (plist-put job :uncertain nil)
+             (drover-schedule--wait job run "it did not go, and goes again"
+                                    (drover-schedule--backoff run)))))))))
+
+(defun drover-schedule--stuck-p (job run outcome)
+  "Return non-nil when OUTCOME, that of a step of JOB's RUN, may never pass.
+It does, in time, while JOB waits for its user, to answer a question or
+to send a draft, or for another host to connect."
+  (if (plist-get run :there)
+      (and (not (eq outcome 'blocked)) (drover-schedule--there job) t)
+    (not (and (eq outcome 'blocked)
+              (when-let* ((buffer (plist-get run :buffer))
+                          (session (drover-buffer-session buffer)))
+                (and (equal (drover-session-engine-key session) (drover-schedule--key job))
+                     (process-live-p (get-buffer-process buffer))))))))
+
+(defun drover-schedule-stuck (job)
+  "Return since when JOB, being delivered, is stuck, or nil when it is not.
+A cons: that time, and the seconds tried since, those the machine slept
+not counted.  JOB is stuck while it is tried again and again, or waits
+for something other than its user or a host to connect, as for a
+terminal that shows another session: its :error tells which."
+  (and (memq (plist-get job :status) '(opening waiting sending))
+       (plist-get (gethash (plist-get job :id) (drover-schedule--active)) :stuck)))
+
+(defun drover-schedule--backoff (run &optional failed)
+  "Return in how many seconds RUN is to try again, more after each failure.
+FAILED counts one more.  At most `drover-schedule-retry-seconds'."
+  (when failed
+    (plist-put run :tries (1+ (or (plist-get run :tries) 0))))
+  (min drover-schedule-retry-seconds (expt 2 (min 20 (or (plist-get run :tries) 0)))))
+
+(defun drover-schedule--pace (run)
+  "Return in how many seconds RUN is to look again, more after each look.
+At most `drover-schedule--look-seconds'."
+  (let ((looks (or (plist-get run :looks) 0)))
+    (plist-put run :looks (1+ looks))
+    (min drover-schedule--look-seconds (* 0.5 (expt 1.3 (min 40 looks))))))
+
+(defun drover-schedule--later (job run seconds)
+  "Take the next step of JOB's RUN in SECONDS, instead of when it was to be."
+  (when-let* ((timer (plist-get run :timer)))
+    (cancel-timer timer))
+  (plist-put run :delay seconds)
+  (plist-put run :timer (run-at-time seconds nil #'drover-schedule--poll job run)))
+
+(defun drover-schedule--wait (job run reason seconds)
+  "Have JOB wait for REASON, a line, its RUN looked at again in SECONDS.
+The queue is saved and drawn again only when that changed."
+  (drover-schedule--later job run seconds)
+  (unless (and (eq (plist-get job :status) 'waiting)
+               (equal (plist-get job :error) (drover-bound-line reason)))
+    (drover-schedule--status job 'waiting reason)))
+
+(defun drover-schedule--finish (job run status &optional error time)
+  "Finish JOB's RUN with STATUS and ERROR, a message or nil, once.
+TIME is when a prompt sent went, by default now.  The next prompt due
+for the conversation goes.  A RUN finished or cancelled already is left
+alone."
+  (when (drover-schedule--current-run-p job run)
+    (when-let* ((timer (plist-get run :timer)))
+      (cancel-timer timer))
+    (remhash (plist-get job :id) (drover-schedule--active))
+    (drover-schedule--release-next job)
+    ;; Cancelled while looked for, it is looked for first when retried.
+    (unless (eq status 'cancelled)
+      (plist-put job :uncertain nil))
+    (when (eq status 'sent)
+      (setf (plist-get job :sent-at) (or time (float-time))))
+    (drover-schedule--status job status error)
+    (drover-message "Scheduled prompt %s — %s%s" status (plist-get job :title)
+                    (if error (concat ": " error) ""))))
+
+(defun drover-schedule--release-next (job)
+  "Arm the prompts due for the conversation of JOB, which left it, at once.
+The first due goes, and the others wait for it in turn."
+  (let ((now (float-time)))
+    (dolist (other (sort (seq-filter (lambda (other)
+                                       (and (not (eq other job))
+                                            (eq (plist-get other :status) 'pending)
+                                            (null (plist-get other :every))
+                                            (numberp (plist-get other :due))
+                                            (<= (plist-get other :due) now)
+                                            (equal (plist-get other :link) (plist-get job :link))))
+                                     (drover-schedule--jobs))
+                         :key (lambda (other) (plist-get other :due))))
+      (drover-schedule--arm other 0))))
+
+(defun drover-schedule--signaled (job run err)
+  "Settle JOB's RUN after ERR, the error a step of it signaled.
+A `user-error' refuses the prompt; another error may pass."
+  (drover-schedule--settle
+   job run
+   (cond ((plist-get job :uncertain) 'unreadable)
+         ((and (eq (plist-get job :status) 'sending) (plist-get run :submitted)) 'unknown)
+         ((eq (car-safe err) 'user-error) 'refused)
+         (t 'unsent))
+   (drover-error-message err)))
+
+(defmacro drover-schedule--guard (job run &rest body)
+  "Run BODY for JOB's RUN out of a command, settling the RUN if it signals.
+BODY runs only while RUN is JOB's delivery in progress."
+  (declare (indent 2) (debug t))
+  (let ((err (make-symbol "err")))
+    `(drover-with-reporting "scheduled prompt"
+       (when (drover-schedule--current-run-p ,job ,run)
+         (condition-case ,err
+             (progn ,@body)
+           (error (drover-schedule--signaled ,job ,run ,err)))))))
+
+;;;;; How long a step takes
+
+(defun drover-schedule--begin (run)
+  "Note that a step of RUN begins, which `drover-schedule-wait-seconds' bounds."
+  (plist-put run :spent 0)
+  (plist-put run :looked (float-time)))
+
+(defun drover-schedule--spend (run)
+  "Count the seconds since RUN was looked at as spent on its step.
+They are those its timer was to wait, and a few more at most: the
+machine slept the others."
+  (let* ((now (float-time))
+         (since (max 0 (- now (or (plist-get run :looked) now))))
+         (awake (min since (+ (or (plist-get run :delay) 0) 5))))
+    (plist-put run :spent (+ (or (plist-get run :spent) 0) awake))
+    (when-let* ((stuck (plist-get run :stuck)))
+      (plist-put run :stuck (cons (car stuck) (+ (cdr stuck) awake))))
+    (plist-put run :looked now)))
+
+;;;;; Looking for a prompt in its conversation
+
+(defun drover-schedule--reader (job)
+  "Return the function telling whether the conversation of JOB got it, or nil.
+Its engine's :received (see `drover-register-engine'), or, for a
+conversation of another host, one asking that host, which cannot be
+while drover follows none, as when Emacs starts."
+  (if-let* ((host (drover-schedule--host job)))
+      (if (not (featurep 'drover-remote))
+          (lambda (_query callback)
+            (funcall callback nil (format "%s is not connected" (drover-host-label host))))
+        (require 'drover-remote-schedule)
+        (apply-partially #'drover-remote-schedule-received host))
+    (drover-with-reporting "scheduled prompt"
+      (drover-links-load-front-end (plist-get job :backend)))
+    (let ((received (drover-engine-property (plist-get (drover-schedule-conversation job) :engine) :received)))
+      (and (functionp received) received))))
+
+(defun drover-schedule--query (job)
+  "Return what tells the prompt of JOB among those of its conversation.
+As :received of `drover-register-engine' takes it.  Only what arrived
+since this run of JOB began to be sent counts, not an earlier run of a
+prompt that recurs."
+  (list :id (plist-get (drover-schedule-conversation job) :id)
+        :engine (plist-get (drover-schedule-conversation job) :engine)
+        :backend (plist-get job :backend)
+        :directory (plist-get job :directory)
+        :text (drover-schedule--going job)
+        :run (plist-get job :run)
+        :since (or (plist-get job :run-at) (float-time))))
+
+(defun drover-schedule--look-for (job run)
+  "Look for JOB in its conversation, which may hold it, then settle its RUN.
+For a prompt that may have gone, and before opening again a
+conversation that did not open, which may no longer exist.  One a
+running front end shows exists, though its engine recorded nothing of it
+yet, as Claude Code before its first prompt."
+  (let ((reading (list t))
+        (begun (float-time)))
+    (plist-put run :reading reading)
+    (drover-schedule--begin run)
+    (cl-flet ((answer (found &optional detail)
+                (drover-with-reporting "scheduled prompt"
+                  (when (eq reading (plist-get run :reading))
+                    (plist-put run :reading nil)
+                    (plist-put run :doubt nil)
+                    (let ((found (cond ((not (memq found '(received absent gone untold))) 'unreadable)
+                                       ((and (eq found 'gone) (drover-schedule--buffer job)) 'absent)
+                                       (t found))))
+                      (drover-schedule--settle job run found (if (eq found 'absent) begun detail)))))))
       (condition-case err
-          (let ((buffer (plist-get run :buffer)))
-            (cond
-             ((> (float-time) (plist-get run :deadline))
-              (error "Timed out: %s" (drover-schedule--wait-reason job run)))
-             ((eq (plist-get job :status) 'sending) nil)
-             ((plist-get run :there)
-              (when-let* ((session (drover-schedule--there job)))
-                (drover-schedule--send job run session)))
-             ((and buffer (not (buffer-live-p buffer)))
-              (error "Session buffer was closed before submission"))
-             ((and buffer (null (drover-schedule--blocker job buffer)))
-              (drover-schedule--send job run))))
-        (error (drover-schedule--finish job run
-                                        (if (eq (plist-get job :status) 'sending) 'interrupted 'failed)
-                                        (drover-error-message err)))))))
+          (if-let* ((reader (drover-schedule--reader job)))
+              (funcall reader (drover-schedule--query job) #'answer)
+            (answer 'untold "drover cannot read its conversation"))
+        (error (answer nil (drover-error-message err)))))))
+
+;;;;; Finding and opening its session
+
+(defun drover-schedule--load-front-end (job)
+  "Load the front end of JOB, and return nil.
+Signal a `user-error' when it is not installed."
+  (condition-case nil
+      (progn (drover-links-load-front-end (plist-get job :backend)) nil)
+    (file-missing
+     (user-error "%s is not installed here" (drover-backend-label (plist-get job :backend))))))
+
+(defun drover-schedule--find (job run)
+  "Return the buffer JOB goes to in RUN, found anew, or nil when none does.
+The one showing its conversation; else the one RUN had, while it may
+still come to show it: it shows no conversation yet, or RUN opened it
+for this one."
+  (or (drover-schedule--buffer job)
+      (when-let* ((buffer (plist-get run :buffer))
+                  ((buffer-live-p buffer)))
+        (let* ((session (drover-buffer-session buffer))
+               (key (and session (drover-session-engine-id session) (drover-session-engine-key session))))
+          (and (or (null key)
+                   (equal key (drover-schedule--key job))
+                   (eq buffer (plist-get run :opened)))
+               ;; One just opened may start its process a moment later.
+               (or (process-live-p (get-buffer-process buffer))
+                   (<= (or (plist-get run :spent) 0) drover-schedule--look-seconds))
+               buffer)))))
+
+(defun drover-schedule--lost-line (buffer)
+  "Say why BUFFER no longer is the one a prompt goes to."
+  (cond ((not (buffer-live-p buffer)) "its buffer was closed")
+        ((not (process-live-p (get-buffer-process buffer))) "its process ended")
+        (t (drover-schedule--shown-line (drover-buffer-session buffer)))))
+
+(defun drover-schedule--show (job run buffer)
+  "Have `drover-schedule-display-function' give the window of JOB, once a RUN.
+BUFFER shows its session, or is nil before it opens."
+  (unless (or (plist-get job :hidden) (plist-get run :shown))
+    (plist-put run :shown t)
+    (let ((window (funcall drover-schedule-display-function buffer (plist-get job :title))))
+      (if (eq window 'hidden)
+          (plist-put run :hidden t)
+        (plist-put run :window window)))))
+
+(defun drover-schedule--attached (job run buffer)
+  "Attach BUFFER, showing its session, to JOB's RUN, if it is in progress."
+  (when (drover-schedule--current-run-p job run)
+    (unless (buffer-live-p buffer)
+      (error "The session did not return a live buffer"))
+    (plist-put run :buffer buffer)
+    (plist-put run :opening nil)
+    (plist-put run :looks 0)
+    (drover-schedule--begin run)
+    (when-let* ((window (plist-get run :window))
+                ((window-live-p window)))
+      (set-window-buffer window buffer))
+    (drover-schedule--later job run 0.25)
+    (drover-schedule--status job 'waiting)))
+
+(defun drover-schedule--open (job run)
+  "Resume the conversation of JOB in its backend, in RUN's window.
+Out of every window when that one closed since.  What the resume calls
+back with stays scoped to RUN."
+  (map-let (:engine :id) (drover-schedule-conversation job)
+    (let ((directory (plist-get job :directory))
+          (opening (list t)))
+      (unless (file-directory-p directory)
+        (error "Session directory is unavailable: %s" directory))
+      (drover-schedule--show job run nil)
+      (plist-put run :opening opening)
+      (drover-schedule--begin run)
+      (drover-schedule--status job 'opening)
+      (let* ((window (plist-get run :window))
+             (hidden (or (plist-get job :hidden) (plist-get run :hidden)
+                         (and window (not (window-live-p window))))))
+        (cl-flet ((resume ()
+                    (let ((default-directory directory)
+                          (current-prefix-arg nil)
+                          (enable-local-variables :safe)
+                          (enable-local-eval nil)
+                          (display-buffer-overriding-action
+                           (if hidden
+                               '(display-buffer-no-window (allow-no-window . t))
+                             '(display-buffer-same-window)))
+                          (display-buffer-alist nil))
+                      (drover-resume-with
+                       (plist-get job :backend) engine id directory
+                       (lambda (buffer)
+                         (drover-schedule--guard job run
+                           ;; Late, it still is the conversation's, unless another buffer was found.
+                           (when (or (eq opening (plist-get run :opening))
+                                     (not (buffer-live-p (plist-get run :buffer))))
+                             (plist-put run :opened buffer)
+                             (drover-schedule--attached job run buffer))))
+                       (lambda (message)
+                         (drover-schedule--guard job run
+                           (when (eq opening (plist-get run :opening))
+                             (drover-schedule--settle job run 'unsent message))))))))
+          (if hidden
+              ;; Scheduled by another host, or a goal, or no terminal is
+              ;; graphical: resumed out of every window, asking nobody.
+              (save-window-excursion (drover-quietly (resume)))
+            (with-selected-window (if (window-live-p window) window (selected-window))
+              (resume))))))))
+
+;;;;; Handing it over
+
+(defun drover-schedule--submit (job run &optional session)
+  "Hand JOB's prompt to RUN's buffer through its backend's :submit.
+To SESSION instead, when given, a session of another host.  The prompt
+carries the identifier of this run of JOB as its text property
+`drover-run', for a backend able to record it with the prompt.  What a
+failure tells is its second argument: nil when the prompt may have gone,
+`refused' when it did not and never will, as the front end answered so,
+and t when it did not, for a cause that may pass."
+  (let* ((session (or session
+                      (drover-buffer-session (plist-get run :buffer))
+                      (error "The buffer tells no session")))
+         (attempt (plist-get run :attempt))
+         (prompt (propertize (drover-schedule--going job) 'drover-run (plist-get job :run))))
+    (plist-put run :submitted t)
+    (funcall (drover-backend-property session :submit) session prompt
+             (lambda (&optional _queued)
+               (drover-schedule--guard job run
+                 (drover-schedule--settle job run 'sent)))
+             (lambda (message &optional fact)
+               (drover-schedule--guard job run
+                 ;; One given up since was settled already.
+                 (when (and (eql attempt (plist-get run :attempt)) (eq (plist-get job :status) 'sending))
+                   (drover-schedule--settle job run
+                                            (pcase fact ('nil 'unknown) ('refused 'refused) (_ 'unsent))
+                                            message)))))))
+
+(defun drover-schedule--switch-outcome (job run reason began)
+  "Return what REASON, why JOB's options did not apply, comes to in RUN.
+They were being applied since BEGAN.  `unsent' when the request was
+lost, as REASON's text property `drover-failure' tells (`unsent' or
+`lost'), when it took as long as such a step may, or when the session
+can take no prompt any more; else `refused'."
+  (let ((failure (and (stringp reason) (not (string-empty-p reason))
+                      (get-text-property 0 'drover-failure reason))))
+    (cond ((eq failure 'refused) 'refused)
+          ((or failure
+               (>= (- (float-time) began) drover-step-timeout)
+               (drover-schedule--obstacle job run))
+           'unsent)
+          (t 'refused))))
+
+(defun drover-schedule--send (job run &optional session)
+  "Submit JOB to RUN's buffer, noting the handoff first.
+To SESSION instead, when given, a session of another host, whose host
+submits it as it does a prompt sent there.  A conversation drover
+archived is restored first: when it cannot be, this signals, nothing
+sent.  The agent, model and effort JOB was scheduled with are applied
+first, as a send applies them; a RUN cancelled or timed out meanwhile
+sends nothing.  This run of JOB has one identifier, saved before the
+prompt goes and kept however often it is tried, by which it is found
+once recorded."
+  (let* ((buffer (plist-get run :buffer))
+         (session (or session (drover-buffer-session buffer)))
+         (attempt (1+ (or (plist-get run :attempt) 0)))
+         (began (float-time)))
+    (unless (functionp (drover-backend-property session :submit))
+      (user-error "%s takes no scheduled prompt" (drover-backend-label session)))
+    (drover-schedule--restore job session)
+    (unless (plist-get job :run)
+      (plist-put job :run (drover-schedule--uuid)))
+    (unless (plist-get job :run-at)
+      (plist-put job :run-at began))
+    (plist-put run :attempt attempt)
+    (plist-put run :submitted nil)
+    (drover-schedule--begin run)
+    (drover-schedule--status job 'sending)
+    (if-let* ((options (plist-get job :options)))
+        (cl-flet ((current-p ()
+                    (and (eql attempt (plist-get run :attempt)) (eq (plist-get job :status) 'sending))))
+          (drover-prompt-apply-options
+           session options
+           (lambda ()
+             (drover-schedule--guard job run
+               (when (current-p)
+                 (if (and buffer (not (buffer-live-p buffer)))
+                     (drover-schedule--settle job run 'unsent "its buffer was closed")
+                   (drover-schedule--submit job run session)))))
+           (lambda (reason)
+             (drover-schedule--guard job run
+               (when (current-p)
+                 (drover-schedule--settle job run (drover-schedule--switch-outcome job run reason began)
+                                          reason))))))
+      (drover-schedule--submit job run session))))
+
+;;;;; The steps
+
+(defun drover-schedule--standing (job)
+  "Return what tells how the session JOB goes to stands, compared by `equal'."
+  (when-let* ((session (drover-schedule--session-of job (drover-schedule--sessions))))
+    (list (drover-session-status session) (and (drover-session-stale session) t)
+          (drover-session-buffer session) (and (drover-supports-p session :submit) t))))
+
+(defun drover-schedule--wake ()
+  "Look at once at the prompts waiting whose sessions stand otherwise now.
+On `drover-changed-hook': a question answered, a host connected or a
+conversation opened lets a prompt go at once, however rarely it was
+looked at."
+  (drover-with-reporting "scheduled prompts waiting"
+    (when (and (drover-layout-current-p drover-schedule--queue 'drover-schedule--queue)
+               (> (hash-table-count (drover-schedule--active)) 0))
+      (maphash (lambda (id run)
+                 (when-let* ((job (drover-schedule--job id))
+                             ((memq (plist-get job :status) '(opening waiting)))
+                             ((not (plist-get run :reading)))
+                             ((not (equal (drover-schedule--standing job) (plist-get run :standing)))))
+                   (plist-put run :looks 0)
+                   (drover-schedule--later job run 0)))
+               (copy-hash-table (drover-schedule--active))))))
+
+(defun drover-schedule--step (job run)
+  "Take one step of delivering JOB in RUN, as things stand now."
+  (let ((late (> (or (plist-get run :spent) 0) drover-schedule-wait-seconds)))
+    (cond
+     ((eq (plist-get job :status) 'sending)
+      (when late
+        (drover-schedule--settle job run (if (plist-get run :submitted) 'unknown 'unsent)
+                                 "its front end did not tell whether it took it")))
+     ((plist-get run :reading)
+      (when late
+        (plist-put run :reading nil)
+        (drover-schedule--settle job run 'unreadable "reading it did not end")))
+     ((or (plist-get job :uncertain) (plist-get run :doubt))
+      (drover-schedule--look-for job run))
+     ((plist-get run :there)
+      (if-let* ((why (drover-schedule--obstacle job run)))
+          (drover-schedule--settle job run 'blocked why)
+        (drover-schedule--send job run (drover-schedule--there job))))
+     (t
+      (let* ((had (or (plist-get run :buffer) (drover-schedule--load-front-end job)))
+             (buffer (drover-schedule--find job run)))
+        (cond
+         ((and buffer (eq buffer had))
+          (if-let* ((why (drover-schedule--blocker job buffer)))
+              (drover-schedule--settle job run 'blocked why)
+            (drover-schedule--send job run)))
+         (buffer
+          (drover-schedule--restore job)
+          (drover-schedule--show job run buffer)
+          (drover-schedule--attached job run buffer))
+         (had
+          (plist-put run :buffer nil)
+          (drover-schedule--settle job run 'unsent (drover-schedule--lost-line had)))
+         ((plist-get run :opening)
+          (when late
+            (drover-schedule--settle job run 'unsent "its session never opened")))
+         (t
+          (drover-schedule--restore job)
+          (drover-schedule--open job run))))))))
+
+(defun drover-schedule--poll (job run)
+  "Take the next step of delivering JOB in RUN, then arm the one after.
+From RUN's timer.  A RUN no longer in progress stops there."
+  (drover-with-reporting "scheduled prompt"
+    (when-let* ((timer (plist-get run :timer)))
+      (cancel-timer timer)
+      (plist-put run :timer nil))
+    (when (drover-schedule--current-run-p job run)
+      (drover-schedule--spend run)
+      (unwind-protect
+          (condition-case err
+              (progn
+                (plist-put run :standing (drover-schedule--standing job))
+                (drover-schedule--step job run))
+            (error (drover-schedule--signaled job run err)))
+        (when (and (drover-schedule--current-run-p job run) (null (plist-get run :timer)))
+          (drover-schedule--later job run (drover-schedule--pace run)))))))
 
 (defun drover-schedule--run (id)
   "Deliver the pending prompt ID, one at a time to a conversation.
-From the prompt's timer."
+From the prompt's timer.  Another being delivered there, however long
+it waits, goes first (see `drover-schedule--release-next')."
   (drover-with-reporting "scheduled prompt"
     (let ((timers (drover-schedule--timers))
           (active (drover-schedule--active)))
@@ -2952,33 +3429,11 @@ From the prompt's timer."
                       (and (equal (plist-get job :link) (plist-get other :link))
                            (gethash (plist-get other :id) active)))
                     (drover-schedule--jobs))
-          (drover-schedule--arm job 1))
+          (drover-schedule--arm job drover-schedule--look-seconds))
          (t
-          (let ((run (list :deadline (+ (float-time) drover-schedule-wait-seconds)
-                           :window nil :buffer nil :timer nil :hidden nil :there nil)))
+          (let ((run (list :there (and (drover-schedule--host job) t))))
             (puthash id run active)
-            (condition-case err
-                (progn
-                  (drover-schedule--status job 'opening)
-                  (if (drover-schedule--host job)
-                      ;; Its host submits it once connected, as a prompt sent there: nothing shows here.
-                      (progn (setf (plist-get run :there) t)
-                             (drover-schedule--status job 'waiting))
-                    (drover-links-load-front-end (plist-get job :backend))
-                    (drover-schedule--restore job)
-                    (let* ((buffer (drover-schedule--buffer job))
-                           ;; Scheduled by another host: nothing shows here.
-                           (window (unless (plist-get job :hidden)
-                                     (funcall drover-schedule-display-function buffer (plist-get job :title)))))
-                      (if (eq window 'hidden)
-                          (setf (plist-get run :hidden) t)
-                        (setf (plist-get run :window) window))
-                      (if buffer
-                          (drover-schedule--attached job run buffer)
-                        (drover-schedule--open job run))))
-                  (when (drover-schedule--current-run-p job run)
-                    (setf (plist-get run :timer) (run-at-time 0.25 0.5 #'drover-schedule--poll job run))))
-              (error (drover-schedule--finish job run 'failed (drover-error-message err)))))))))))
+            (drover-schedule--poll job run))))))))
 
 ;;;; Prompts as lists show them, this host's and other hosts'
 
@@ -3089,8 +3544,9 @@ That of its session, or the one the prompt before it starts."
 
 (defun drover-schedule-view-status (view)
   "Return the status of VIEW, as the list shows it.
-A watch waiting is watching, a recurring prompt pending recurring; an
-automation has its own (see `drover-automations-view-status')."
+A watch waiting is watching, a recurring prompt pending recurring; one
+waiting for its session tells what for; an automation has its own (see
+`drover-automations-view-status')."
   (let ((fired (or (plist-get view :fired) 0))
         (skipped (or (plist-get view :skipped) 0)))
     (pcase (if (drover-automations-view-p view) 'automation (drover-schedule-view-kind view))
@@ -3099,7 +3555,9 @@ automation has its own (see `drover-automations-view-status')."
       ('recurring (concat "recurring"
                           (and (> fired 0) (format ", %d sent" fired))
                           (and (> skipped 0) (format ", %d skipped" skipped))))
-      (_ (symbol-name (plist-get view :status))))))
+      (_ (let ((status (symbol-name (plist-get view :status)))
+               (why (plist-get view :error)))
+           (if (and why (eq (plist-get view :status) 'waiting)) (concat status ": " why) status))))))
 
 (defun drover-schedule--when (job)
   "Return when JOB, a prompt of this host's queue, goes, as the list shows it."
@@ -3151,7 +3609,7 @@ does not run, as for what another host told of its queue."
              (failures (drover-automations-failures)))
         (setq tabulated-list-format
               (vconcat (and hosts [("Host" 12 t)])
-                       [("Time" 40 t) ("Status" 12 t)]
+                       [("Time" 40 t) ("Status" 30 t)]
                        (and kinds [("Kind" 10 t)])
                        [("Session" 48 t) ("Prompt" 0 t)])
               tabulated-list-entries
@@ -3249,7 +3707,8 @@ waiting for it."
       (cancel-timer timer))
     (remhash id (drover-schedule--timers))
     (if run
-        (drover-schedule--finish job run 'cancelled)
+        (drover-schedule--finish job run 'cancelled
+                                 (and (plist-get job :uncertain) "It may have gone before: nothing told yet"))
       (drover-schedule--status job 'cancelled))
     (when waiting
       (drover-schedule--release job))))
@@ -3273,11 +3732,13 @@ since nothing brings one back (see `drover-automations-delete')."
 (defun drover-schedule-retry-job (job &optional now)
   "Retry JOB, a failed, interrupted or cancelled scheduled prompt, at once.
 One still waiting for an event or for the end of a turn is sent now
-instead, with NOW only.  A watch waiting is sent a copy now and goes on
-waiting; one cancelled, ended or failed waits for its event again.  A
-recurring prompt is sent a copy now, with NOW only, and goes on
-recurring; one cancelled or failed recurs again from its next run.
-Signal an error when JOB can be neither."
+instead, and one waiting for its session looked at now, with NOW only.
+A watch waiting is sent a copy now and goes on waiting; one cancelled,
+ended or failed waits for its event again.  A recurring prompt is sent
+a copy now, with NOW only, and goes on recurring; one cancelled or
+failed recurs again from its next run.  One interrupted goes again; one
+cancelled while it was looked for in its conversation is looked for
+first.  Signal an error when JOB can be neither."
   (cond
    ((and (plist-get job :every) (eq (plist-get job :status) 'pending))
     (unless now (error "This prompt recurs %s" (drover-schedule-describe-recurrence (plist-get job :every))))
@@ -3308,11 +3769,23 @@ Signal an error when JOB can be neither."
     (setf (plist-get job :due) (float-time))
     (drover-schedule--status job 'pending)
     (drover-schedule--arm job 0))
+   ((and (memq (plist-get job :status) '(opening waiting))
+         (gethash (plist-get job :id) (drover-schedule--active)))
+    (unless now (error "This prompt waits: %s" (or (plist-get job :error) "its session opens")))
+    (let ((run (gethash (plist-get job :id) (drover-schedule--active))))
+      (plist-put run :looks 0)
+      (plist-put run :tries 0)
+      (drover-schedule--later job run 0)))
    ((not (memq (plist-get job :status) '(failed interrupted cancelled)))
     (error "This prompt cannot be retried"))
    (t
     (unless (plist-get job :due)
       (setf (plist-get job :due) (float-time)))
+    ;; A new run, unless the one cancelled may have gone.
+    (unless (and (eq (plist-get job :status) 'cancelled) (plist-get job :uncertain))
+      (plist-put job :run nil)
+      (plist-put job :run-at nil)
+      (plist-put job :uncertain nil))
     (drover-schedule--status job 'pending)
     (drover-schedule--arm job 0))))
 
@@ -3328,18 +3801,20 @@ now.  Signal a `user-error' when VIEW cannot be retried."
     ('turn (cons (format "Send now instead of %s? " (drover-schedule--turn-line view)) t))
     (_ (pcase (plist-get view :status)
          ('interrupted (cons "Delivery was uncertain.  Send the prompt again? " nil))
+         ((or 'opening 'waiting) (cons nil t))
          ((or 'failed 'cancelled) (cons nil nil))
          (_ (user-error "This prompt cannot be retried"))))))
 
 (defun drover-schedule-retry ()
   "Retry the failed, interrupted or cancelled prompt at point now.
 A prompt still waiting for an event, or for the end of a turn, is sent
-now instead.  A watch waiting is sent a copy, and goes on waiting; one
-cancelled or ended waits for its event again.  A recurring prompt is
-sent a copy, and goes on recurring; one cancelled recurs again.  A row
-of another host's prompt has that host retry it.  On the row of an
-automation, run it once now, after asking, its next runs as they are
-\(see `drover-automations-run')."
+now instead; one waiting for its session is looked at now.  A watch
+waiting is sent a copy, and goes on waiting; one cancelled or ended
+waits for its event again.  A recurring prompt is sent a copy, and goes
+on recurring; one cancelled recurs again.  A row of another host's
+prompt has that host retry it.  On the row of an automation, run it
+once now, after asking, its next runs as they are (see
+`drover-automations-run')."
   (interactive)
   (let ((view (drover-schedule--at-point)))
     (if (drover-automations-view-p view)
@@ -3475,7 +3950,7 @@ the event's own (see `drover-schedule-define-trigger')."
 + schedules a prompt, k cancels one, r retries it, RET shows one, g
 refreshes.  On an automation, p pauses or resumes it, r runs it now, k
 deletes it, e edits it, RET shows it whole."
-  (setq tabulated-list-format [("Time" 40 t) ("Status" 12 t) ("Session" 48 t) ("Prompt" 0 t)])
+  (setq tabulated-list-format [("Time" 40 t) ("Status" 30 t) ("Session" 48 t) ("Prompt" 0 t)])
   (add-hook 'tabulated-list-revert-hook #'drover-schedule--revert nil t)
   (add-hook 'window-buffer-change-functions #'drover-schedule--shown nil t)
   (tabulated-list-init-header))
@@ -3508,6 +3983,7 @@ k and e act on one where it is kept."
   "Stop the timers of scheduled prompts, which stay in their file."
   (remove-hook 'drover-automations-changed-hook #'drover-schedule-redraw)
   (remove-hook 'drover-changed-hook #'drover-schedule--turn-check)
+  (remove-hook 'drover-changed-hook #'drover-schedule--wake)
   (remove-hook 'drover-sent-text-functions #'drover-schedule-offer)
   (when (drover-schedule--queue-p drover-schedule--queue)
     (ignore-errors

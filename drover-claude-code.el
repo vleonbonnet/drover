@@ -60,6 +60,8 @@
 (require 'drover-model)
 (require 'drover-transcript)
 
+(autoload 'drover-prompts-received "drover-prompts")
+
 ;; Reloaded into an Emacs running an older drover, load its core anew.
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 46))
   (load "drover-core" nil t))
@@ -1506,6 +1508,7 @@ a file left is removed, so that the hook takes nothing twice.  The
                           :export #'drover-claude-code--export
                           :import #'drover-claude-code--import
                           :record-directory #'drover-claude-code--record-directory
+                          :received (apply-partially #'drover-prompts-received 'claude-code)
                           ;; A custom endpoint tells none: no default.
                           :providers drover-claude-code-providers))
 

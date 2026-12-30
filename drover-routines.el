@@ -49,6 +49,7 @@
 (declare-function drover-schedule-load "drover-schedule" ())
 (declare-function drover-schedule--jobs "drover-schedule" ())
 (declare-function drover-schedule-ledger "drover-schedule" (since until))
+(declare-function drover-schedule-stuck "drover-schedule" (job))
 (declare-function drover-schedule-job-kind "drover-schedule" (job))
 (declare-function drover-schedule--ledger-when "drover-schedule" (job))
 (declare-function drover-remote-hosts "drover-remote" ())
@@ -132,6 +133,25 @@ that cost least.")
                 (cons session (drover-routines--name title 200))))
             (delete-dups (delq nil (copy-sequence sessions)))))
 
+(defun drover-routines--oc-owner (db session)
+  "Return the session of DB to tell of an automation SESSION created, or nil.
+SESSION, or the one at the top of its tree when it is a subagent, as
+\(:id ID :title TITLE :directory DIRECTORY :archived FLAG); nil when it
+is gone."
+  (let ((found nil)
+        (depth 0))
+    (while (and (stringp session) (< depth 20))
+      (pcase (car (sqlite-select db "SELECT parent_id, title, directory, time_archived FROM session_v2 WHERE id = ?1"
+                                 (list session)))
+        (`(,parent ,title ,directory ,archived)
+         (setq found (list :id session :title (drover-routines--name title 200)
+                           :directory (drover-routines--name directory 1024)
+                           :archived (and archived t))
+               session parent
+               depth (1+ depth)))
+        (_ (setq session nil))))
+    found))
+
 (defun drover-routines--oc-read (since until)
   "Return OpenCode's automations of SINCE..UNTIL with their runs.
 As (ROUTINES . FAILURE).  An automation counts when it ran then, or
@@ -184,6 +204,8 @@ runs alone, as they tell it."
                               :expires (drover-routines--seconds expires)
                               :next (drover-routines--seconds next)
                               :ended (and (equal status "done") (drover-routines--seconds updated))
+                              :updated (drover-routines--seconds updated)
+                              :owner (drover-routines--oc-owner db creator)
                               :runs-ever count
                               :text (drover-bound-text
                                      (format "%s" (or (alist-get 'prompt action) (alist-get 'code action)
@@ -270,6 +292,7 @@ Either is a plist: a job's keys are the queue's, an entry's those of
           :title (drover-routines--name (plist-get job :title) 200)
           :by (drover-routines--name by 200) :by-link by-link
           :self (and (drover-routines--self-p link by by-link) t)
+          :directory (drover-routines--name (plist-get job :directory) 1024)
           :runs nil)))
 
 (defun drover-routines--scheduled-run (job)
@@ -333,6 +356,12 @@ session was busy (:origin), are no routines."
             (when (and (numberp time) (<= since time) (< time until))
               (add-run (routine-of (or (plist-get job :recurrence) (plist-get job :watch) (plist-get job :id)) job)
                        job)))))
+      (dolist (job jobs)
+        (when-let* (((not (other-p job)))
+                    (stuck (drover-schedule-stuck job)))
+          (plist-put (routine-of (or (plist-get job :recurrence) (plist-get job :watch) (plist-get job :id)) job)
+                     :stuck (list :since (car stuck) :seconds (cdr stuck)
+                                  :id (plist-get job :id) :output (plist-get job :error)))))
       (seq-keep (lambda (id)
                   (let* ((routine (gethash id series))
                          (pending (member (plist-get routine :status) '("pending" "opening" "waiting" "sending"))))
@@ -440,6 +469,21 @@ stopping the reading."
                                       (plist-get routine :created) since)))
        (funcall callback (list :routines routines :cut 0 :failures (nreverse failures)))))))
 
+;;;; Recent runs alone
+
+(defun drover-routines-recent (since until)
+  "Return this host's routines from SINCE to UNTIL, float times, with their runs.
+As `drover-routines-collect' gives them, without the turns the runs
+started, so at once, in some hundredths of a second for a month.  An
+automation of OpenCode has besides :updated, when it last changed, and
+:owner, the session that created it, as `drover-routines--oc-owner'
+tells it; and a prompt of the queue that is stuck, or whose copy is,
+:stuck: :since when, for how many :seconds, the :id of that prompt, and
+:output, why (see `drover-schedule-stuck').  Signal an error when they
+do not read."
+  (append (car (drover-routines--oc-read since until))
+          (drover-routines--scheduled-read since until)))
+
 ;;;; Between hosts
 
 (defun drover-routines--compact (plist)
@@ -451,7 +495,7 @@ stopping the reading."
   "Return ROUTINE as it travels to a peer; with BARE, its runs without replies."
   (drover-routines--compact
    (append (cl-loop for (key value) on routine by #'cddr
-                    unless (memq key '(:runs :time)) append (list key value))
+                    unless (memq key '(:runs :time :owner :updated :stuck)) append (list key value))
            (list :runs (vconcat (mapcar (lambda (run)
                                           (let ((run (drover-routines--compact (copy-sequence run))))
                                             (when-let* ((turn (plist-get run :turn)))

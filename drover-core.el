@@ -1162,12 +1162,23 @@ tree ranks as its parent's turn does."
        (memq (drover-session-status session) '(done failed))
        t))
 
+(defun drover-session-finished-p (session)
+  "Return non-nil when the last turn of SESSION left the user nothing to do.
+Its turn ended unseen, and its brief begins with \"Done:\", as
+`drover-summary-instructions' has the model begin it for finished work
+that asks nothing of the user.  Without a brief, nothing tells."
+  (and (eq (drover-session-status session) 'done)
+       (when-let* ((brief (drover-session-brief session)))
+         (string-prefix-p "done:" brief t))))
+
 (defun drover-session-attention-p (session)
   "Return non-nil when SESSION needs the user.
 A subagent whose turn ended does not (see
-`drover-session-ended-subagent-p')."
+`drover-session-ended-subagent-p'), nor does a session whose work is
+finished (see `drover-session-finished-p')."
   (and (memq (drover-session-status session) drover-attention-statuses)
-       (not (drover-session-ended-subagent-p session))))
+       (not (drover-session-ended-subagent-p session))
+       (not (drover-session-finished-p session))))
 
 (defun drover-session-need-signature (session)
   "Return what tells how SESSION needs the user, a short string.
@@ -2544,10 +2555,11 @@ no scheduled prompt.
              telling why it waits when it was queued instead, to go once
              the session can take it, as another host's session may,
              ELSE with a message otherwise, at most one of them once.
-             ELSE gets a second argument, non-nil, when nothing was sent
-             for sure, as when the session could not be restored from
-             its archive: the prompt then failed rather than was
-             interrupted.  With attachments, as :attach-file
+             ELSE gets a second argument when nothing was sent for sure:
+             t when the prompt may go later, `refused' when it never
+             will, as when the session could not be restored from its
+             archive.  Without one, it may have gone, and is looked for
+             in its conversation.  With attachments, as :attach-file
              makes them, it is given a fifth argument, the list of
              their data; only then.
  :ready      Function of no argument returning non-nil once :sessions
@@ -3606,8 +3618,8 @@ their order in SESSIONS."
 
 (defun drover-attention-sessions ()
   "Return the sessions that need the user, most urgent first.
-They are those of `drover-surfaced-sessions' whose status is one of
-`drover-attention-statuses': the sessions lists do not draw do not
+They are those of `drover-surfaced-sessions' that need the user (see
+`drover-session-attention-p'): the sessions lists do not draw do not
 count, whether `drover-filter' or `drover-show-subagents' hides them,
 but the subagents waiting for the user in a tree the filter keeps."
   (drover-sort (seq-filter #'drover-session-attention-p (drover-surfaced-sessions))))
@@ -4600,18 +4612,22 @@ of that record alone, rather than once per front end."
                   (drover--preferred-backend (seq-keep #'drover-index-session keys))))))))
 
 (defun drover-index-needing (key)
-  "Return the record of the session KEY when it needs you, else nil.
+  "Return the record of the session KEY when it has news for you, else nil.
 The record listed of its conversation (see `drover-index-listed-p'),
-its host heard from now (see `drover-session-stale'), whose status
-needs you, at the top of its tree or waiting itself (see
-`drover-session-attention-p').  What the desktop is told of (see
+its host heard from now (see `drover-session-stale'), which needs you,
+at the top of its tree or waiting itself (see
+`drover-session-attention-p'), or finished its work unseen (see
+`drover-session-finished-p'): the user who chose to be told of a
+session wants its end too.  What the desktop is told of (see
 `drover-notify-mode') and the phones are pushed (see
 `drover-remote-push'), whatever host owns the session: each tells of
 the sessions it chose among these."
   (when-let* ((record (drover-index-session key))
               ((not (drover-session-stale record)))
               ((drover-index-listed-p key record))
-              ((drover-session-attention-p record)))
+              ((or (drover-session-attention-p record)
+                   (and (drover-session-finished-p record)
+                        (not (drover-session-ended-subagent-p record))))))
     record))
 
 (defun drover-index-conversation (engine-key)

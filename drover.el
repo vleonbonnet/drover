@@ -57,6 +57,7 @@
 (require 'drover-keys)
 (require 'drover-subagent-notice)
 (require 'drover-stall)
+(require 'drover-failing)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 1))
@@ -73,6 +74,7 @@
 
 (add-hook 'drover-start-hook #'drover-subagent-notice-mode)
 (add-hook 'drover-start-hook #'drover-stall-mode)
+(add-hook 'drover-start-hook #'drover-failing-mode)
 
 (provide 'drover)
 ;;; drover.el ends here

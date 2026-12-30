@@ -155,16 +155,20 @@ wrote them, their fields decide (see `drover-prompts--claude-added-p').")
 
 (defconst drover-prompts-match-after 900
   "Seconds a prompt's record may come after the time it was told it went.
-A scheduled prompt waits up to `drover-schedule-wait-seconds' for its
-session; the time it went is when it was submitted.")
+The time a scheduled prompt went is when its front end took it, or when
+its conversation tells it got it.")
+
+(defun drover-prompts--flat (text)
+  "Return TEXT, a prompt, its blanks collapsed, without the tags of pastes."
+  (string-trim
+   (replace-regexp-in-string
+    "[ \t\n\r]+" " "
+    (replace-regexp-in-string "</?pasted_content\\(?: [^>\n]*\\)?>" "" text))))
 
 (defun drover-prompts-normal (text)
   "Return the opening of TEXT, a prompt, its blanks collapsed, or nil."
   (when (stringp text)
-    (let ((text (string-trim
-                 (replace-regexp-in-string
-                  "[ \t\n\r]+" " "
-                  (replace-regexp-in-string "</?pasted_content\\(?: [^>\n]*\\)?>" "" text)))))
+    (let ((text (drover-prompts--flat text)))
       (unless (string-empty-p text)
         (string-limit text 80)))))
 
@@ -179,6 +183,21 @@ told.  Of a short one, the whole."
            (if (< length 20)
                (string= a b)
              (string= (substring a 0 length) (substring b 0 length)))))))
+
+(defun drover-prompts-match (wanted text)
+  "Return how TEXT, a prompt recorded, is the whole prompt WANTED, or nil.
+`same' when it is all of it, or WANTED followed by the notices that rode
+with it, after a blank line (see `drover-notice-text').  `alike' when
+only their openings are the same (see `drover-prompts-same-p'): agents
+and events begin their prompts alike, so it may be another."
+  (let ((a (drover-prompts--flat wanted))
+        (b (drover-prompts--flat text)))
+    (cond ((string= a b) 'same)
+          ((and (string-prefix-p a b)
+                (string-prefix-p (concat (string-trim wanted) "\n\n")
+                                 (string-trim-left (replace-regexp-in-string drover-prompts--pasted-regexp "" text t t))))
+           'same)
+          ((drover-prompts-same-p wanted text) 'alike))))
 
 ;;;; Prompts
 
@@ -612,6 +631,144 @@ function stopping the reading."
       (lambda ()
         (setq stopped t)
         (when stop (funcall stop))))))
+
+;;;; Whether a conversation got a prompt
+
+;; A prompt drover's queue may have sent, the connection lost or the
+;; machine asleep meanwhile, is looked for in what the engine recorded
+;; since it began to go, whoever the record says sent it.
+
+(defconst drover-prompts--received-margin 60
+  "Seconds before a period a record must be for the reading to stop there.
+Records of one moment may not come in the order of their times.")
+
+(defconst drover-prompts--untraced-regexps
+  `((claude-code . ,(rx bos (or "!" (seq "/" (or "clear" "new" "reset" "resume" "continue" "exit" "quit") word-end))))
+    (codex . ,(rx bos "/")))
+  "Regexps of the prompts an engine may take without recording them, by engine.
+Claude Code records the commands it runs, but those leaving the
+conversation, and what it gives a shell otherwise than as sent.  Codex
+records what a command expands to, if that.")
+
+(defun drover-prompts--received-entry (text time)
+  "Return the entries telling that a conversation got TEXT, whole, at TIME."
+  (let ((drover-prompts-text-limit most-positive-fixnum))
+    (when-let* ((bounded (drover-prompts--bound text)))
+      (list (list :y "user" :x (car bounded) :t time)))))
+
+(defun drover-prompts--claude-command (record)
+  "Return the command line Claude Code's RECORD tells, all its arguments, or nil.
+As `drover-claude-code--command', which stops at a <."
+  (when-let* ((command (drover-claude-code--command record))
+              (text (drover-claude-code--texts (alist-get 'content (alist-get 'message record)))))
+    (if (string-match "<command-args>\\(\\(?:.\\|\n\\)*\\)</command-args>" text)
+        (concat (car (split-string command)) " " (match-string 1 text))
+      command)))
+
+(defun drover-prompts--claude-received (record since)
+  "Return what Claude Code's RECORD tells its conversation got from SINCE on.
+As `drover-prompts--claude-prompt': a prompt, a command, or a prompt
+queued behind the running turn, which the transcript first tells in a
+record of its queue, then where the turn read it."
+  (let ((time (drover-transcript-time (alist-get 'timestamp record)))
+        (type (alist-get 'type record)))
+    (cond
+     ((null time) nil)
+     ;; What was attached to a turn keeps the time it was queued at.
+     ((and (< time (- since drover-prompts--received-margin)) (not (equal type "attachment")))
+      (list (list :y "old")))
+     ((or (< time since) (alist-get 'isSidechain record)) nil)
+     (t
+      (drover-prompts--received-entry
+       (pcase type
+         ("user" (or (drover-claude-code--prompt-p record) (drover-prompts--claude-command record)))
+         ("queue-operation"
+          (and (equal (alist-get 'operation record) "enqueue") (alist-get 'content record)))
+         ("attachment"
+          (let ((attachment (alist-get 'attachment record)))
+            (and (drover-json-object-p attachment)
+                 (equal (alist-get 'type attachment) "queued_command")
+                 (alist-get 'prompt attachment)))))
+       time)))))
+
+(defun drover-prompts--codex-received (record since)
+  "Return what Codex's RECORD tells its conversation got from SINCE on.
+As `drover-prompts--claude-received'."
+  (let ((time (drover-transcript-time (alist-get 'timestamp record)))
+        (payload (alist-get 'payload record)))
+    (cond
+     ((null time) nil)
+     ((< time (- since drover-prompts--received-margin)) (list (list :y "old")))
+     ((< time since) nil)
+     ((and (equal (alist-get 'type record) "event_msg")
+           (drover-json-object-p payload)
+           (equal (alist-get 'type payload) "user_message"))
+      (drover-prompts--received-entry (alist-get 'message payload) time)))))
+
+(defun drover-prompts--claude-received-candidate-p (bytes)
+  "Return non-nil when the line BYTES may tell what a conversation got.
+As `drover-prompts--claude-received' reads it."
+  (or (drover-prompts--claude-candidate-p bytes)
+      (let ((case-fold-search nil))
+        (string-match-p "\"\\(?:queue-operation\\|queued_command\\)\"" bytes))))
+
+(defun drover-prompts--claude-file (id)
+  "Return the transcript of Claude Code conversation ID, or nil.
+The one written last, for a conversation several directories hold."
+  (let ((root (drover-claude-code-projects-directory))
+        (name (concat id ".jsonl"))
+        (found nil))
+    (dolist (bucket (and (file-directory-p root) (directory-files root t "\\`[^.]")))
+      (when-let* ((file (expand-file-name name bucket))
+                  (attributes (file-attributes file)))
+        (push (cons file (file-attribute-modification-time attributes)) found)))
+    (car (seq-reduce (lambda (last entry) (if (and last (time-less-p (cdr entry) (cdr last))) last entry))
+                     found nil))))
+
+(defun drover-prompts-received (engine query callback)
+  "Tell CALLBACK whether a conversation of ENGINE got the prompt QUERY tells.
+ENGINE is `claude-code' or `codex', whose records are read backward
+until those older than QUERY's :since, in slices from timers.  The
+prompt is found by its text (see `drover-prompts-match'); one that only
+begins as another there cannot be told.  The engine's :received (see
+`drover-register-engine')."
+  (let* ((id (plist-get query :id))
+         (text (plist-get query :text))
+         (since (plist-get query :since))
+         (named (and (stringp id) (string-match-p "\\`[[:alnum:]-]+\\'" id)))
+         (file (and named (pcase engine
+                            ('claude-code (drover-prompts--claude-file id))
+                            ('codex (drover-codex-rollout-file id)))))
+         (reader (pcase engine
+                   ('claude-code #'drover-prompts--claude-received)
+                   ('codex #'drover-prompts--codex-received)))
+         (received nil)
+         (alike nil))
+    (cond
+     ((not file) (funcall callback 'gone))
+     ((null (drover-prompts-normal text)) (funcall callback 'untold "the prompt has no text to look for"))
+     ;; A record's text is quoted, and a line past the limit is not read.
+     ((> (* 2 (string-bytes text)) drover-conversation-parse-limit)
+      (funcall callback 'untold "the prompt is too long to be found in its conversation"))
+     (t
+      (drover-prompts--conversation
+       (list :engine engine :id id :file file
+             :reader (lambda (record since _until) (funcall reader record since))
+             :keep (pcase engine
+                     ('claude-code #'drover-prompts--claude-received-candidate-p)
+                     ('codex #'drover-prompts--codex-candidate-p)))
+       since nil
+       (lambda (prompt)
+         (pcase (drover-prompts-match text (plist-get prompt :text))
+           ('same (setq received (min (plist-get prompt :time) (or received (plist-get prompt :time)))))
+           ('alike (setq alike t))))
+       (lambda (failure)
+         (cond (received (funcall callback 'received received))
+               (failure (funcall callback nil failure))
+               (alike (funcall callback 'untold "its conversation got a prompt that begins as it does, but differs"))
+               ((string-match-p (alist-get engine drover-prompts--untraced-regexps) (string-trim-left text))
+                (funcall callback 'untold "its conversation may not record such a command"))
+               (t (funcall callback 'absent)))))))))
 
 ;;;; Reading this host's
 
