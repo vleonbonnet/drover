@@ -111,6 +111,7 @@
 (autoload 'drover-prompt-send-to "drover-prompt")
 (autoload 'drover-task-start "drover-task" nil t)
 (autoload 'drover-task-finish "drover-task" nil t)
+(autoload 'drover-task-review-how "drover-task" nil t)
 (autoload 'drover-task-link-session "drover-task" nil t)
 (autoload 'drover-task-sweep "drover-task" nil t)
 (autoload 'drover-prompt-toggle "drover-prompt" nil t)
@@ -2750,6 +2751,7 @@ key, then h, hands off as \\[universal-argument] after it does."
           [:description drover--dispatch-task-description
            ("n" "Start or continue" drover-task-start :inapt-if-not drover-dispatch-task-p)
            ("F" "Finish" drover-task-finish :inapt-if-not drover-dispatch-task-p)
+           ("T" "How it works" drover-task-review-how :inapt-if-not drover-dispatch-task-p)
            ("I" "Link session" drover-task-link-session :inapt-if-not drover-dispatch-task-link-p)
            ("&" "Attempts" drover-fanout :inapt-if-not drover-dispatch-task-p)
            ("W" "Worktrees" drover-task-sweep)]
