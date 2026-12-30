@@ -253,13 +253,14 @@ cmd or env, starts the bridge for it.")
 
 (defun drover-anvil--claude-code-conversation (pid)
   "Return the conversation of the nearest Claude Code process above PID, or nil.
-PID is a process identifier, as `process-attributes' takes it.  The
-walk stops at a process started after the one below it: it took the
-identifier of a process that ended.  See
-`drover-anvil-claude-code-caller'."
-  (let ((attributes (process-attributes pid))
-        (depth 0)
-        (id nil))
+PID is a process identifier, as `process-attributes' takes it, of this
+machine, even in a remote directory.  The walk stops at a process
+started after the one below it: it took the identifier of a process
+that ended.  See `drover-anvil-claude-code-caller'."
+  (let* ((default-directory temporary-file-directory)
+         (attributes (process-attributes pid))
+         (depth 0)
+         (id nil))
     (while (and attributes (null id) (< depth drover-anvil--client-depth))
       (let* ((parent (alist-get 'ppid attributes))
              (above (and (natnump parent) (> parent 0) (process-attributes parent)))

@@ -957,5 +957,15 @@ The sections drawn then have markers of their own."
       (should-not (seq-some #'marker-buffer before))
       (should (seq-every-p (lambda (marker) (eq (marker-buffer marker) (current-buffer))) (markers))))))
 
+(defmacro drover-test-in-remote-directory (&rest body)
+  "Run BODY in a directory of another machine, which must not be asked anything."
+  (declare (indent 0) (debug t))
+  `(let ((default-directory "/elsewhere:/")
+         (file-name-handler-alist
+          (list (cons "\\`/elsewhere:"
+                      (lambda (operation &rest _)
+                        (error "Asked another machine for `%s'" operation))))))
+     ,@body))
+
 (provide 'drover-test-helpers)
 ;;; drover-test-helpers.el ends here

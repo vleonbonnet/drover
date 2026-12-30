@@ -698,7 +698,10 @@ Nothing here ever starts it."
   (require 'opencode-service)
   (when-let* ((registration (opencode-service-read-registration))
               (pid (plist-get registration :pid)))
-    (and (natnump pid) (process-attributes pid) t)))
+    ;; Timers and answers run where the selected window is: in a remote
+    ;; directory, its host would be asked, with a connection made first.
+    (let ((default-directory temporary-file-directory))
+      (and (natnump pid) (process-attributes pid) t))))
 
 (defun drover-cheap--integrations-changed (&rest _)
   "Note that the local service's integrations may have changed.

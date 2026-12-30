@@ -1602,5 +1602,14 @@ REQUEST is an alist written as JSON, or a string written as it is."
             (when (timerp drover-cheap--title-timer)
               (cancel-timer drover-cheap--title-timer))))))))
 
+(ert-deftest drover-cheap-test-service-running-asks-this-machine ()
+  "Whether the service runs is asked of this machine, in a remote directory too."
+  (let ((registration (list :pid (emacs-pid))))
+    (cl-letf (((symbol-function 'opencode-service-read-registration) (lambda () registration)))
+      (drover-test-in-remote-directory
+        (should (drover-cheap-service-running-p))
+        (setq registration nil)
+        (should-not (drover-cheap-service-running-p))))))
+
 (provide 'drover-cheap-test)
 ;;; drover-cheap-test.el ends here
