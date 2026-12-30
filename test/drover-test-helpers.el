@@ -447,6 +447,7 @@ none sees what another left.  Options stay as they are."
          (drover--change-timer nil)
          (drover--changed-keys nil)
          (drover--changed-backends nil)
+         (drover--notice-carriers (make-hash-table :test #'eq :weakness 'key))
          (drover--changed-all nil)
          (drover--changed-applied nil)
          (drover--index nil)
