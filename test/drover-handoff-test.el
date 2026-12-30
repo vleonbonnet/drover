@@ -571,7 +571,7 @@ TARGET is a session, or a new session as the picker offers one."
     (should-not (drover-handoff-test-jobs))
     ;; A prompt its front end refuses stays, for the list of scheduled prompts.
     (drover-handoff-test-session :status 'idle)
-    (drover-handoff-test-add :submit (lambda (_session _text _then else) (funcall else "refused" t)))
+    (drover-handoff-test-add :submit (lambda (_session _text _then else) (funcall else "refused" 'refused)))
     (drover-handoff (drover-find 'fake "s1") "A piece")
     (should (drover-handoff-test-wait
              (lambda () (eq (plist-get (car (drover-handoff-test-jobs)) :status) 'failed))))

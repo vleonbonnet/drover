@@ -107,6 +107,7 @@
 (declare-function drover-conversation-stop-all "drover-conversation" ())
 (declare-function drover-conversation-file "drover-conversation" (session))
 (declare-function drover-schedule-deliver "drover-schedule" (target prompt &rest properties))
+(declare-function drover-schedule--reader "drover-schedule" (job))
 (declare-function drover-remote-schedule-work-through "drover-remote-schedule" (record name))
 (declare-function drover-remote-goal-answer "drover-remote-goal" (state peer connection message reply))
 (declare-function drover-remote-goal-on-message "drover-remote-goal" (peer message))
@@ -374,13 +375,18 @@ a host telling fewer runs an older drover, refused until it is updated
 (defvar drover-remote--acting-peer nil
   "The name of the peer whose action this host performs, while it does.")
 
+(defvar drover-remote--acting-still #'always
+  "Function telling whether the action this host performs awaits its outcome.
+Bound while the action is started, for what goes on past it: past its
+deadline, the peer was told it failed.")
+
 (defconst drover-remote-capabilities
   '("actions" "bye" "grant" "mirror" "opencode" "unsent" "search" "clone" "review" "new" "usage" "task"
     "push" "opts" "dirs" "conv" "jobs" "queued" "changes" "wrap-up" "send-archived" "waits" "handed"
     "search-query" "prompts" "permissions" "jobs-when" "goals" "task-agent" "items" "handoff"
     "dismiss" "session-ops" "jobs-fire" "task-of" "sweep" "file" "attach" "fanout" "headings" "unask"
     "handoff-lines" "jobs-handoff" "automations" "owners" "jobs-chain" "stall" "drafts" "routines"
-    "draft-files" "send-user" "draft-to" "budgets" "model-ids" "work-through" "notice")
+    "draft-files" "send-user" "draft-to" "budgets" "model-ids" "work-through" "notice" "received")
   "What this drover adds to its protocol's version, told in its greeting.
 \"actions\": it performs actions on its sessions for its peers, and
 tells which each session allows; \"bye\": its farewells say why it goes
@@ -573,7 +579,14 @@ does (see `drover-remote--wire-model'); \"work-through\": it has a
 session list its items, then work through them, for its peers (action
 `work-through', see `drover-items-work-through'), the answer telling
 the prompts it sends (:data); \"notice\": it gives one of its sessions
-a notice for a peer (request `notice', see `drover-remote-notice').
+a notice for a peer (request `notice', see `drover-remote-notice');
+\"received\": an action `send' may name the run of the scheduled prompt
+it carries (:run), the answer to an action tells, by session, when a
+failure is sure to have sent nothing (:fact, \"unsent\", or \"refused\"
+when trying again would not help), a prompt whose sending failed
+otherwise than refused goes on from its queue, and it tells whether a
+conversation of its own got a prompt a peer may have sent it (request
+`received', see `drover-remote-schedule-received').
 Told with them,
 \"viewer\" says this
 Emacs owns no sessions (see `drover-remote-viewer').")
@@ -2961,12 +2974,13 @@ ERROR is a line when it cannot be asked or fails.  A request whose
 stream ends before its answer is asked again once PEER is connected
 anew (see `drover-remote--resume'), unless ONCE, until DEADLINE, by
 default `drover-remote-request-timeout' seconds from now, past which it
-fails: a stream dropped and resumed loses no answer."
+fails: a stream dropped and resumed loses no answer.  Whether PEER may
+have taken it all the same, ERROR tells (see `drover-remote--failed')."
   (let ((connection (drover-remote--peer-connection peer))
         (deadline (or deadline (+ (float-time) drover-remote-request-timeout)))
         (link (drover-link peer)))
     (if (not (and connection (spyglass-connection-live-p connection)))
-        (funcall callback nil (format "%s is not connected" (drover-remote--label peer)))
+        (funcall callback nil (drover-remote--failed (format "%s is not connected" (drover-remote--label peer))))
       (spyglass-channel-request
        connection drover-remote-channel message
        (lambda (reply error)
@@ -2978,13 +2992,28 @@ fails: a stream dropped and resumed loses no answer."
                       (eq peer (drover-remote--peer (drover-remote--peer-name peer)))
                       (not (eq (drover-remote--peer-state peer) 'closed)))
                  (drover-remote--ask-later peer message callback deadline)
-               (funcall callback reply (and error (drover-bound-line (format "%s" error))))))))
+               ;; Neither late nor cut: PEER answered with it, or was never asked.
+               (funcall callback reply (and error (drover-remote--failed
+                                                   (drover-bound-line (format "%s" error))
+                                                   (not (and (spyglass-connection-live-p connection)
+                                                             (< (float-time) deadline))))))))))
        (max 0.1 (- deadline (float-time)))))))
 
+(defun drover-remote--failed (message &optional lost)
+  "Return MESSAGE, a line telling why what a peer was asked failed.
+Its text property `drover-failure' tells `lost' when LOST, the peer
+having maybe done it, its answer alone missing; else `unsent', nothing
+done.  An action the peer refused for good has `refused' (see
+`drover-remote--send-chunk')."
+  (propertize message 'drover-failure (if lost 'lost 'unsent)))
+
 (defun drover-remote--ask-later (peer message callback deadline)
-  "Ask PEER MESSAGE again once connected anew, for CALLBACK, until DEADLINE."
-  (let ((entry (list message callback deadline nil))
-        (link (drover-link peer)))
+  "Ask PEER MESSAGE again once connected anew, for CALLBACK, until DEADLINE.
+Asked once already, PEER may have taken it, whatever comes of asking again."
+  (let* ((callback (lambda (reply error)
+                     (funcall callback reply (and error (drover-remote--failed error t)))))
+         (entry (list message callback deadline nil))
+         (link (drover-link peer)))
     (setf (nth 3 entry)
           (run-at-time (max 0 (- deadline (float-time))) nil
                        (lambda ()
@@ -3413,7 +3442,8 @@ owner's leave for SESSION; the others, recaps and previews, apply."
 (defun drover-remote--act (name action session args then else &optional waited)
   "Have the peer NAME perform ACTION on SESSION, with ARGS, a plist.
 THEN is called with no argument once the owner did, ELSE with a line
-once it refused or failed, at most one of them once; for ACTION `send',
+once it refused or failed, telling whether it may have been done all the
+same (see `drover-remote--failed'), at most one of them once; for ACTION `send',
 THEN gets a line instead when the owner queued the prompt, telling why
 it waits, and WAITED, when given, is called with no argument just before
 THEN when the owner tells the prompt went while SESSION waited on a
@@ -3425,7 +3455,7 @@ requests, the next time Emacs is idle: acting on thousands of sessions
 costs a few requests."
   (let ((peer (drover-remote--peer name)))
     (if-let* ((refusal (if peer (drover-remote--refusal peer session action) (format "%s is not a peer" name))))
-        (funcall else refusal)
+        (funcall else (drover-remote--failed refusal))
       (push (list action (drover-session-id session) args then else waited
                   ;; For the history of the link, which names the sessions of a request.
                   (and (drover-session-title session) (drover-session-display-title session)))
@@ -3448,7 +3478,7 @@ costs a few requests."
       (setf (drover-remote--peer-flusher peer) nil))
     (pcase-dolist (`(,_action ,_key ,_args ,_then ,else . ,_) outbox)
       (drover-with-reporting "remote actions"
-        (funcall else why)))))
+        (funcall else (drover-remote--failed why))))))
 
 (defun drover-remote--action-id (peer)
   "Return a new identifier of an action asked of PEER, unique across restarts."
@@ -3473,7 +3503,10 @@ request is asked again after its stream ended."
         (drover-remote--send-chunk peer action args chunk)))))
 
 (defun drover-remote--send-chunk (peer action args entries)
-  "Ask PEER to perform ACTION with ARGS on the sessions of ENTRIES, of its outbox."
+  "Ask PEER to perform ACTION with ARGS on the sessions of ENTRIES, of its outbox.
+A scheduled prompt, naming its run (:run of ARGS), is asked once: its
+queue looks for it before it goes again, where the identifier of an
+action asked again tells nothing to a drover restarted meanwhile."
   (let ((id (drover-remote--action-id peer))
         (label (drover-remote--label peer)))
     (drover-remote--stat peer :actions-sent (length entries))
@@ -3490,7 +3523,8 @@ request is asked again after its stream ended."
        (let ((out (and (null error) (plist-get reply :out)))
              (queued (and (null error) (equal action "send") (plist-get reply :queued)))
              (waits (and (null error) (equal action "send") (plist-get reply :waits)))
-             (data (and (null error) (plist-get reply :data))))
+             (data (and (null error) (plist-get reply :data)))
+             (facts (and (null error) (plist-get reply :fact))))
          (drover-with-reporting "remote actions"
            (when-let* ((peer (drover-remote--peer (drover-remote--peer-name peer))))
              (if error
@@ -3522,11 +3556,22 @@ request is asked again after its stream ended."
                 (cond ((and (eq outcome t) value) (funcall (nth 3 entry) why value))
                       ((and (eq outcome t) why) (funcall (nth 3 entry) why))
                       ((eq outcome t) (funcall (nth 3 entry)))
-                      (error (funcall (nth 4 entry) (format "%s: %s" label error)))
-                      ((stringp outcome) (funcall (nth 4 entry) (drover-bound-line outcome)))
-                      (t (funcall (nth 4 entry) (format "%s told no outcome" label)))))))
+                      (error (funcall (nth 4 entry)
+                                      (propertize (format "%s: %s" label error)
+                                                  'drover-failure (get-text-property 0 'drover-failure error))))
+                      ((stringp outcome)
+                       (funcall (nth 4 entry)
+                                (propertize (or (drover-bound-line outcome) "failed")
+                                            'drover-failure
+                                            (pcase (and (vectorp facts) (length> facts index) (aref facts index))
+                                              ("unsent" 'unsent)
+                                              ("refused" 'refused)
+                                              (_ 'lost)))))
+                      (t (funcall (nth 4 entry)
+                                  (drover-remote--failed (format "%s told no outcome" label) t)))))))
           entries)))
-     (+ (float-time) drover-remote-action-timeout))))
+     (+ (float-time) drover-remote-action-timeout)
+     (and (plist-get args :run) t))))
 
 (defun drover-remote--confirming (name action)
   "Return the operation of the peer NAME's proxy performing ACTION, a string.
@@ -3774,11 +3819,24 @@ not are named at the end of TEXT, for its agent to read."
 For the proxy's :submit: the owner submits it through its backend, as it
 delivers a scheduled prompt, and THEN is called once it did, with a line
 telling why the prompt waits when the owner queued it instead, ELSE with
-a line once it refused or failed."
+a line once it refused or failed, and what is known of the prompt, as a
+backend's :submit tells it: `refused' for good, or t, not sent.  A
+scheduled prompt goes with its run, the text property `drover-run' of
+TEXT, by which the owner tells whether it got it."
   (if (> (length text) drover-remote-prompt-limit)
       (funcall else (format "the prompt is longer than %d characters, which go to another host at most"
-                            drover-remote-prompt-limit))
-    (drover-remote--act name "send" session (list :text (substring-no-properties text)) then else)))
+                            drover-remote-prompt-limit)
+               'refused)
+    (drover-remote--act name "send" session
+                        (append (list :text (substring-no-properties text))
+                                (when-let* ((run (and (not (string-empty-p text))
+                                                      (get-text-property 0 'drover-run text))))
+                                  (list :run (substring-no-properties run))))
+                        then
+                        (lambda (message)
+                          (apply else message (pcase (get-text-property 0 'drover-failure message)
+                                                ('unsent (list t))
+                                                ('refused (list 'refused))))))))
 
 (defun drover-remote--apply-options-there (name session options then &optional else)
   "Have the peer NAME apply OPTIONS to SESSION, then call THEN once.
@@ -4308,6 +4366,10 @@ A string tells why they do not fit."
                  ((not (member pending '(nil :false "dismiss" "queue")))
                   "no known way past the requests the session waits on")
                  ((stringp files) files)
+                 ((not (or (memq (plist-get args :run) '(nil :false))
+                           (and (stringp (plist-get args :run))
+                                (string-match-p drover-remote--id-regexp (plist-get args :run)))))
+                  "a run of no known shape")
                  ;; A peer holding no instruction, as a phone, has its lines /handoff replaced here.
                  (t (append (list :text (if (eq (plist-get args :handoff) t)
                                             (progn (require 'drover-remote-handoff)
@@ -4315,6 +4377,7 @@ A string tells why they do not fit."
                                           text))
                             (and (stringp pending) (list :pending (intern pending)))
                             (and files (list :files files))
+                            (and (stringp (plist-get args :run)) (list :run (plist-get args :run)))
                             ;; The peer's user wrote it: it counts as typed here.
                             (and (eq (plist-get args :user) t) (list :user t))
                             options)))))
@@ -4404,6 +4467,7 @@ than performed twice."
                                 :queued (make-vector (length keys) nil)
                                 :waits (make-vector (length keys) nil)
                                 :data (make-vector (length keys) nil)
+                                :facts (make-vector (length keys) nil)
                                 :pending (make-vector (length keys) nil)
                                 :next 0 :left (length keys)
                                 :deadline (+ (float-time) drover-remote-action-timeout)))))
@@ -4442,20 +4506,34 @@ when the session takes it now, or drover-schedule is not there."
                       (drover-with-reporting "remote send"
                         (drover-backend-call record :blocker)))))
     (when (and (stringp blocker) (require 'drover-schedule nil t))
-      (require 'drover-links)
-      (let* ((peer (and peer-name (drover-remote--peer peer-name)))
-             (title (drover-session-display-title record))
-             (blocker (or (drover-bound-line blocker 200) "it is busy"))
-             (conversation (drover-links-conversation record)))
-        (if (not (and peer conversation))
-            (format "%s, and its conversation is not known yet to queue the prompt" blocker)
-          (let ((target (drover-remote--schedule-target record conversation args peer))
-                (instruction (format "sent from %s" (drover-remote--label peer))))
-            (drover-quietly
-              (drover-schedule-deliver target (plist-get args :text) :origin instruction))
-            (drover-remote--event peer 'act "queued its prompt for %s: %s" title blocker)
+      (let ((blocker (or (drover-bound-line blocker 200) "it is busy")))
+        (if (drover-remote--keep-prompt record args peer-name blocker)
             (cons 'queued
-                  (format "it cannot take a prompt now (%s): the prompt goes once it can" blocker))))))))
+                  (format "it cannot take a prompt now (%s): the prompt goes once it can" blocker))
+          (format "%s, and its conversation is not known yet to queue the prompt" blocker))))))
+
+(defun drover-remote--keep-prompt (record args peer-name why &optional sent-at)
+  "Keep the prompt ARGS carry for RECORD in this host's queue, and return it.
+ARGS and PEER-NAME are as for `drover-remote--queue-prompt', WHY a line
+telling why it does not go now.  SENT-AT, when it may have gone, is when
+it began to be sent: the queue then looks for it in its conversation
+first.  It keeps the run the peer named, by which the peer asks for it
+\(see `drover-remote-schedule-received').  Return nil when the queue
+cannot hold it: the conversation is not known yet, or, with SENT-AT,
+nothing reads it."
+  (require 'drover-links)
+  (require 'drover-schedule)
+  (when-let* ((peer (and peer-name (drover-remote--peer peer-name)))
+              (conversation (drover-links-conversation record))
+              (target (drover-remote--schedule-target record conversation args peer))
+              ((or (not sent-at) (drover-schedule--reader target))))
+    (prog1 (drover-quietly
+             (apply #'drover-schedule-deliver target (plist-get args :text)
+                    :origin (format "sent from %s" (drover-remote--label peer))
+                    (append (and (plist-get args :run) (list :run (plist-get args :run)))
+                            (and sent-at (list :run-at sent-at :uncertain (float-time))))))
+      (drover-remote--event peer 'act "queued its prompt for %s: %s"
+                            (drover-session-display-title record) why))))
 
 (defun drover-remote--run-soon (state)
   "Perform the actions of STATE's tasks from a timer."
@@ -4498,8 +4576,9 @@ SETTLE takes t, or nil and a line, or `queued' and a line telling why a
 prompt sent waits, queued; for a prompt, a third argument, non-nil when
 RECORD waited on a request of the user's as it went, which the prompt
 then waits behind; for an action returning something, as a fork its
-key, a fourth argument, what goes to the peer as the session's :data.
-Nothing shows a window nor asks."
+key, a fourth argument, what goes to the peer as the session's :data;
+for a failure, a fifth, \"unsent\" when nothing was sent for sure, or
+\"refused\" when nothing ever will.  Nothing shows a window nor asks."
   (cl-flet ((then () (funcall settle t))
             (done (data) (funcall settle t nil nil data))
             (else (message) (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused"))))
@@ -4546,10 +4625,13 @@ Nothing shows a window nor asks."
          (error (else (drover-error-message err)))))
       ("options"
        (if (not (drover-supports-p record :apply-options))
-           (else "its options are set on its host")
-         (drover-remote--apply-options record args
-                                       (lambda (ok &optional message)
-                                         (if ok (then) (else message))))))
+           (funcall settle nil "its options are set on its host" nil nil "refused")
+         (let ((began (float-time)))
+           (drover-remote--apply-options record args
+                                         (lambda (ok &optional message)
+                                           (if ok (then)
+                                             (funcall settle nil (or (drover-bound-line message) "refused") nil nil
+                                                      (drover-remote--options-fact message began))))))))
       ("fork"
        (if-let* ((why (drover-fork-refusal record)))
            (else why)
@@ -4597,17 +4679,31 @@ Nothing shows a window nor asks."
                               #'then #'else)))
       (_ (else "unknown action")))))
 
+(defun drover-remote--options-fact (message began)
+  "Return the fact of the failure MESSAGE of options applied since BEGAN.
+As `drover-remote--perform' tells it: \"unsent\" when they were not
+refused but lost, as MESSAGE's text property `drover-failure' or the
+time they took tells (see `drover-schedule--switch-outcome')."
+  (if (or (and (stringp message) (not (string-empty-p message))
+               (memq (get-text-property 0 'drover-failure message) '(unsent lost)))
+          (>= (- (float-time) began) drover-step-timeout))
+      "unsent"
+    "refused"))
+
 (defun drover-remote--perform-send (args record settle waits)
   "Submit the prompt ARGS carry to RECORD, this host's, then call SETTLE.
 As `drover-remote--perform' sends one, SETTLE told WAITS, non-nil when
 the prompt goes while RECORD waits on a request of the user's, which it
 then waits behind.  Its options apply first; a session that cannot take
 it now has it queued (see `drover-remote--queue-prompt'), and one that
-cannot apply is told in place of sending.  A prompt the
-peer's user wrote (:user) counts as typed here (see
+cannot apply is told in place of sending.  A prompt that did not go, for
+a cause that may pass, or may have gone, is queued too: the queue sends
+it again once it knows it did not go (see `drover-schedule--settle').
+A prompt the peer's user wrote (:user) counts as typed here (see
 `drover-note-user-prompt'), as it goes or is queued: what it did, such
 as the drafts it approved, goes back to the peer as the session's data."
-  (cl-flet ((else (message) (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused")))
+  (cl-flet ((else (message &optional fact)
+              (funcall settle nil (or (drover-bound-line (format "%s" message)) "refused") nil nil fact))
             (users () (and (plist-get args :user)
                            (drover-remote--user-prompt-data
                             (drover-note-user-prompt (drover--conversation-key record) (plist-get args :text))))))
@@ -4618,25 +4714,46 @@ as the drafts it approved, goes back to the peer as the session's data."
                         (not (drover-archived-takes-prompt-p record :submit))))
            ;; Its files go as its backend's attachments, or named in the text.
            (prompt (drover-remote--prompt-of record (plist-get args :text) (plist-get args :paths)))
+           (kept (append (list :text (car (drover-remote--prompt-of record (plist-get args :text)
+                                                                    (plist-get args :paths) t)))
+                         args))
+           (peer-name drover-remote--acting-peer)
+           (still drover-remote--acting-still)
+           (began (float-time))
            ;; Its turn running, the prompt waits for it to end, in this
            ;; host's queue of prompts, saved: never typed over a turn nor lost.
            (queued (and (drover-supports-p record :submit) (not closed)
-                        (drover-remote--queue-prompt
-                         record
-                         (append (list :text (car (drover-remote--prompt-of record (plist-get args :text)
-                                                                            (plist-get args :paths) t)))
-                                 args)
-                         drover-remote--acting-peer)))
+                        (drover-remote--queue-prompt record kept peer-name)))
+           (failed (lambda (message &optional fact &rest _)
+                     (cond
+                      ((eq fact 'refused) (else message "refused"))
+                      ;; Past its deadline, the peer was told it failed, and decides.
+                      ((and (funcall still)
+                            ;; Looked for as sent: files its front end attached are not in its text.
+                            (or fact (null (cdr prompt)))
+                            (drover-remote--keep-prompt record kept peer-name message (and (not fact) began)))
+                       (funcall settle 'queued
+                                (format (if fact "it did not go (%s): it goes again once it can"
+                                          "it may have gone (%s): it goes again unless its conversation got it")
+                                        (drover-bound-line (format "%s" message) 200))
+                                waits data))
+                      (t (else message (and fact "unsent"))))))
            (submit (lambda ()
-                     (drover-unarchive-to-send record)
-                     (apply #'drover-backend-call record :submit (car prompt) sent
-                            (lambda (message &rest _) (else message))
-                            (and (cdr prompt) (list (cdr prompt)))))))
+                     (if-let* ((why (condition-case err
+                                        (progn (drover-unarchive-to-send record) nil)
+                                      (user-error (drover-error-message err)))))
+                         (else why "refused")
+                       (apply #'drover-backend-call record :submit
+                              (if-let* ((run (plist-get args :run)))
+                                  (propertize (car prompt) 'drover-run run)
+                                (car prompt))
+                              sent failed
+                              (and (cdr prompt) (list (cdr prompt))))))))
       (cond
        ((not (drover-supports-p record :submit))
-        (else "it takes no prompt from another host"))
-       (closed (else "it is archived, and its front end takes no prompt without its buffer"))
-       ((stringp queued) (else queued))
+        (else "it takes no prompt from another host" "unsent"))
+       (closed (else "it is archived, and its front end takes no prompt without its buffer" "unsent"))
+       ((stringp queued) (else queued "unsent"))
        (queued
         (setq data (users))
         (funcall settle 'queued (cdr queued) waits data))
@@ -4648,7 +4765,7 @@ as the drafts it approved, goes back to the peer as the session's data."
        (t
         (drover-remote--apply-options record args
                                       (lambda (ok &optional message)
-                                        (if (not ok) (else message)
+                                        (if (not ok) (else message (drover-remote--options-fact message began))
                                           (setq data (users))
                                           (funcall submit)))))))))
 
@@ -4691,7 +4808,7 @@ all its sessions settled, or failed past its deadline."
             (plist-put task :next (1+ index))
             (cl-incf (drover-remote--state-flight state))
             (aset (plist-get task :pending) index t)
-            (let ((settle (lambda (ok &optional message waits data)
+            (let ((settle (lambda (ok &optional message waits data fact)
                             (when (aref (plist-get task :pending) index)
                               (aset (plist-get task :pending) index nil)
                               (let ((state (drover-linked link)))
@@ -4707,13 +4824,17 @@ all its sessions settled, or failed past its deadline."
                                   (when-let* (((and ok data))
                                               (returned (plist-get task :data)))
                                     (aset returned index data))
+                                  (when-let* (((and (not ok) fact))
+                                              (facts (plist-get task :facts)))
+                                    (aset facts index fact))
                                   (plist-put task :left (1- (plist-get task :left))))
                                 (when (eq state (drover-remote--current))
                                   (drover-remote--run-soon state)))))))
               (if (not record)
-                  (funcall settle nil "no such session here")
+                  (funcall settle nil "no such session here" nil nil "unsent")
                 (condition-case err
-                    (let ((drover-remote--acting-peer (plist-get task :peer)))
+                    (let ((drover-remote--acting-peer (plist-get task :peer))
+                          (drover-remote--acting-still (lambda () (aref (plist-get task :pending) index))))
                       (drover-quietly
                         (drover-remote--perform (plist-get task :action) (plist-get task :args) record settle)))
                   (error (funcall settle nil (drover-error-message err))))))))
@@ -5020,14 +5141,21 @@ knows.  No file names, nothing of what they hold."
 The answer is (:out OUTCOMES), and :queued, a line or false by session,
 when a prompt sent waits in this host's queue rather than went in,
 :waits, true or false by session, when a prompt went while its session
-waited on a request of the user's, and :data, what the action returned
-or false by session, when it returned something."
+waited on a request of the user's, :data, what the action returned or
+false by session, when it returned something, and :fact, by session,
+what a failure is sure of, or false.  With them, the run of the
+scheduled prompt it sent (:run), by which the peer asks for it later."
   (setf (drover-remote--state-tasks state) (delq task (drover-remote--state-tasks state)))
   (let* ((out (vconcat (mapcar (lambda (outcome) (or outcome "failed")) (plist-get task :out))))
          (queued (plist-get task :queued))
          (waits (plist-get task :waits))
          (data (plist-get task :data))
+         (facts (plist-get task :facts))
          (answer (append (list :out out)
+                         (when-let* ((run (plist-get (plist-get task :args) :run)))
+                           (list :run run))
+                         (and (vectorp facts) (seq-some #'identity facts)
+                              (list :fact (vconcat (mapcar (lambda (fact) (or fact :false)) facts))))
                          (and (vectorp queued) (seq-some #'identity queued)
                               (list :queued (vconcat (mapcar (lambda (why) (or why :false)) queued))))
                          (and (vectorp waits) (seq-some #'identity waits)
@@ -8189,7 +8317,7 @@ message `chg'."
            (require 'drover-fanout)
            (drover-fanout-remote-act (drover-remote--peer-name peer) (drover-remote--access peer) message reply)))
         ("opts" (drover-remote--on-opts peer key reply))
-        ((or "jobs" "triggers" "schedule" "unschedule" "retry" "fire")
+        ((or "jobs" "triggers" "schedule" "unschedule" "retry" "fire" "received")
          (require 'drover-remote-schedule)
          (drover-remote-schedule-answer state peer connection key message reply))
         ((or "automations" "automation")

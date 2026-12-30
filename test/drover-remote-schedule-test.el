@@ -234,6 +234,144 @@ defined here, and nothing is known yet of the agent's queue."
         (should (drover-remote-test-wait (lambda () (drover-remote-schedule-test-sent "s1")) 30))
         (should (equal (drover-remote-schedule-test-sent "s1") '("/threads")))))))
 
+(defun drover-remote-schedule-test-queue (text)
+  "Put TEXT in this host's queue for the agent's session s1, and return the prompt.
+As a prompt stored for the session of another host, which its host
+takes once this one delivers it."
+  (drover-schedule-deliver (list :link "agent-session://agent/fake/s1" :backend 'remote:agent
+                                 :directory temporary-file-directory :title "Session s1")
+                           text))
+
+(defun drover-remote-schedule-test-until (job status)
+  "Wait until JOB has STATUS, or its error matches STATUS, a regexp; return it."
+  (should (drover-remote-test-wait (lambda ()
+                                     (if (stringp status)
+                                         (string-match-p status (or (plist-get job :error) ""))
+                                       (eq (plist-get job :status) status)))
+                                   40))
+  job)
+
+(ert-deftest drover-remote-schedule-test-lost-there ()
+  "A prompt whose host went away as it took it is looked for there, and goes once.
+Its host answers from what it did, not from this host's asking again."
+  (drover-remote-schedule-test-with
+    (let ((peer (drover-remote--peer "agent"))
+          (drover-schedule--settle-seconds 1))
+      (drover-remote-test-command "hold")
+      (let ((job (drover-remote-schedule-test-queue "Check the build")))
+        (should (drover-remote-test-wait (lambda () (drover-remote-schedule-test-sent "s1")) 20))
+        (spyglass-connection-drop-stream (drover-remote--peer-dialed peer))
+        (drover-remote-schedule-test-until job "may have gone")
+        (should (eq (plist-get job :status) 'waiting))
+        ;; Its front end there took it, and did not say so yet.
+        (drover-remote-schedule-test-until job "still being sent there")
+        (drover-remote-test-command "release")
+        (drover-remote-schedule-test-until job 'sent)
+        (should (equal (drover-remote-schedule-test-sent "s1") '("Check the build")))
+        ;; Told by the action, its conversation was not read.
+        (should (equal (plist-get (drover-remote-test-command "received") :looked) []))))))
+
+(ert-deftest drover-remote-schedule-test-failed-there ()
+  "A prompt its front end there fails to take goes on from the queue there, or fails here once refused."
+  (drover-remote-schedule-test-with
+    ;; It may have gone: its host has it, and looks for it.
+    (drover-remote-test-command "received" :why "the service is away")
+    (drover-remote-test-command "fail" :why "no connection to 127.0.0.1:28894 within 5 s")
+    (let ((job (drover-remote-schedule-test-until (drover-remote-schedule-test-queue "Check the build") 'sent)))
+      (drover-remote-schedule-follow (drover-remote--peer "agent") 'once)
+      (let ((view (seq-find (lambda (view) (equal (plist-get view :prompt) "Check the build"))
+                            (drover-remote-schedule-test-views
+                             (lambda (view) (string-search "the service is away" (or (plist-get view :error) "")))))))
+        (should (eq (plist-get view :status) 'waiting))
+        (should (equal (drover-schedule--status-text view)
+                       (concat "waiting: " (plist-get view :error)))))
+      (let ((query (aref (plist-get (drover-remote-test-command "received") :looked) 0)))
+        (should (equal (plist-get query :run) (plist-get job :run)))
+        (should (equal (plist-get query :text) "Check the build"))
+        (should (equal (plist-get query :backend) "fake"))
+        (should (< (abs (- (plist-get query :since) (plist-get job :run-at))) 5)))
+      ;; Asked here, it tells that it has it.
+      (let ((answer nil))
+        (drover-remote-schedule-received "agent" (drover-schedule--query job) (lambda (&rest found) (setq answer found)))
+        (should (drover-remote-test-wait (lambda () answer) 10))
+        (should (eq (car answer) 'received))))
+    ;; Refused there, it fails here, and is not tried again.
+    (drover-remote-test-command "fail" :why "No such agent" :fact "refused")
+    (let ((job (drover-remote-schedule-test-until (drover-remote-schedule-test-queue "Refused") 'failed)))
+      (should (equal (plist-get job :error) "No such agent"))
+      ;; Saved as plain text, without what told the failure from another.
+      (should-not (text-properties-at 0 (plist-get job :error)))
+      (should-not (seq-find (lambda (view) (equal (plist-get view :prompt) "Refused"))
+                            (gethash "agent" drover-remote-schedule--peers))))))
+
+(ert-deftest drover-remote-schedule-test-received-there ()
+  "A host tells whether a conversation of its own got a prompt, as its engine recorded it, by its clock."
+  (drover-remote-schedule-test-with
+    (let* ((query (list :engine 'fake :id "s1" :backend 'remote:agent :text "Check" :run "run-1" :since 5000.0))
+           (peer (drover-remote--peer "agent"))
+           (offset 0))
+      (cl-flet ((ask (&rest changes)
+                  (let ((answer nil)
+                        (query (copy-sequence query)))
+                    (cl-loop for (key value) on changes by #'cddr do (setq query (plist-put query key value)))
+                    (drover-remote-schedule-received "agent" query (lambda (&rest found) (setq answer found)))
+                    (should (drover-remote-test-wait (lambda () answer) 10))
+                    answer)))
+        (cl-letf (((symbol-function 'drover-remote-schedule--offset) (lambda (_) offset)))
+          (setq offset 100)
+          (drover-remote-test-command "received" :found "received" :at 5200.5)
+          (should (equal (ask) '(received 5100.5)))
+          (let ((asked (aref (plist-get (drover-remote-test-command "received") :looked) 0)))
+            (should (equal (plist-get asked :id) "s1"))
+            (should (= (plist-get asked :since) (- 5100.0 drover-remote-schedule--clock-margin))))
+          (dolist (found '(absent gone))
+            (drover-remote-test-command "received" :found (symbol-name found))
+            (should (equal (ask) (list found))))
+          (drover-remote-test-command "received" :found "untold" :why "too long")
+          (should (equal (ask) '(untold "too long")))
+          (drover-remote-test-command "received" :why "Torn file")
+          (should (equal (ask) '(nil "Torn file")))
+          ;; Nothing there reads an engine it does not know.
+          (should (eq (car (ask :engine 'unknown)) 'untold))
+          ;; What it cannot read as a question is no answer about the prompt.
+          (should (equal (ask :run "no run at all!") '(nil "a prompt of no known shape")))
+          ;; Away, it cannot be asked.
+          (spyglass-connection-drop-stream (drover-remote--peer-connection peer))
+          (drover-remote-test-wait (lambda () (not (eq (drover-remote--peer-state peer) 'open))) 10)
+          (let ((answer nil))
+            (drover-remote-schedule-received "agent" query (lambda (&rest found) (setq answer found)))
+            (should (equal answer '(nil "agent is not connected")))
+            (drover-remote-schedule-received "nowhere" query (lambda (&rest found) (setq answer found)))
+            (should (equal answer '(nil "nowhere is not a peer")))))))))
+
+(ert-deftest drover-remote-schedule-test-received-kept ()
+  "A host whose queue holds a peer's prompt has it, though it started anew since; a peer that may only read is refused."
+  (drover-test-with-engines
+    (drover-test-register-engine 'fake :directory #'ignore
+                                 :received (lambda (_query callback) (funcall callback 'absent)))
+    (drover-test-with-state
+      (drover-remote-test-owning (list (drover-test-session "a" :engine 'fake :engine-id "conv-a" :status 'idle))
+        (let ((drover-schedule--queue (drover-schedule--queue-make :loaded t))
+              (peer (drover-remote-test--peer state "laptop"))
+              (access 'act)
+              (told nil))
+          (cl-letf (((symbol-function 'drover-remote--access) (lambda (_) access)))
+            (cl-flet ((ask (run)
+                        (drover-remote-schedule--on-received
+                         state peer nil (list :run run :c ["fake" "conv-a"] :text "Go on" :since 1000.0)
+                         (lambda (&rest answer) (setq told answer)))
+                        told))
+              (let ((job (drover-schedule-add-after-turn (list :link "agent-session:fake/conv-a" :backend 'fake
+                                                               :directory temporary-file-directory :title "A")
+                                                         "Go on" nil)))
+                (should (equal (ask "run-1") '((:r "absent"))))
+                (plist-put job :run "run-1")
+                (should (equal (ask "run-1") '((:r "received" :at :false))))
+                (should (equal (ask "run-2") '((:r "absent"))))
+                (setq access 'read)
+                (should (null (car (ask "run-1"))))
+                (should (stringp (cadr told)))))))))))
+
 (ert-deftest drover-remote-schedule-test-shared-event ()
   "A prompt sent there offers to wait for what it names; the shared event, seen here, releases it there."
   (drover-remote-schedule-test-with
