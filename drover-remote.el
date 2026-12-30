@@ -7255,6 +7255,8 @@ instruction, as an action `send' has them (see
                                                         (drover-remote--line (aref model 0) 200))
                                                    (drover-remote--line (aref model 1) 200)))
             :variant (drover-remote--symbol (plist-get message :variant))
+            ;; A peer telling nothing, as a phone, starts what its user picks.
+            :picked (not (eq (plist-get message :picked) :false))
             :title (let ((title (drover-remote--line (plist-get message :title))))
                      (and title (not (string-empty-p title)) title)))))))
 
@@ -7370,7 +7372,8 @@ engine's identifier, or why it did not start, within
                                   (funcall (drover-backend-property backend :create)
                                            directory engine
                                            (append (plist-get resolved :options)
-                                                   (list :title (plist-get args :title) :defaults defaults :hidden t))
+                                                   (list :title (plist-get args :title) :defaults defaults
+                                                         :picked (plist-get args :picked) :hidden t))
                                            #'started
                                            (lambda (why) (drover-with-reporting "remote new" (fail why)))))))))
                       (error (fail (drover-error-message err)))))))
@@ -7670,10 +7673,10 @@ one that is not its."
 
 (defun drover-remote--new (peer target directory text options callback)
   "Have PEER start the session TARGET describes in DIRECTORY, its, with TEXT.
-OPTIONS are the start options (:agent :model :variant :title); TEXT is
-nil for no prompt.  CALLBACK gets, once, what PEER answers, decoded: a
-plist (:key KEY :title TITLE :engine ENGINE :eid ID :unsent WHY), or
-\(:failure WHY)."
+OPTIONS are the start options (:agent :model :variant :title, and
+:picked when the user chose them); TEXT is nil for no prompt.  CALLBACK
+gets, once, what PEER answers, decoded: a plist (:key KEY :title TITLE
+:engine ENGINE :eid ID :unsent WHY), or (:failure WHY)."
   (let* ((label (drover-remote--label peer))
          (model (plist-get options :model))
          (variant (plist-get options :variant)))
@@ -7688,6 +7691,7 @@ plist (:key KEY :title TITLE :engine ENGINE :eid ID :unsent WHY), or
                             (vector (or (drover-model-provider-id model) :false) (drover-model-id model))
                           :false)
                  :variant (if (and variant (symbolp variant)) (symbol-name variant) :false)
+                 :picked (if (plist-get options :picked) t :false)
                  :title (or (drover-remote--plain (plist-get options :title)) :false))
            (and (stringp text)
                 (drover-remote--attachment-args (drover-remote--peer-name peer) (plist-get options :attachments)
@@ -7709,11 +7713,11 @@ plist (:key KEY :title TITLE :engine ENGINE :eid ID :unsent WHY), or
 (defun drover-remote-start (name target directory text options later)
   "Start on the peer NAME the session TARGET describes, in DIRECTORY, with TEXT.
 TARGET is a plist (:backend :engine :label), as the peer tells it;
-OPTIONS the start options (:agent :model :variant :title), and the
-prompt's :attachments, whose files go with it (see
-`drover-remote--attachment-args'); TEXT a prompt, or nil.  Waited for
-in the command, `drover-remote-new-timeout' seconds at most: return
-what NAME answered, (:key KEY :title TITLE :engine ENGINE :eid ID
+OPTIONS the start options (:agent :model :variant :title, and :picked
+when the user chose them), and the prompt's :attachments, whose files go
+with it (see `drover-remote--attachment-args'); TEXT a prompt, or nil.
+Waited for in the command, `drover-remote-new-timeout' seconds at most:
+return what NAME answered, (:key KEY :title TITLE :engine ENGINE :eid ID
 :unsent WHY), or signal a `user-error' telling why it did not start.
 \\[keyboard-quit] stops waiting: return nil, LATER being called, from
 a timer, with the answer once it comes, or (:failure WHY)."

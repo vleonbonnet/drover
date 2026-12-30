@@ -2694,7 +2694,7 @@ user told why on one line."
       (should-not (buffer-live-p prompt))
       (should (equal (reverse drover-test-calls)
                      `((:create "/" fake (:agent "plan" :model ,model :variant nil
-                                                 :title "Ship it" :defaults (:x 1)))
+                                                 :title "Ship it" :defaults (:x 1) :picked t))
                        (:send "new-0" "Do it" nil)))))))
 
 (defun drover-prompt-test--run-commands (&rest names)
@@ -2758,6 +2758,27 @@ their own."
           (should-not (buffer-live-p prompt))
           (should (eq (car (car (last drover-test-calls))) :create))
           (should (equal (car drover-test-calls) (cadr case))))))))
+
+(ert-deftest drover-prompt-test-send-new-is-the-users-pick ()
+  "What the prompt starts a session on, here or on another host, the user picked."
+  (drover-prompt-test-with
+    (let ((drover-prompt-new-targets '((:backend fake :engine fake :feature drover :label "Fake session")))
+          (there nil))
+      (with-current-buffer (drover-prompt-test--prompt "Hello")
+        (setq default-directory "/")
+        (drover-prompt-test-choosing (lambda (_) "[New Fake session…]")
+          (drover-prompt-submit)))
+      (should (plist-get (nth 3 (assq :create drover-test-calls)) :picked))
+      (let ((prompt (drover-prompt-test--prompt "Hello there")))
+        (cl-letf (((symbol-function 'drover-prompt--remote)
+                   (lambda (operation &rest args)
+                     (pcase operation
+                       (:start (setq there (nth 4 args)) nil)
+                       (:default-directory "/work/")
+                       (:read-directory "/work/")))))
+          (drover-prompt--send-to-host '(:backend fake :engine fake :label "Fake session" :host "core")
+                                       (drover-prompt-content prompt) prompt)))
+      (should (plist-get there :picked)))))
 
 (ert-deftest drover-prompt-test-send-new-refused ()
   "A new session refused synchronously or asynchronously keeps the prompt."

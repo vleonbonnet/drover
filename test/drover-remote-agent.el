@@ -501,11 +501,12 @@ whose newlines are CRLF on Windows."
   "Note that a session of ENGINE was asked in DIRECTORY with start OPTIONS."
   (let ((model (plist-get options :model)))
     (push (vector "create" directory
-                  (format "%s %s %s %s %s %s" engine (or (plist-get options :agent) "-")
+                  (format "%s %s %s %s %s %s%s" engine (or (plist-get options :agent) "-")
                           (if (drover-model-p model) (drover-model-id model) "-")
                           (or (plist-get options :variant) "-")
                           (or (plist-get options :title) "-")
-                          (if (plist-get options :hidden) "hidden" "shown")))
+                          (if (plist-get options :hidden) "hidden" "shown")
+                          (if (plist-get options :picked) " picked" "")))
           drover-remote-agent--calls)))
 
 (defun drover-remote-agent--create (directory engine options then else)

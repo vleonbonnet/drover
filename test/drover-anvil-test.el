@@ -1004,6 +1004,8 @@ Reading the session tells the work meanwhile."
               (create (assq :create drover-test-calls)))
           (should (equal (nth 1 create) project))
           (should (plist-get (nth 3 create) :hidden))
+          ;; What an agent chooses is no choice of the user.
+          (should-not (plist-get (nth 3 create) :picked))
           (should (equal (plist-get (nth 3 create) :agent) "build"))
           (should (equal (plist-get (nth 3 create) :title) "Child"))
           (should (equal (assq :send drover-test-calls) (list :send (cdr (drover-anvil--parse-key key)) (drover-anvil-test-signed "Start") nil)))
@@ -1232,7 +1234,8 @@ asked its bots, `drover-anvil-test-peer-bots'."
             (drover-anvil--tool-create nil "c:/work/" "Hi" "deep-2" "max" nil nil nil "core")
             (let ((options (funcall choose target catalog)))
               (should (equal (drover-model-id (plist-get options :model)) "deep-2"))
-              (should (eq (plist-get options :variant) 'max)))
+              (should (eq (plist-get options :variant) 'max))
+              (should-not (plist-get options :picked)))
             (drover-anvil--tool-create nil nil "Hi" "nosuch" nil nil nil nil "core")
             (should (string-match-p "No model nosuch is offered for OpenCode session on core"
                                     (funcall choose target catalog)))

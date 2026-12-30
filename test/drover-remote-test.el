@@ -6028,6 +6028,27 @@ holding the heading later, those after."
         (setq choose (lambda (_target _catalog) "No model x is offered"))
         (should (equal (plist-get (start work 'fake) :failure) "No model x is offered"))))))
 
+(ert-deftest drover-remote-test-new-tells-who-picked ()
+  "A session started on another host is told whether the user picked what it runs; a phone, telling nothing, did."
+  (let* ((target '(:backend fake :engine fake :label "Fake session"))
+         (model (drover-test-model "deep-2" :engines '(fake)))
+         (picked (lambda (options &optional untold)
+                   ;; Through the message, as the other host reads it.
+                   (let ((message nil))
+                     (cl-letf (((symbol-function 'drover-remote--label) (lambda (_) "agent"))
+                               ((symbol-function 'drover-remote--action-id) (lambda (_) "1"))
+                               ((symbol-function 'drover-remote--startable) (lambda () (list target)))
+                               ((symbol-function 'drover-remote--request)
+                                (lambda (_peer request &rest _) (setq message request))))
+                       (drover-remote--new nil target temporary-file-directory nil options #'ignore)
+                       (when untold (cl-remf message :picked))
+                       (let ((args (drover-remote--new-args message)))
+                         (should (equal (drover-model-id (plist-get args :model)) "deep-2"))
+                         (plist-get args :picked)))))))
+    (should (funcall picked (list :model model :picked t)))
+    (should-not (funcall picked (list :model model)))
+    (should (funcall picked (list :model model) t))))
+
 (ert-deftest drover-remote-test-new-opencode ()
   "A session started on another host's OpenCode service, granting act access, opens in a full buffer through that host."
   (drover-remote-test-with nil
@@ -6192,7 +6213,8 @@ holding the heading later, those after."
                 (should-not (buffer-live-p buffer))
                 (should (equal (drover-remote-test-calls "prompt") '(("prompt" "new1" "Hello from the prompt"))))
                 ;; Started there on the native model, as that host names it.
-                (should (string-match-p "\\`fake [^ ]+ deep-2 " (nth 2 (car (last (drover-remote-test-calls "create"))))))
+                (should (string-match-p "\\`fake [^ ]+ deep-2 .* picked\\'"
+                                        (nth 2 (car (last (drover-remote-test-calls "create"))))))
                 (let ((mirror (window-buffer (selected-window))))
                   (should (equal (buffer-local-value 'drover-remote--mirror-kind mirror) "terminal"))
                   (kill-buffer mirror)))))

@@ -2480,12 +2480,15 @@ as `drover-model' describes them: explicit choices (:agent :model
              OPTIONS is a start-options plist: the explicit :agent,
              :model and :variant, unfiltered, the session's :title or
              nil, the :defaults the prompt holds for ENGINE (see
-             `drover-register-engine'), or nil, and :hidden, non-nil
-             to start it without displaying it, as for another host,
+             `drover-register-engine'), or nil, :picked, non-nil when
+             the user made these choices, as in the prompt, and nil
+             for an agent, a task or a fan-out: only the user's become
+             what later sessions start on, and :hidden, non-nil to
+             start it without displaying it, as for another host,
              which binds `display-buffer-overriding-action' to show no
-             window meanwhile.  It calls THEN with
-             the new `drover-session' as soon as :send may be given
-             it, :send waiting for the session to be ready, or ELSE.
+             window meanwhile.  It calls THEN with the new
+             `drover-session' as soon as :send may be given it, :send
+             waiting for the session to be ready, or ELSE.
  :check      Function of a SESSION, the TEXT about to be sent and the
              explicit OPTIONS about to be applied to it, already
              filtered for SESSION, running the checks that may ask the
