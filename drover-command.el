@@ -110,9 +110,9 @@ waits for the commands it started.")
 (defvar drover-command--jobs (make-hash-table)
   "The commands running, by identifier, each a plist.
 Its members are :name, what it is called in reports; :callback;
-:directory, where it runs, a directory name; :timer, stopping it at its
-time; :process, its runner, or itself when started directly; and :pid,
-once the runner told it.")
+:directory, where it runs, a directory name; :timer, stopping it after
+:seconds; :process, its runner, or itself when started directly; and
+:pid, once the runner told it.")
 
 (defvar drover-command--serial 0
   "The identifier of the latest command.")
@@ -138,7 +138,8 @@ the command's identifier, for `drover-command-live-p' and
                                      (cons directory command)))
                       (not (file-remote-p directory))
                       (drover-command--current-runner))))
-    (puthash id (list :name name :callback callback :tail tail :directory (file-name-as-directory directory))
+    (puthash id (list :name name :callback callback :tail tail :directory (file-name-as-directory directory)
+                      :seconds drover-command-timeout)
              drover-command--jobs)
     (condition-case err
         (if runner
@@ -234,7 +235,27 @@ does (see `drover-command--filter')."
     (when-let* ((job (gethash id drover-command--jobs)))
       (drover-command--stop job)
       (drover-command--finish id (list :failure (format "no answer in %s seconds"
-                                                        drover-command-timeout))))))
+                                                        (plist-get job :seconds)))))))
+
+;;;; drover's own programs
+
+(defun drover-command-program (name)
+  "Return the file NAME of etc/ of drover's repository, or nil when not found.
+Found beside the source of this file: a package manager linking its
+files from a checkout leads there.  One copying them, as Elpaca does
+where links are not to be had, keeps the checkout in a directory beside
+its builds, sources/ or repos/, of the package's name."
+  (when-let* ((library (or (locate-library "drover-command.el") (locate-library "drover-command")))
+              (directory (file-name-directory (file-truename library))))
+    (let* ((package (file-name-nondirectory (directory-file-name directory)))
+           (builds (file-name-parent-directory directory))
+           (beside (and builds (file-name-parent-directory builds))))
+      (seq-find #'file-readable-p
+                (mapcar (lambda (checkout) (expand-file-name (concat "etc/" name) checkout))
+                        (cons directory
+                              (and beside
+                                   (list (expand-file-name (concat "sources/" package) beside)
+                                         (expand-file-name (concat "repos/" package) beside)))))))))
 
 ;;;; The runner
 

@@ -50,6 +50,11 @@
 ;; session of this host sent from another host goes there, its files
 ;; with it, through `drover-remote-drafts', which also lets another
 ;; host show, edit and send the drafts of this host's sessions.
+;;
+;; A plan of Terraform is a draft too (`drover-drafts-terraform'), made
+;; by the tool drover-plan-create: numbered, shown, approved and gone as
+;; a message is, applied rather than sent, by apply #3 rather than send
+;; #3.  Nobody changes it, and it is applied once, however that ends.
 
 ;;; Code:
 
@@ -71,6 +76,11 @@
 (declare-function drover-remote-drafts-refusal "drover-remote-drafts" (key))
 (declare-function drover-remote-drafts-host-refusal "drover-remote-drafts" (host))
 (autoload 'drover-drafts-mail-send "drover-drafts-mail")
+(autoload 'drover-drafts-terraform-apply "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-forget "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-resume "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-expire "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-view "drover-drafts-terraform")
 (declare-function drover-command-run "drover-command" (name command callback &optional directory tail))
 
 ;;;; Options
@@ -85,12 +95,15 @@ without it, name that host here."
   :group 'drover)
 
 (defcustom drover-drafts-senders
-  '((slack . drover-drafts-slack-send) (email . drover-drafts-mail-send))
+  '((slack . drover-drafts-slack-send) (email . drover-drafts-mail-send)
+    (terraform . drover-drafts-terraform-apply))
   "The functions sending each kind of draft, as (KIND . FUNCTION).
 FUNCTION is called with a draft, a plist, and a callback, which it
 calls once, maybe later, with (:link LINK :label LABEL) once the
-message went, LINK where it is, or (:failure MESSAGE).  The draft's
-:files are the files to send with it, each :path a file of this host."
+message went, LINK where it is, or (:failure MESSAGE), with :spent
+non-nil when the draft can never go again.  Either may tell a :report,
+the end of a log.  The draft's :files are the files to send with it,
+each :path a file of this host."
   :type '(alist :key-type symbol :value-type function)
   :group 'drover)
 
@@ -118,17 +131,18 @@ permalink, as `slack-mcp send' does: for example (\"uv\"
 
 (defcustom drover-drafts-status-icons
   '((draft . "\U000F03EB") (approved . "\U000F012C") (sending . "\U000F048A")
-    (sent . "\U000F05E1") (discarded . "\U000F0156"))
+    (sent . "\U000F05E1") (failed . "\U000F0026") (discarded . "\U000F0156"))
   "The icons of the statuses of drafts, as (STATUS . ICON).
 Nerd Font icons by default: nf-md-pencil, nf-md-check, nf-md-send,
-nf-md-check_all and nf-md-close."
+nf-md-check_all, nf-md-alert and nf-md-close."
   :type '(alist :key-type symbol :value-type string)
   :group 'drover)
 
 (defcustom drover-drafts-kind-icons
-  '((slack . "\U000F04B1") (email . "\U000F01EE"))
+  '((slack . "\U000F04B1") (email . "\U000F01EE") (terraform . "\U000F1062"))
   "The icons of the kinds of drafts, as (KIND . ICON).
-Nerd Font icons by default: nf-md-slack and nf-md-email."
+Nerd Font icons by default: nf-md-slack, nf-md-email and
+nf-md-terraform."
   :type '(alist :key-type symbol :value-type string)
   :group 'drover)
 
@@ -149,13 +163,22 @@ Nerd Font icons by default: nf-md-slack and nf-md-email."
   "Face of a draft sent or discarded."
   :group 'drover)
 
-(defconst drover-drafts-kinds '(slack email)
+(defface drover-drafts-failed '((t :inherit error))
+  "Face of a plan whose apply failed."
+  :group 'drover)
+
+(defconst drover-drafts-kinds '(slack email terraform)
   "The kinds of drafts.")
 
-(defconst drover-drafts-statuses '(draft approved sending sent discarded)
-  "The statuses of a draft: waiting, approved, being sent, sent, discarded.")
+(defconst drover-drafts-message-kinds '(slack email)
+  "The kinds of drafts that are messages, which another host may send.")
 
-(defconst drover-drafts-text-limits '((slack . 10000) (email . 100000))
+(defconst drover-drafts-statuses '(draft approved sending sent failed discarded)
+  "The statuses of a draft.
+Waiting, approved, being sent, sent, a plan whose apply failed, and
+discarded.")
+
+(defconst drover-drafts-text-limits '((slack . 10000) (email . 100000) (terraform . 200000))
   "Characters at most of the text of each kind of draft.")
 
 (defconst drover-drafts-field-limit 2000
@@ -215,7 +238,10 @@ Front ends holding edits of the draft not kept yet keep them now.")
 ;; it did not go last; :created, :changed, when what it says, where it
 ;; goes or the files it carries changed last, or its approval was
 ;; withdrawn, which a prompt sent before does not approve; :updated,
-;; :sent.
+;; :sent.  A plan has :plan, what applies it (see
+;; `drover-drafts-terraform'), :report, the end of the log of its
+;; apply, and :tell, non-nil when its session is to be told how it
+;; went.
 ;;
 ;; The list of a session of another host is that host's to keep: this
 ;; host holds the one it told last, in memory, by the session's own key
@@ -250,6 +276,30 @@ Front ends holding edits of the draft not kept yet keep them now.")
   "Return the file keeping the lists of drafts, in `drover-state-directory'."
   (expand-file-name "drafts.eld" drover-state-directory))
 
+(defun drover-drafts-plan-p (draft)
+  "Return non-nil when DRAFT, a draft or a kind, is a plan, not a message."
+  (eq (if (consp draft) (plist-get draft :kind) draft) 'terraform))
+
+(defun drover-drafts-name (draft)
+  "Return the name of DRAFT, such as Draft #3, or Plan #3 for a plan."
+  (format "%s #%d" (if (drover-drafts-plan-p draft) "Plan" "Draft") (plist-get draft :id)))
+
+(defun drover-drafts--name (draft)
+  "Return the name of DRAFT within a sentence, such as draft #3."
+  (downcase (drover-drafts-name draft)))
+
+(defun drover-drafts-status-word (draft)
+  "Return the status of DRAFT as the user reads it: a plan is applied, not sent."
+  (pcase (plist-get draft :status)
+    ((and 'sending (guard (drover-drafts-plan-p draft))) "being applied")
+    ((and 'sent (guard (drover-drafts-plan-p draft))) "applied")
+    (status (symbol-name status))))
+
+(defun drover-drafts-plan-head (text)
+  "Return the head of TEXT, a plan's: its lines before the first blank one.
+What it changes, in short (see `drover-drafts-terraform')."
+  (substring text 0 (string-match "\n[ \t]*\n" text)))
+
 (defun drover-drafts--text-p (value &optional limit)
   "Return non-nil when VALUE is nil or a string of LIMIT characters at most."
   (or (null value) (and (stringp value) (<= (length value) (or limit drover-drafts-field-limit)))))
@@ -265,7 +315,22 @@ As the file keeps it."
                       (drover-drafts--text-p (plist-get to :link))))
          ('email (and (seq-every-p (lambda (field) (drover-drafts--text-p (plist-get to field)))
                                    '(:to :cc :bcc :subject :reply :from))
-                      (or (plist-get to :to) (plist-get to :reply)))))))
+                      (or (plist-get to :to) (plist-get to :reply))))
+         ('terraform (cl-flet ((texts-p (value)
+                                 (and (proper-list-p value) (length< value 201)
+                                      (seq-every-p (lambda (each) (and (stringp each) (drover-drafts--text-p each))) value)))
+                               (pairs-p (value)
+                                 (and (proper-list-p value) (length< value 201)
+                                      (seq-every-p (lambda (pair)
+                                                     (and (consp pair) (stringp (car pair)) (stringp (cdr pair))
+                                                          (drover-drafts--text-p (car pair)) (drover-drafts--text-p (cdr pair))))
+                                                   value))))
+                       (and (stringp (plist-get to :directory)) (drover-drafts--text-p (plist-get to :directory))
+                            (stringp (plist-get to :program)) (drover-drafts--text-p (plist-get to :program))
+                            (drover-drafts--text-p (plist-get to :host) 200)
+                            (texts-p (plist-get to :arguments))
+                            (pairs-p (plist-get to :environment))
+                            (pairs-p (plist-get to :secrets))))))))
 
 (defun drover-drafts--file-p (file)
   "Return non-nil when FILE is a file a draft carries, as the file keeps it."
@@ -293,6 +358,9 @@ As the file keeps it."
        (natnump (plist-get draft :revision))
        (memq (plist-get draft :by) '(agent user))
        (drover-drafts--text-p (plist-get draft :host) 200)
+       (or (not (drover-drafts-plan-p draft))
+           (let ((plan (plist-get draft :plan)))
+             (and (plistp plan) (stringp (plist-get plan :run)) (stringp (plist-get plan :digest)))))
        (numberp (plist-get draft :created))
        (or (null (plist-get draft :changed)) (numberp (plist-get draft :changed)))))
 
@@ -303,8 +371,9 @@ Or its approval was withdrawn: a prompt sent before approves nothing of it."
 
 (defun drover-drafts--list-in (entry)
   "Return the list ENTRY, as read from the file, its drafts checked, or nil.
-A draft left being sent as Emacs stopped is approved again, with an
-error saying it may have gone."
+A message left being sent as Emacs stopped is approved again, with an
+error saying it may have gone.  A plan is still being applied, which
+`drover-drafts-terraform-resume' follows."
   (when (and (plistp entry)
              (consp (plist-get entry :key)) (symbolp (car (plist-get entry :key)))
              (natnump (plist-get entry :next))
@@ -312,7 +381,8 @@ error saying it may have gone."
              (numberp (plist-get entry :updated)))
     (plist-put (plist-put (copy-sequence entry) :drafts
                           (mapcar (lambda (draft)
-                                    (if (eq (plist-get draft :status) 'sending)
+                                    (if (and (eq (plist-get draft :status) 'sending)
+                                             (not (drover-drafts-plan-p draft)))
                                         (plist-put (plist-put (copy-sequence draft) :status 'approved)
                                                    :error "Emacs stopped while it was being sent: look whether it went before sending it again")
                                       draft))
@@ -336,8 +406,20 @@ A file that does not read is told of, and never written over."
         (error (setf (drover-drafts--table-unreadable table) t)
                (drover-warn "The drafts were not read, and are not written over: %s"
                             (drover-error-message err))))
-      (drover-drafts--sweep))
+      (drover-drafts--sweep)
+      (when (drover-drafts--open-plans)
+        (run-at-time 1 nil #'drover-drafts-terraform-resume)))
     table))
+
+(defun drover-drafts--open-plans ()
+  "Return the plans not over, as (KEY . DRAFT), of the lists as loaded."
+  (let ((plans nil))
+    (maphash (lambda (key list)
+               (dolist (draft (plist-get list :drafts))
+                 (when (and (drover-drafts-plan-p draft) (drover-drafts-open-p draft))
+                   (push (cons key draft) plans))))
+             (drover-drafts--table-lists (drover-drafts--state)))
+    plans))
 
 (defun drover-drafts--save ()
   "Write the lists, or warn that they could not be.
@@ -354,15 +436,25 @@ Never over a file that did not read."
           (error (drover-warn "The drafts were not kept: %s" (drover-error-message err))))))))
 
 (defun drover-drafts--sweep ()
-  "Let go the drafts sent or discarded `drover-drafts-kept-days' ago."
+  "Let go the drafts sent or discarded `drover-drafts-kept-days' ago.
+Of a plan over for a day, its head alone is kept (see
+`drover-drafts-plan-head')."
   (let ((before (- (float-time) (* 86400 drover-drafts-kept-days)))
+        (yesterday (- (float-time) 86400))
         (changed nil))
     (maphash (lambda (key list)
-               (let ((kept (seq-remove (lambda (draft)
-                                         (and (memq (plist-get draft :status) '(sent discarded))
-                                              (< (plist-get draft :updated) before)))
-                                       (plist-get list :drafts))))
-                 (unless (length= kept (length (plist-get list :drafts)))
+               (let ((kept (mapcar
+                            (lambda (draft)
+                              (if (and (drover-drafts-plan-p draft) (not (drover-drafts-open-p draft))
+                                       (< (plist-get draft :updated) yesterday))
+                                  (plist-put (copy-sequence draft) :text
+                                             (drover-drafts-plan-head (plist-get draft :text)))
+                                draft))
+                            (seq-remove (lambda (draft)
+                                          (and (not (drover-drafts-open-p draft))
+                                               (< (plist-get draft :updated) before)))
+                                        (plist-get list :drafts)))))
+                 (unless (equal kept (plist-get list :drafts))
                    (setq changed t)
                    (if kept
                        (puthash key (plist-put list :drafts kept) (drover-drafts--table-lists drover-drafts--table))
@@ -375,6 +467,10 @@ Never over a file that did not read."
   "Let the drafts of the conversation KEY go, deleted for good."
   (when (and (drover-drafts--table-loaded (drover-drafts--state))
              (gethash key (drover-drafts--table-lists drover-drafts--table)))
+    (dolist (draft (plist-get (gethash key (drover-drafts--table-lists drover-drafts--table)) :drafts))
+      (when (and (drover-drafts-plan-p draft) (memq (plist-get draft :status) '(draft approved)))
+        (drover-with-reporting "plan"
+          (drover-drafts-terraform-forget draft))))
     (remhash key (drover-drafts--table-lists drover-drafts--table))
     (drover-drafts--save)
     (drover-run-hook-reporting 'drover-drafts-changed-hook key nil)))
@@ -410,7 +506,7 @@ That of a session of another host is the one its host told last."
             (plist-get (drover-drafts--list key) :drafts)))
 
 (defun drover-drafts-open-p (draft)
-  "Return non-nil when DRAFT is still to send: neither sent nor discarded."
+  "Return non-nil when DRAFT is still to send: neither gone nor discarded."
   (memq (plist-get draft :status) '(draft approved sending)))
 
 (defun drover-drafts-shown (list)
@@ -496,11 +592,17 @@ joined by commas."
                                (and (plist-get to :cc) (concat "cc " (plist-get to :cc)))
                                (and (plist-get to :bcc) (concat "bcc " (plist-get to :bcc)))
                                (and (plist-get to :subject) (format "“%s”" (plist-get to :subject)))))
-               ", ")))))
+               ", "))
+      ('terraform (string-join
+                   (append (list (if (plist-get to :host)
+                                     (concat (plist-get to :host) ":" (plist-get to :directory))
+                                   (abbreviate-file-name (plist-get to :directory))))
+                           (plist-get to :arguments))
+                   " ")))))
 
 (defun drover-drafts-kind-label (kind)
   "Return the name of KIND of draft, for the user."
-  (pcase kind ('slack "Slack") ('email "email") (_ (format "%s" kind))))
+  (pcase kind ('slack "Slack") ('email "email") ('terraform "Terraform") (_ (format "%s" kind))))
 
 (defun drover-drafts-check-to (kind given)
   "Return where a draft of KIND goes, as GIVEN tells, or signal why not.
@@ -673,19 +775,24 @@ refused.  With ON nil, TOKEN no longer does."
         (puthash cell (if on (cons (cons token (float-time)) others) others) table)
       (remhash cell table))))
 
-(defun drover-drafts-create (session kind to text &optional files)
+(defun drover-drafts-create (session kind to text &optional files plan origin)
   "Make a draft of KIND going TO, of TEXT, for SESSION, and return it.
 SESSION is the agent's.  TO is as `drover-drafts-check-to' returns it, TEXT as
 `drover-drafts-check-text' does, FILES, the files it carries, as
-`drover-drafts-check-files' does."
+`drover-drafts-check-files' does.  PLAN is what applies a plan, and
+ORIGIN what tells the call that made it, by default of TEXT (see
+`drover-drafts-origin')."
   (let* ((key (drover-drafts--key session))
          (table (drover-drafts--table-lists (drover-drafts-load)))
          (list (or (gethash key table) (list :key key :next 1 :drafts nil :updated 0)))
          (number (plist-get list :next))
          (now (float-time))
          (draft (list :id number :kind kind :to to :text text :files files :status 'draft
-                      :revision 1 :by 'agent :seen 1 :origin (drover-drafts-origin text)
-                      :host (drover-drafts--sending-host kind) :created now :changed now :updated now)))
+                      :revision 1 :by 'agent :seen 1 :origin (or origin (drover-drafts-origin text))
+                      :host (and (memq kind drover-drafts-message-kinds) (drover-drafts--sending-host kind))
+                      :created now :changed now :updated now)))
+    (when plan
+      (setq draft (plist-put draft :plan plan)))
     (setq list (plist-put list :next (1+ number)))
     (setq list (plist-put list :title (drover-bound-line (format "%s" (drover-session-display-title session)) 200)))
     (setq list (plist-put list :drafts (append (plist-get list :drafts) (list draft))))
@@ -700,14 +807,23 @@ SESSION is the agent's.  TO is as `drover-drafts-check-to' returns it, TEXT as
 
 (defun drover-drafts--refusal (draft &optional sending)
   "Return why the agent cannot change DRAFT, or send it when SENDING, else nil."
-  (let ((number (plist-get draft :id)))
+  (let ((number (plist-get draft :id))
+        (name (drover-drafts-name draft)))
     (pcase (plist-get draft :status)
-      ('sent (format "Draft #%d was sent%s" number
+      ('sent (format "%s was %s%s" name (drover-drafts-status-word draft)
                      (if-let* ((link (plist-get (plist-get draft :outcome) :link))) (concat ": " link) "")))
-      ('discarded (format "Draft #%d was discarded" number))
-      ('sending (format "Draft #%d is being sent" number))
+      ('failed (format "The apply of %s failed, and a plan is applied once: make another with drover-plan-create" (drover-drafts--name draft)))
+      ('discarded (format "%s was discarded" name))
+      ('sending (format "%s is %s" name (if (drover-drafts-plan-p draft) "being applied" "being sent")))
       ('approved (unless sending
                    (format "The user approved draft #%d, which locks it: it goes as it stands.  Ask the user to withdraw the approval (C-c C-a on it) to change it, or write another draft" number))))))
+
+(defun drover-drafts--changeable (key number)
+  "Return the draft NUMBER of KEY, a message, or signal why it cannot change."
+  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+    (when (drover-drafts-plan-p draft)
+      (error "Plan #%d is applied as Terraform made it: make another with drover-plan-create and discard this one" number))
+    draft))
 
 (define-error 'drover-drafts-changed-by-user "The user changed the draft since its agent read it")
 
@@ -720,7 +836,7 @@ sent or discarded is locked; one the user edits now, or edited since
 the agent last read it, is not the agent's to change: the latter
 signals `drover-drafts-changed-by-user' with its number, text and
 files, which the agent reads as it is refused.  Return the draft."
-  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+  (let ((draft (drover-drafts--changeable key number)))
     (when-let* ((why (drover-drafts--refusal draft)))
       (error "%s" why))
     (when (drover-drafts--editors key number)
@@ -754,7 +870,7 @@ files, which the agent reads as it is refused.  Return the draft."
   "Keep TEXT as the text of the draft NUMBER of KEY, the user's.
 The user edits a draft until it went; one approved stays approved.
 The agent is told once that the user changed what it wrote."
-  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+  (let ((draft (drover-drafts--changeable key number)))
     (unless (memq (plist-get draft :status) '(draft approved))
       (error "Draft #%d was %s: it is not changed" number (plist-get draft :status)))
     (setq text (substring-no-properties (string-trim-right text)))
@@ -774,7 +890,7 @@ The agent is told once that the user changed what it wrote."
   "Have the draft NUMBER of KEY carry no longer the file PATH, the user's change.
 The user changes a draft until it went; one approved stays approved,
 the file left out.  The agent is told."
-  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+  (let ((draft (drover-drafts--changeable key number)))
     (unless (memq (plist-get draft :status) '(draft approved))
       (error "Draft #%d was %s: it is not changed" number (plist-get draft :status)))
     (let ((file (or (seq-find (lambda (file) (equal (plist-get file :path) path)) (plist-get draft :files))
@@ -793,7 +909,7 @@ GIVEN is as `drover-drafts-check-to' reads it: for a Slack message, its
 and :subject, the message it replies to and the address it goes from
 staying.  The user changes a draft until it went; one approved stays
 approved.  The agent is told."
-  (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
+  (let ((draft (drover-drafts--changeable key number)))
     (unless (memq (plist-get draft :status) '(draft approved))
       (error "Draft #%d was %s: it is not changed" number (plist-get draft :status)))
     (let* ((kind (plist-get draft :kind))
@@ -820,7 +936,7 @@ HOW tells how the user approved it: `user', in Emacs, by default, or
 given or withdrawn in Emacs."
   (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
     (unless (memq (plist-get draft :status) '(draft approved))
-      (error "Draft #%d was %s" number (plist-get draft :status)))
+      (error "%s was %s" (drover-drafts-name draft) (drover-drafts-status-word draft)))
     (unless (eq (eq (plist-get draft :status) 'approved) (and on t))
       (apply #'drover-drafts--put key number :status (if on 'approved 'draft)
              :approved (and on (float-time)) :approval (and on (or how 'user))
@@ -829,20 +945,25 @@ given or withdrawn in Emacs."
       (drover-drafts--changed key number)
       (unless (eq how 'prompt)
         (if on
-            (drover-drafts--tell key "The user approved draft #%d. Send it with drover-draft-send when your work calls for it." number)
-          (drover-drafts--tell key "The user withdrew the approval of draft #%d." number))))
+            (drover-drafts--tell key "The user approved %s. %s it with drover-draft-send when your work calls for it."
+                                 (drover-drafts--name draft) (if (drover-drafts-plan-p draft) "Apply" "Send"))
+          (drover-drafts--tell key "The user withdrew the approval of %s." (drover-drafts--name draft)))))
     (drover-drafts-get key number)))
 
-(defun drover-drafts-discard (key number by)
-  "Discard the draft NUMBER of KEY, BY the `agent' or the `user'.
-The agent is told when the user discards it."
+(defun drover-drafts-discard (key number by &optional why)
+  "Discard the draft NUMBER of KEY, BY the `agent', the `user' or `drover'.
+The agent is told when the user discards it, or drover, saying WHY.
+What a plan is applied from is deleted."
   (let ((draft (or (drover-drafts-get key number) (error "No draft #%s" number))))
     (unless (memq (plist-get draft :status) '(draft approved))
-      (error "Draft #%d was %s" number (plist-get draft :status)))
-    (drover-drafts--put key number :status 'discarded)
+      (error "%s was %s" (drover-drafts-name draft) (drover-drafts-status-word draft)))
+    (drover-drafts--put key number :status 'discarded :error why)
     (drover-drafts--changed key number)
-    (when (eq by 'user)
-      (drover-drafts--tell key "The user discarded draft #%d." number))
+    (when (drover-drafts-plan-p draft)
+      (drover-drafts-terraform-forget draft))
+    (pcase by
+      ('user (drover-drafts--tell key "The user discarded %s." (drover-drafts--name draft)))
+      ('drover (drover-drafts--tell key "Drover discarded %s: %s." (drover-drafts--name draft) why)))
     (drover-drafts-get key number)))
 
 ;;;; Approval by a prompt
@@ -869,13 +990,19 @@ The agent is told when the user discards it."
 ;; send #3, and tell me once it went, unless what it says asks for a
 ;; change of the draft or sets a condition, as in send #3, but shorter:
 ;; that approves nothing, which the user is told.
+;;
+;; A plan is approved by apply, as in apply #3 or apply it, and by no
+;; other word: go ahead answers many a question, and send names a
+;; message.  Nor does apply approve a message.
 
 (defconst drover-drafts--approval-regexp
-  (concat "\\`[ \t]*\\(?:\\(\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?\\(?:[ \t]+now\\)?"
+  (concat "\\`[ \t]*\\(?:\\(\\(?:\\(?:send\\|post\\)\\(?:[ \t]+\\(?:it\\|them\\|both\\)\\)?"
+          "\\|apply\\(?:[ \t]+\\(?:it\\|them\\|both\\|\\(?:the[ \t]+\\)?plans?\\)\\)?\\)\\(?:[ \t]+now\\)?"
           "\\(?:[ \t]+\\(#[0-9]+\\(?:[ \t]*\\(?:,\\|&\\|and\\)?[ \t]*#[0-9]+\\)*\\)\\(?:[ \t]+now\\)?\\)?\\)"
           "\\|go[ \t]+ahead\\)")
   "What begins the first line of a prompt approving drafts, ignoring case.
-Group 1 is a send, group 2 the numbers of the drafts it names.")
+Group 1 is a send, or the apply of a plan, group 2 the numbers of the
+drafts it names.")
 
 (defconst drover-drafts--approval-more-regexp
   "\\`[ \t]*\\(?:[,;:.!]+\\|-+\\|—\\|\\(?:and\\|then\\)[ \t]\\)"
@@ -897,9 +1024,10 @@ ignoring case."
 
 (defun drover-drafts--approval (text)
   "Return how the first line of TEXT, a prompt, reads as an approval, or nil.
-Nil when it begins with none; else (VERDICT . NAMED): VERDICT is
-`approves' or `nearly', NAMED the numbers of the drafts it names, or
-`one' for none, which approves the one draft waiting.  A send, or go
+Nil when it begins with none; else (VERDICT VERB . NAMED): VERDICT is
+`approves' or `nearly', VERB `send', `apply' or `go', NAMED the
+numbers of the drafts it names, or `one' for none, which approves the
+one draft waiting.  A send, an apply, or go
 ahead, alone on the line approves.  A send followed by more, after a
 comma, a stop, a dash, and or then, approves too, as in send #3, and
 tell me once it went, unless the rest holds one of
@@ -918,7 +1046,10 @@ more, such as send #3 to Ann."
                             (not (drover-drafts--blocked-p (substring rest (match-end 0)))))
                        'approves)
                       (t 'nearly))
-                named))))))
+                (cons (cond ((not send) 'go)
+                            ((eq (upcase (aref line send)) ?A) 'apply)
+                            (t 'send))
+                      named)))))))
 
 (defun drover-drafts--blocked-p (rest)
   "Return non-nil when REST holds a word of `drover-drafts-approval-blocked-words'."
@@ -939,7 +1070,7 @@ more, such as send #3 to Ann."
 `one' for a prompt naming no draft, which approves the one waiting.
 See `drover-drafts--approval'."
   (let ((approval (drover-drafts--approval text)))
-    (and (eq (car approval) 'approves) (cdr approval))))
+    (and (eq (car approval) 'approves) (cddr approval))))
 
 (defun drover-drafts-prompt-nearly (text)
   "Return the drafts TEXT, a prompt, names to send without approving them, or nil.
@@ -947,7 +1078,12 @@ Its first line begins with a send naming them, such as send #3, then
 asks for more than sending them, as in send #3, but shorter, or send #3
 to Ann: such a line approves nothing."
   (let ((approval (drover-drafts--approval text)))
-    (and (eq (car approval) 'nearly) (listp (cdr approval)) (cdr approval))))
+    (and (eq (car approval) 'nearly) (listp (cddr approval)) (cddr approval))))
+
+(defun drover-drafts--verb-names-p (verb draft)
+  "Return non-nil when VERB, of an approval, approves drafts as DRAFT is.
+See `drover-drafts--approval'."
+  (if (drover-drafts-plan-p draft) (eq verb 'apply) (not (eq verb 'apply))))
 
 (defconst drover-drafts-known-keep 300
   "Seconds drover remembers a prompt it noted without an identifier.")
@@ -988,50 +1124,81 @@ It approves nothing.  For `drover-submitted-text-functions'."
 Those that waited then, as they stood: one created or changed since is
 not what the user approved.  ID names the prompt where its source tells
 one: known already, it counts no more.  A prompt naming drafts to send
-and saying more approves nothing, which the user is told.  Return
-\(:approved NUMBERS :nearly NUMBERS), or nil when it names no draft."
+and saying more approves nothing, nor does a plan to send or a message
+to apply, which the user is told.  Return (:approved NUMBERS :nearly
+NUMBERS), with :plans, those of them that are plans, if any; or nil
+when it names no draft."
   (when-let* ((list (drover-drafts--list key))
               ((not (drover-drafts--there-p key)))
               ((not (and id (member id (plist-get list :prompts)))))
               (approves (or (drover-drafts-prompt-approves text) (drover-drafts-prompt-nearly text))))
-    (let* ((nearly (and (not (drover-drafts-prompt-approves text)) approves))
+    (let* ((verb (cadr (drover-drafts--approval text)))
+           (nearly (and (not (drover-drafts-prompt-approves text)) approves))
            (waiting (seq-filter (lambda (draft)
                                   (and (eq (plist-get draft :status) 'draft)
                                        (<= (plist-get draft :created) time)))
                                 (plist-get list :drafts)))
            (named (lambda (numbers)
-                    (seq-filter (lambda (number)
-                                  (seq-find (lambda (draft) (eql (plist-get draft :id) number)) waiting))
-                                numbers)))
-           (numbers (cond (nearly nil)
-                          ((eq approves 'one)
-                           (and (length= waiting 1) (list (plist-get (car waiting) :id))))
-                          (t (funcall named approves))))
-           (approved (seq-filter (lambda (number)
-                                   (<= (drover-drafts--changed-at (drover-drafts-get key number)) time))
-                                 numbers))
-           (nearly (funcall named nearly)))
+                    (seq-keep (lambda (number)
+                                (seq-find (lambda (draft) (eql (plist-get draft :id) number)) waiting))
+                              numbers)))
+           (meant (cond (nearly nil)
+                        ((not (eq approves 'one)) (funcall named approves))
+                        ;; Of drafts of both kinds, go ahead names none.
+                        (t (let ((ones (if (eq verb 'go) waiting
+                                         (seq-filter (lambda (draft) (drover-drafts--verb-names-p verb draft))
+                                                     waiting))))
+                             (and (length= ones 1)
+                                  (drover-drafts--verb-names-p verb (car ones))
+                                  ones)))))
+           (approved (seq-filter (lambda (draft)
+                                   (and (drover-drafts--verb-names-p verb draft)
+                                        (<= (drover-drafts--changed-at draft) time)))
+                                 meant))
+           (nearly (append (funcall named nearly)
+                           (seq-remove (lambda (draft) (drover-drafts--verb-names-p verb draft)) meant)))
+           (plans (seq-filter #'drover-drafts-plan-p (append approved nearly)))
+           (numbers (lambda (drafts) (mapcar (lambda (draft) (plist-get draft :id)) drafts))))
       (if id
           (puthash key (plist-put list :prompts (seq-take (cons id (plist-get list :prompts))
                                                           drover-drafts-prompts-kept))
                    (drover-drafts--table-lists (drover-drafts-load)))
         (drover-drafts--note-known key (car (split-string text "\n")) time))
-      (dolist (number approved)
-        (drover-drafts-approve key number t 'prompt))
+      (dolist (draft approved)
+        (drover-drafts-approve key (plist-get draft :id) t 'prompt))
       (when (and id (not approved))
         (drover-drafts--save))
-      (when nearly
-        (drover-message "%s not approved: its first line asks for more than sending %s; put send %s alone on it"
-                        (drover-drafts--numbers-text nearly)
-                        (if (cdr nearly) "them" "it")
-                        (mapconcat (lambda (number) (format "#%d" number)) nearly " and ")))
       (when (or approved nearly)
-        (list :approved approved :nearly nearly)))))
+        (let ((done (append (list :approved (funcall numbers approved) :nearly (funcall numbers nearly))
+                            (and plans (list :plans (funcall numbers plans))))))
+          (dolist (line (drover-drafts-nearly-lines done))
+            (drover-message "%s" line))
+          done)))))
 
-(defun drover-drafts--numbers-text (numbers)
-  "Return NUMBERS, of drafts, as the user reads them, such as Drafts #3 and #4."
-  (format "Draft%s %s" (if (cdr numbers) "s" "")
-          (mapconcat (lambda (number) (format "#%d" number)) numbers " and ")))
+(defun drover-drafts-prompt-groups (done which)
+  "Return the drafts DONE tells under WHICH, as (NOUN . NUMBERS), by kind.
+DONE is as `drover-drafts-take-prompt' returns it, WHICH :approved or
+:nearly, NOUN \"Draft\" or \"Plan\"."
+  (let ((numbers (plist-get done which))
+        (plans (plist-get done :plans)))
+    (seq-filter #'cdr
+                (list (cons "Draft" (seq-remove (lambda (number) (memql number plans)) numbers))
+                      (cons "Plan" (seq-filter (lambda (number) (memql number plans)) numbers))))))
+
+(defun drover-drafts-nearly-lines (done &optional title)
+  "Return the lines telling the user of the drafts DONE says were not approved.
+DONE is as `drover-drafts-take-prompt' returns it, TITLE that of their
+session when it is of another host."
+  (mapcar (pcase-lambda (`(,noun . ,numbers))
+            (let ((named (mapconcat (lambda (number) (format "#%d" number)) numbers " and "))
+                  (many (cdr numbers))
+                  (of (if title (concat " of " title) "")))
+              (if (equal noun "Plan")
+                  (format "Plan%s %s%s not approved: put apply %s alone on the first line of your prompt"
+                          (if many "s" "") named of named)
+                (format "Draft%s %s%s not approved: its first line asks for more than sending %s; put send %s alone on it"
+                        (if many "s" "") named of (if many "them" "it") named))))
+          (drover-drafts-prompt-groups done :nearly)))
 
 (defun drover-drafts--user-prompt (key text time id)
   "Approve the drafts of KEY that TEXT, a prompt the user sent at TIME, approves.
@@ -1147,12 +1314,14 @@ it could not."
 (defun drover-drafts--outcome-text (draft)
   "Return how DRAFT went, a line: its link, else its label."
   (let ((outcome (plist-get draft :outcome)))
-    (or (plist-get outcome :link) (plist-get outcome :label) "sent")))
+    (or (plist-get outcome :link) (plist-get outcome :label) (drover-drafts-status-word draft))))
 
 (defun drover-drafts-send (key number by callback)
   "Send the draft NUMBER of KEY, BY the `agent' or the `user'.
 Then call CALLBACK.  It gets the draft once it went, or (:failure
-MESSAGE).  The agent sends a draft the user approved alone, the prompts
+MESSAGE).  A plan may take long to apply: CALLBACK gets it once its
+apply starts, its status `sending'; `drover-drafts-changed-hook' tells
+the rest.  The agent sends a draft the user approved alone, the prompts
 drover may have missed read first (see `drover-drafts-catch-up'); the
 user's sending approves it.
 The text goes as it stands, the edits the front ends hold kept first
@@ -1174,35 +1343,58 @@ See `drover-drafts-send'."
      ((drover-drafts--refusal draft t)
       (funcall callback (list :failure (drover-drafts--refusal draft t))))
      ((and (eq by 'agent) (not (eq (plist-get draft :status) 'approved)))
-      (funcall callback (list :failure (format "The user has not approved draft #%d.  The user approves it in Emacs or on the phone, or by a prompt whose first line begins with send #%d and asks no change of it: ask, then end your turn" number number))))
+      (funcall callback (list :failure (format "The user has not approved %s.  The user approves it in Emacs or on the phone, or by a prompt whose first line begins with %s #%d and asks no change of it: ask, then end your turn"
+                                               (drover-drafts--name draft) (if (drover-drafts-plan-p draft) "apply" "send") number))))
      (t
       (drover-run-hook-reporting 'drover-drafts-before-send-functions key number)
       (setq draft (drover-drafts--put key number :status 'sending :error nil
                                       :approved (or (plist-get (drover-drafts-get key number) :approved) (float-time))
                                       :approval (or (plist-get (drover-drafts-get key number) :approval) 'user)))
+      (when (drover-drafts-plan-p draft)
+        (setq draft (drover-drafts--put key number :tell (eq by 'user))))
       (drover-drafts--changed key number)
-      (let ((settled nil))
+      (let ((settled nil)
+            (callback (if (drover-drafts-plan-p draft)
+                          (progn (funcall callback draft) #'ignore)
+                        callback)))
         (cl-flet ((settle (outcome)
                     (unless settled
                       (setq settled t)
                       (drover-with-reporting "draft sent"
-                        (if-let* ((why (plist-get outcome :failure)))
-                            (progn
-                              (drover-drafts--put key number :status 'approved :error (drover-bound-line why 500))
-                              (drover-drafts--changed key number)
-                              (when (eq by 'user)
-                                (drover-drafts--tell key "Draft #%d did not go: %s" number (drover-bound-line why 300))
-                                (drover-warn "Draft #%d did not go: %s" number (drover-bound-line why 300)))
-                              (funcall callback (list :failure why)))
-                          (let ((sent (drover-drafts--put key number :status 'sent :sent (float-time) :error nil
-                                                          :outcome (list :link (plist-get outcome :link)
-                                                                         :label (plist-get outcome :label)))))
-                            (drover-drafts--changed key number)
-                            (when (eq by 'user)
-                              (drover-drafts--tell key "The user sent draft #%d: %s" number (drover-drafts--outcome-text sent))
-                              (drover-message "Draft #%d sent: %s" number (drover-drafts--outcome-text sent)))
-                            (funcall callback sent)))))))
+                        (funcall callback (drover-drafts-settle key number outcome (eq by 'user)))))))
           (drover-drafts-deliver draft #'settle)))))))
+
+(defun drover-drafts-settle (key number outcome tell)
+  "Note how the draft NUMBER of KEY went, as OUTCOME tells.
+OUTCOME is what the functions of `drover-drafts-senders' call back
+with.  With TELL non-nil, or :tell of the draft, its session is told,
+and so is the user.  Return the draft, or (:failure MESSAGE).  A draft
+that did not go stays approved, to send again, unless it is spent."
+  (let* ((draft (drover-drafts-get key number))
+         (plan (drover-drafts-plan-p draft))
+         (tell (or tell (plist-get draft :tell)))
+         (name (drover-drafts-name draft))
+         (report (and plan (list :report (plist-get outcome :report)))))
+    (if-let* ((why (plist-get outcome :failure)))
+        (let ((line (format "%s did not %s: %s" name (if plan "apply" "go") (drover-bound-line why 300))))
+          (apply #'drover-drafts--put key number :status (if (plist-get outcome :spent) 'failed 'approved)
+                 :error (drover-bound-line why 500) report)
+          (drover-drafts--changed key number)
+          (when tell
+            (drover-drafts--tell key "%s" line)
+            (drover-warn "%s" line))
+          (list :failure why))
+      (let* ((sent (apply #'drover-drafts--put key number :status 'sent :sent (float-time) :error nil
+                          :outcome (list :link (plist-get outcome :link) :label (plist-get outcome :label))
+                          report))
+             (how (drover-drafts--outcome-text sent)))
+        (drover-drafts--changed key number)
+        (when tell
+          (if plan
+              (drover-drafts--tell key "%s was applied: %s" name how)
+            (drover-drafts--tell key "The user sent draft #%d: %s" number how))
+          (drover-message "%s %s: %s" name (drover-drafts-status-word sent) how))
+        sent))))
 
 (defun drover-drafts-deliver (draft callback)
   "Have DRAFT go, from the host its kind goes from, then call CALLBACK.
@@ -1222,7 +1414,9 @@ call theirs.  Files changed since they were attached go nowhere (see
 (defun drover-drafts-deliver-here (draft callback)
   "Have DRAFT go from this host, through the sender of its kind.
 Then call CALLBACK with how it went.  See `drover-drafts-senders'."
-  (let ((sender (alist-get (plist-get draft :kind) drover-drafts-senders))
+  (let ((sender (alist-get (plist-get draft :kind) drover-drafts-senders
+                           ;; An alist the user set before plans were names no sender of them.
+                           (and (drover-drafts-plan-p draft) #'drover-drafts-terraform-apply)))
         (called nil))
     (cl-flet ((answer (outcome)
                 (unless called
@@ -1361,10 +1555,15 @@ OPEN, a draft still to send."
 ;;;; Commands
 
 (defun drover-drafts-send-now ()
-  "Send the draft at point now, as it stands, and tell its session how it went."
+  "Send the draft at point now, as it stands, and tell its session how it went.
+A plan is applied, after asking."
   (interactive)
-  (pcase-let ((`(,key ,number ,_) (drover-drafts--read t)))
-    (drover-drafts-act key number "send" nil (drover-drafts--report (format "Draft #%d" number)))))
+  (pcase-let* ((`(,key ,number ,_) (drover-drafts--read t))
+               (draft (drover-drafts-get key number)))
+    (when (or (not (drover-drafts-plan-p draft))
+              (y-or-n-p (format "%s  Apply plan #%d in %s? " (drover-bound-line (plist-get draft :text) 200)
+                                number (drover-drafts-to-text draft))))
+      (drover-drafts-act key number "send" nil (drover-drafts--report (drover-drafts-name draft))))))
 
 (defun drover-drafts-approve-toggle ()
   "Approve the draft at point, or withdraw its approval.
@@ -1373,14 +1572,15 @@ Approved, it is locked, for its agent to send."
   (pcase-let* ((`(,key ,number ,_) (drover-drafts--read t))
                (draft (drover-drafts-get key number)))
     (drover-drafts-act key number (if (eq (plist-get draft :status) 'approved) "unapprove" "approve") nil
-                       (drover-drafts--report (format "Draft #%d" number)))))
+                       (drover-drafts--report (drover-drafts-name draft)))))
 
 (defun drover-drafts-discard-at-point ()
   "Discard the draft at point, after asking."
   (interactive)
-  (pcase-let ((`(,key ,number ,_) (drover-drafts--read t)))
-    (when (yes-or-no-p (format "Discard draft #%d? " number))
-      (drover-drafts-act key number "discard" nil (drover-drafts--report (format "Draft #%d" number))))))
+  (pcase-let* ((`(,key ,number ,_) (drover-drafts--read t))
+               (draft (drover-drafts-get key number)))
+    (when (yes-or-no-p (format "Discard %s? " (drover-drafts--name draft)))
+      (drover-drafts-act key number "discard" nil (drover-drafts--report (drover-drafts-name draft))))))
 
 (defun drover-drafts-remove-file-at-point ()
   "Remove a file from the draft at point: the file of this line, or one asked for.
@@ -1431,6 +1631,8 @@ Its agent is told."
   (interactive)
   (pcase-let* ((`(,key ,number ,_) (drover-drafts--read t))
                (draft (or (drover-drafts-get key number) (user-error "No draft #%s" number))))
+    (when (drover-drafts-plan-p draft)
+      (user-error "Plan #%d is applied where it was made" number))
     (unless (memq (plist-get draft :status) '(draft approved))
       (user-error "Draft #%d was %s" number (plist-get draft :status)))
     (drover-drafts-act key number "edit-to" (list :to (drover-drafts-read-to draft))
@@ -1500,20 +1702,23 @@ draft."
 
 (defun drover-drafts-edit ()
   "Edit the draft at point in a buffer of its own, as `org-edit-special' does.
-See `drover-drafts-edit-mode' for its keys."
+See `drover-drafts-edit-mode' for its keys.  A plan shows there, to read
+whole (see `drover-drafts-terraform-view')."
   (interactive)
   (pcase-let* ((`(,key ,number ,session) (drover-drafts--read))
                (draft (or (drover-drafts-get key number) (user-error "No draft #%s" number))))
-    (unless (memq (plist-get draft :status) '(draft approved))
-      (user-error "Draft #%d was %s" number (plist-get draft :status)))
-    (pop-to-buffer
-     (or (drover-drafts--edit-buffer key number)
-         (with-current-buffer (generate-new-buffer (format "*draft #%d: %s*" number
-                                                           (drover-bound-line (drover-session-display-title session) 40)))
-           (drover-drafts-edit-mode)
-           (setq drover-drafts--edited (list key number session))
-           (drover-drafts--edit-show draft)
-           (current-buffer))))))
+    (if (drover-drafts-plan-p draft)
+        (drover-drafts-terraform-view key number session)
+      (unless (memq (plist-get draft :status) '(draft approved))
+        (user-error "Draft #%d was %s" number (plist-get draft :status)))
+      (pop-to-buffer
+       (or (drover-drafts--edit-buffer key number)
+           (with-current-buffer (generate-new-buffer (format "*draft #%d: %s*" number
+                                                             (drover-bound-line (drover-session-display-title session) 40)))
+             (drover-drafts-edit-mode)
+             (setq drover-drafts--edited (list key number session))
+             (drover-drafts--edit-show draft)
+             (current-buffer)))))))
 
 (defun drover-drafts--edit-show (draft)
   "Show the text of DRAFT in this buffer, editing it, as unmodified."
@@ -1640,6 +1845,7 @@ are read from then on."
   (propertize (or (alist-get status drover-drafts-status-icons) (symbol-name status))
               'face (pcase status
                       ('approved 'drover-drafts-approved)
+                      ('failed 'drover-drafts-failed)
                       ((or 'sent 'discarded) 'drover-drafts-sent)
                       (_ 'drover-drafts-draft))))
 
@@ -1656,21 +1862,38 @@ text."
           (if-let* ((files (plist-get draft :files)))
               (concat drover-drafts-file-icon (number-to-string (length files)) " ")
             "")
-          (drover-bound-line (replace-regexp-in-string "\n+" " " (plist-get draft :text)) 200)))
+          (let ((text (plist-get draft :text)))
+            (drover-bound-line (replace-regexp-in-string "\n+" " " (string-limit text 1000)) 200))))
 
 (defun drover-drafts-details (draft)
   "Return the details of DRAFT, as (LABEL . TEXT) pairs, for a list to lay out.
 The files it carries are a line each (see `drover-drafts-file-lines')."
-  (delq nil
-        (list (cons "To" (concat (drover-drafts-kind-label (plist-get draft :kind)) ", " (drover-drafts-to-text draft)))
-              (cons "Status" (concat (symbol-name (plist-get draft :status))
-                                     (and (plist-get draft :approval) (eq (plist-get draft :status) 'approved)
-                                          (format " (by %s)" (if (eq (plist-get draft :approval) 'prompt) "a prompt" "you")))
-                                     (and (plist-get draft :host) (concat ", sent from " (plist-get draft :host)))))
-              (and (plist-get draft :outcome) (cons "Sent" (drover-drafts--outcome-text draft)))
-              (and (plist-get draft :error) (cons "Error" (plist-get draft :error)))
-              (and (plist-get draft :files) (cons "Files" (string-join (drover-drafts-file-lines draft) "\n")))
-              (cons "Text" (plist-get draft :text)))))
+  (let ((plan (drover-drafts-plan-p draft)))
+    (delq nil
+          (list (cons (if plan "In" "To")
+                      (concat (drover-drafts-kind-label (plist-get draft :kind)) ", " (drover-drafts-to-text draft)))
+                (when-let* ((variables (and plan (drover-drafts-variables-text draft))))
+                  (cons "With" variables))
+                (cons "Status" (concat (drover-drafts-status-word draft)
+                                       (and (plist-get draft :approval) (eq (plist-get draft :status) 'approved)
+                                            (format " (by %s)" (if (eq (plist-get draft :approval) 'prompt) "a prompt" "you")))
+                                       (and (plist-get draft :host) (concat ", sent from " (plist-get draft :host)))))
+                (and (plist-get draft :outcome) (cons (if plan "Applied" "Sent") (drover-drafts--outcome-text draft)))
+                (and (plist-get draft :error) (cons "Error" (plist-get draft :error)))
+                (and (plist-get draft :files) (cons "Files" (string-join (drover-drafts-file-lines draft) "\n")))
+                (cons (if plan "Plan" "Text") (plist-get draft :text))))))
+
+(defun drover-drafts-variables-text (draft)
+  "Return the variables DRAFT, a plan, is made and applied with, a line, or nil.
+Those whose values pass tells are named with their entry."
+  (let ((to (plist-get draft :to)))
+    (when-let* ((parts (append (mapcar (lambda (pair) (concat (car pair) "=" (cdr pair)))
+                                       (plist-get to :environment))
+                               (mapcar (lambda (pair) (format "%s from pass %s" (car pair) (cdr pair)))
+                                       (plist-get to :secrets))
+                               (unless (equal (plist-get to :program) "terraform")
+                                 (list (concat "run by " (plist-get to :program)))))))
+      (string-join parts ", "))))
 
 (provide 'drover-drafts)
 ;;; drover-drafts.el ends here

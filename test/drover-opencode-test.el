@@ -4461,14 +4461,16 @@ answers of its commands, an `opencode-error' when it fails."
 
 (defun drover-opencode-test-drafts-program (id &rest calls)
   "Write the block of a code mode program ID making CALLS, each (TOOL . INPUT); return it.
-TOOL is create or update, of drover's drafts."
+TOOL is create or update, of drover's drafts, or plan, which makes one
+of Terraform."
   (opencode-tool-start id "execute")
   (opencode-tool-update
    id :input '((code . "await tools[\"anvil-tools\"][\"drover-draft-create\"]({})"))
    :status "completed" :output "done"
    :metadata `((toolCalls ((tool . "slack.read_thread") (status . "completed") (input (channel . "C1")))
                           ,@(mapcar (lambda (call)
-                                      `((tool . ,(format "anvil-tools.drover-draft-%s" (car call)))
+                                      `((tool . ,(if (eq (car call) 'plan) "anvil-tools.drover-plan-create"
+                                                   (format "anvil-tools.drover-draft-%s" (car call))))
                                         (status . "completed") (input . ,(cdr call))))
                                     calls)))))
 
@@ -4623,6 +4625,53 @@ TOOL is create or update, of drover's drafts."
                 (check "Waiting for you." '("C-c C-c" "C-c C-a" "C-c '" "C-c C-t" "C-c C-d" "C-c C-k"))
                 (drover-drafts-approve key 1 t 'prompt)
                 (check "Approved by your prompt" '("C-c C-c" "C-c C-a"))))))))))
+
+(ert-deftest drover-opencode-test-plans-shown ()
+  "A plan of Terraform shows whole under the call that made it, to read alone, its keys acting on it."
+  (skip-unless (fboundp 'opencode-editable))
+  (drover-opencode-test-with (list (drover-opencode-test-entry "ses_1"))
+    (drover-start)
+    (drover-test-with-state
+      (let* ((drover-drafts--table nil)
+             (drover-drafts-changed-hook (list #'drover-opencode--drafts-changed))
+             (drover-opencode--drafts-buffers nil)
+             (here (drover-opencode-test-session "ses_1"))
+             (inhibit-message t)
+             (plan (lambda (text)
+                     (drover-drafts-create here 'terraform '(:directory "/srv/dns_a_b" :host "citadel" :program "terraform"
+                                                                        :secrets (("TOKEN" . "aiur/token")))
+                                           text nil '(:run "a1" :digest "d")
+                                           (drover-drafts-terraform-origin "/srv/dns_a_b" "citadel"))))
+             (input '(plan (directory . "/srv/dns_a_b") (host . "citadel"))))
+        (drover-opencode-test-with-buffers '("")
+          (with-current-buffer (nth 0 buffers)
+            (let ((key (drover-drafts--key here)))
+              (funcall plan "Plan: 1 to add\n\n  + resource \"a_b_c\"\n  # *x* will be created")
+              (funcall plan "Plan: 2 to add\n\n  + second")
+              ;; The first plan's call is gone from the buffer: the last call made the last plan.
+              (drover-opencode-test-drafts-program "call_2" input)
+              (should (equal (drover-opencode--draft-calls here) '(("call_2" 1 2))))
+              (drover-opencode--drafts-redraw)
+              (should (string-search "**Plan #2** · Terraform · citadel:/srv/dns_a_b" (buffer-string)))
+              (should (string-search "With TOKEN from pass aiur/token" (buffer-string)))
+              (drover-opencode-test-drafts-program "call_3" '(plan (directory . "/srv/other")))
+              (should (equal (drover-opencode--draft-calls here) '(("call_2" 1 2) ("call_3" 1 nil))))
+              ;; To read alone, in the face of what each line changes.
+              (should (zerop (drover-opencode-test-count-drafts)))
+              (goto-char (point-min))
+              (search-forward "+ second")
+              (font-lock-ensure)
+              (should (eq (get-text-property (1- (point)) 'font-lock-face) 'success))
+              (should (equal (drover-drafts-at-point) (cons here 2)))
+              (should (eq (key-binding (kbd "C-c C-a")) #'drover-drafts-approve-toggle))
+              (drover-drafts-approve key 2 t)
+              (drover-opencode--drafts-redraw)
+              (should (string-search "the agent applies this very plan" (buffer-string)))
+              (drover-drafts--put key 2 :status 'sending)
+              (drover-drafts-settle key 2 '(:failure "Error: *no* good" :spent t) nil)
+              (drover-opencode--drafts-redraw)
+              (should (string-search "Error: *no* good" (buffer-string)))
+              (should (string-search "applied no more" (buffer-string))))))))))
 
 (defun drover-opencode-test-count-drafts ()
   "Return how many drafts the current buffer shows to edit."

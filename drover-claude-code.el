@@ -1389,24 +1389,13 @@ In `drover-state-directory': the argument of the hook program."
   "Return the file of the notices pending for the conversation ID."
   (expand-file-name (concat id ".json") (drover-claude-code-notices-directory)))
 
+(autoload 'drover-command-program "drover-command")
+
 (defun drover-claude-code-notice-hook-program ()
   "Return the hook program giving Claude Code its notices, or nil when not found.
-etc/drover-notice-hook.mjs of drover's repository, found beside the
-source of this file: a package manager linking its files from a
-checkout leads there.  One copying them, as Elpaca does where links are
-not to be had, keeps the checkout in a directory beside its builds,
-sources/ or repos/, of the package's name."
-  (when-let* ((library (or (locate-library "drover-claude-code.el") (locate-library "drover-claude-code")))
-              (directory (file-name-directory (file-truename library))))
-    (let* ((name (file-name-nondirectory (directory-file-name directory)))
-           (builds (file-name-parent-directory directory))
-           (beside (and builds (file-name-parent-directory builds))))
-      (seq-find #'file-readable-p
-                (mapcar (lambda (checkout) (expand-file-name "etc/drover-notice-hook.mjs" checkout))
-                        (cons directory
-                              (and beside
-                                   (list (expand-file-name (concat "sources/" name) beside)
-                                         (expand-file-name (concat "repos/" name) beside)))))))))
+etc/drover-notice-hook.mjs of drover's repository (see
+`drover-command-program')."
+  (drover-command-program "drover-notice-hook.mjs"))
 
 (defun drover-claude-code-notice-hook-command ()
   "Return the command of the two hooks giving Claude Code its notices.

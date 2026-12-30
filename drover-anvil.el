@@ -487,6 +487,11 @@ its :finally run."
   (drover-anvil--settle id 'failed (drover-bound-line (format "%s" (or message "failed"))
                                                        drover-anvil--refusal-length)))
 
+(defun drover-anvil--fail-text (id message)
+  "Fail the job ID, telling MESSAGE, a text of several lines, its end if long."
+  (drover-anvil--settle id 'failed (drover-bound-text (string-trim (format "%s" message)) 400
+                                                       drover-anvil--refusal-length t)))
+
 (defun drover-anvil--refuse-job (id message)
   "Fail the job ID, logged as refused, telling MESSAGE."
   (drover-anvil--settle id 'failed (drover-bound-line message drover-anvil--refusal-length) "refused"))
@@ -3316,6 +3321,12 @@ waited for in Emacs."
 (declare-function drover-drafts-send "drover-drafts" (key number by callback))
 (declare-function drover-drafts-take-prompts "drover-drafts" (session))
 (declare-function drover-drafts-kind-label "drover-drafts" (kind))
+(declare-function drover-drafts-plan-p "drover-drafts" (draft))
+(declare-function drover-drafts--put "drover-drafts" (key number &rest properties))
+(autoload 'drover-drafts-terraform-check-to "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-origin "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-plan "drover-drafts-terraform")
+(defvar drover-drafts-terraform-plan-seconds)
 
 (defun drover-anvil--drafts-session ()
   "Return the session calling a tool of drafts, which keeps its drafts, or refuse.
@@ -3346,6 +3357,7 @@ first (see `drover-drafts-take-prompts')."
   (pcase value
     ((or "slack" 'slack) 'slack)
     ((or "email" 'email "mail") 'email)
+    ((or "terraform" 'terraform) (drover-anvil--refuse "drover-plan-create makes a plan of Terraform"))
     (_ (drover-anvil--refuse "kind must be slack or email"))))
 
 (defun drover-anvil--draft-to (kind fields)
@@ -3362,18 +3374,26 @@ FIELDS are the tool's arguments, as a plist."
     (error (drover-anvil--refuse "%s" (drover-error-message err)))))
 
 (defun drover-anvil--draft-paths (value)
-  "Return the paths VALUE, the tool's argument files, names, as a list.
+  "Return the paths VALUE, the tool's argument files, names, as a list."
+  (drover-anvil--strings value "files" "the paths of files"))
+
+(defun drover-anvil--strings (value name what)
+  "Return VALUE, the tool's argument NAME, an array of WHAT, as a list, or refuse.
 VALUE is an array of strings, a string holding one in JSON, as some
-clients send arrays, or one path; nil when not given."
-  (cond
-   ((null value) nil)
-   ((vectorp value) (append value nil))
-   ((and (stringp value) (string-match-p "\\`[ \t\r\n]*\\[" value))
-    (condition-case nil
-        (append (json-parse-string value :array-type 'array) nil)
-      (error (drover-anvil--refuse "files holds no JSON array of paths"))))
-   ((stringp value) (if (string-blank-p value) nil (list value)))
-   (t (drover-anvil--refuse "files must be an array of the paths of files"))))
+clients send arrays, or one string; nil when not given."
+  (let ((strings (cond
+                  ((null value) nil)
+                  ((vectorp value) (append value nil))
+                  ((proper-list-p value) value)
+                  ((and (stringp value) (string-match-p "\\`[ \t\r\n]*\\[" value))
+                   (condition-case nil
+                       (append (json-parse-string value :array-type 'array) nil)
+                     (error (drover-anvil--refuse "%s holds no JSON array of %s" name what))))
+                  ((stringp value) (if (string-blank-p value) nil (list value)))
+                  (t (drover-anvil--refuse "%s must be an array of %s" name what)))))
+    (unless (seq-every-p #'stringp strings)
+      (drover-anvil--refuse "%s must be an array of %s" name what))
+    strings))
 
 (defun drover-anvil--draft-files (session kind value host)
   "Return the files VALUE, the tool's argument files, names, or refuse.
@@ -3392,6 +3412,19 @@ For a draft of KIND of SESSION going from HOST, nil for this one; see
                             (size . ,(plist-get file :size))))
                         files))))
 
+(defconst drover-anvil--plan-length 60000
+  "Characters at most of a plan's text the tools answer with: its start.")
+
+(defun drover-anvil--draft-text-data (draft)
+  "Return the text of DRAFT as data the tools answer with.
+Of a plan longer than `drover-anvil--plan-length', the start, saying so."
+  (let ((text (plist-get draft :text)))
+    (if (and (drover-drafts-plan-p draft) (length> text drover-anvil--plan-length))
+        `((text . ,(substring text 0 drover-anvil--plan-length))
+          (text_cut . ,(format "the first %d characters of %d, which the user is shown whole"
+                               drover-anvil--plan-length (length text))))
+      `((text . ,text)))))
+
 (defun drover-anvil--draft-data (draft)
   "Return DRAFT as data the tools answer with."
   (let ((to (plist-get draft :to))
@@ -3404,10 +3437,18 @@ For a draft of KIND of SESSION going from HOST, nil for this one; see
                (pcase (plist-get draft :kind)
                  ('slack `((channel . ,(plist-get to :channel)) (thread_ts . ,(plist-get to :thread))
                            (link . ,(plist-get to :link))))
+                 ('terraform (cl-flet ((pairs (field)
+                                         (and (plist-get to field)
+                                              (vconcat (mapcar (lambda (pair) (concat (car pair) "=" (cdr pair)))
+                                                               (plist-get to field))))))
+                               `((directory . ,(plist-get to :directory)) (host . ,(plist-get to :host))
+                                 (arguments . ,(and (plist-get to :arguments) (vconcat (plist-get to :arguments))))
+                                 (environment . ,(pairs :environment)) (secrets . ,(pairs :secrets))
+                                 (terraform . ,(plist-get to :program)))))
                  (_ `((to . ,(plist-get to :to)) (cc . ,(plist-get to :cc)) (bcc . ,(plist-get to :bcc))
                       (subject . ,(plist-get to :subject)) (reply_to . ,(plist-get to :reply))
                       (from . ,(plist-get to :from)))))))
-       (text . ,(plist-get draft :text))
+       ,@(drover-anvil--draft-text-data draft)
        (files . ,(drover-anvil--draft-files-data (plist-get draft :files)))
        (revision . ,(plist-get draft :revision))
        (edited_by_user . ,(if (eq (plist-get draft :by) 'user) t :json-false))
@@ -3415,6 +3456,8 @@ For a draft of KIND of SESSION going from HOST, nil for this one; see
                             (if (eq (plist-get draft :approval) 'prompt) "prompt" "user")))
        (sent_from . ,(plist-get draft :host))
        (link . ,(plist-get outcome :link))
+       (result . ,(and (drover-drafts-plan-p draft) (plist-get outcome :label)))
+       (log . ,(plist-get draft :report))
        (sent . ,(and (plist-get draft :sent) (drover-anvil--time (plist-get draft :sent))))
        (error . ,(plist-get draft :error))))))
 
@@ -3583,25 +3626,124 @@ MCP Parameters:
                        (format "#%d" number))
     (drover-anvil--json `((outcome . "discarded") ,@(drover-anvil--draft-data draft)))))
 
+(defconst drover-anvil--plan-shown-note
+  "Drover shows this plan to the user, who may approve it, apply it or discard it: write nothing of its text in your reply.  Apply it only once the user approved it, by drover-draft-send, which applies this very plan: it refuses a plan not approved."
+  "What drover-plan-create tells the agent of a plan.")
+
+(defun drover-anvil--tool-plan-create (directory &optional host arguments environment secrets terraform)
+  "Have Terraform plan the configuration of DIRECTORY, for the user to approve.
+Drover runs terraform plan on HOST with ARGUMENTS, ENVIRONMENT and
+SECRETS, keeps the plan it saves, numbers it and shows it to the user.
+TERRAFORM is the program run.
+
+MCP Parameters:
+  directory - The directory of the configuration, initialized already
+      (terraform init); absolute, of ~, or relative to the session's
+      directory, on another host absolute or of ~
+  host - The host to plan and apply on, as ssh takes it, such as
+      citadel; this host by default
+  arguments - (array) Arguments of the plan, such as
+      -target=nomad_job.dns, -replace=ADDRESS, -var=NAME=VALUE,
+      -var-file=PATH, -destroy or -refresh-only
+  environment - (array) Variables Terraform runs with, each NAME=VALUE,
+      such as TF_DATA_DIR=/tmp/data; no secret goes here, as the user is
+      shown them
+  secrets - (array) Variables Terraform runs with whose values are
+      secret, each NAME=ENTRY, ENTRY the entry of pass whose first line
+      is the value, such as TF_VAR_token=aiur/nomad/token: give every
+      one the providers need, as the apply reads them again
+  terraform - The program: terraform by default, tofu, or the absolute
+      path of one on that host"
+  (let* ((session (drover-anvil--drafts-session))
+         (source (drover-session-key session))
+         (to (condition-case err
+                 (drover-drafts-terraform-check-to
+                  (list :directory directory :host host :program terraform
+                        :arguments (drover-anvil--strings arguments "arguments" "arguments of a plan")
+                        :environment (drover-anvil--strings environment "environment" "NAME=VALUE")
+                        :secrets (drover-anvil--strings secrets "secrets" "NAME=ENTRY"))
+                  (drover-session-directory session))
+               (error (drover-anvil--refuse "%s" (drover-error-message err)))))
+         (id (drover-anvil--job "drover-plan-create" source source
+                                :seconds (+ 60 drover-drafts-terraform-plan-seconds))))
+    (drover-anvil--call
+     id #'drover-drafts-terraform-plan session to (drover-drafts-terraform-origin directory host)
+     (lambda (result)
+       (drover-with-reporting "Anvil plan"
+         (cond
+          ((plist-get result :failure) (drover-anvil--fail-text id (plist-get result :failure)))
+          ((plist-get result :unchanged)
+           (drover-anvil--refuse-job id "No changes: what is there already matches the configuration, so there is no plan to approve"))
+          (t (drover-anvil--done id `((outcome . "created")
+                                      ,@(drover-anvil--draft-data (plist-get result :draft))
+                                      (note . ,drover-anvil--plan-shown-note))))))))
+    (drover-anvil--answer id)))
+
+(defconst drover-anvil--apply-wait 900
+  "Seconds drover-draft-send waits for a plan to be applied.")
+
+(defun drover-anvil--apply-answer (session key number)
+  "Apply the plan NUMBER of KEY for SESSION's agent, and answer once it ended.
+One being applied already is waited for.  Past `drover-anvil--apply-wait'
+the answer tells it still is, and the session is told how it went."
+  (let* ((source (drover-session-key session))
+         (applying-p (lambda () (eq (plist-get (drover-drafts-get key number) :status) 'sending)))
+         (started (funcall applying-p))
+         (id (drover-anvil--job
+              "drover-draft-send" source source :seconds drover-anvil--apply-wait
+              :poll (lambda (id)
+                      (when (and started (not (funcall applying-p)))
+                        (let ((draft (drover-drafts-get key number)))
+                          (if (eq (plist-get draft :status) 'sent)
+                              (drover-anvil--done id `((outcome . "applied") ,@(drover-anvil--applied-data draft)))
+                            (drover-anvil--fail-text
+                             id (format "Plan #%d did not apply: %s%s" number (plist-get draft :error)
+                                        (if-let* ((report (plist-get draft :report)))
+                                            (concat "\n\nThe end of the log:\n" report)
+                                          "")))))))
+              :timeout (lambda (_id)
+                         `((outcome . "applying") (number . ,number)
+                           (note . "It is still being applied.  Drover tells you as it ends; drover-draft-send waits for it again")))
+              :finally (lambda (_id)
+                         (when (funcall applying-p)
+                           (drover-drafts--put key number :tell t))))))
+    (if started
+        (drover-drafts--put key number :tell nil)
+      (drover-anvil--call
+       id #'drover-drafts-send key number 'agent
+       (lambda (result)
+         (drover-with-reporting "Anvil plan"
+           (if-let* ((why (plist-get result :failure)))
+               (drover-anvil--refuse-job id why)
+             (setq started t))))))
+    (drover-anvil--answer id)))
+
+(defun drover-anvil--applied-data (draft)
+  "Return DRAFT, a plan applied, as data without its text, which the agent read."
+  (seq-remove (lambda (field) (memq (car-safe field) '(text text_cut))) (drover-anvil--draft-data draft)))
+
 (defun drover-anvil--tool-draft-send (number)
   "Send the caller's draft NUMBER, which the user approved, as it stands now.
 The text and where it goes are the draft's at this moment, the user's
-edits included.  A draft the user has not approved is refused.
+edits included.  A plan is applied, as the user read it, and answered
+once Terraform ended.  A draft the user has not approved is refused.
 
 MCP Parameters:
   number - The draft's number"
   (pcase-let* ((session (drover-anvil--drafts-session))
                (source (drover-session-key session))
-               (`(,key ,number ,_) (drover-anvil--draft-session-draft session number))
-               (id (drover-anvil--job "drover-draft-send" source source :seconds 120)))
-    (drover-anvil--call
-     id #'drover-drafts-send key number 'agent
-     (lambda (result)
-       (drover-with-reporting "Anvil draft"
-         (if-let* ((why (plist-get result :failure)))
-             (drover-anvil--refuse-job id why)
-           (drover-anvil--done id `((outcome . "sent") ,@(drover-anvil--draft-data result)))))))
-    (drover-anvil--answer id)))
+               (`(,key ,number ,draft) (drover-anvil--draft-session-draft session number)))
+    (if (drover-drafts-plan-p draft)
+        (drover-anvil--apply-answer session key number)
+      (let ((id (drover-anvil--job "drover-draft-send" source source :seconds 120)))
+        (drover-anvil--call
+         id #'drover-drafts-send key number 'agent
+         (lambda (result)
+           (drover-with-reporting "Anvil draft"
+             (if-let* ((why (plist-get result :failure)))
+                 (drover-anvil--refuse-job id why)
+               (drover-anvil--done id `((outcome . "sent") ,@(drover-anvil--draft-data result)))))))
+        (drover-anvil--answer id)))))
 
 ;;;; Jobs' answers
 
@@ -3680,21 +3822,24 @@ MCP Parameters:
     (drover-anvil--tool-draft-create
      :id "drover-draft-create"
      :description "Write a draft of a Slack message or an email, for the user to read, edit and approve: messages and the files they carry go through drafts alone, never sent or uploaded directly.  Drover numbers it (#1, #2, ...) and shows it to the user, who may edit it at any time: write nothing of its text in your reply.  Slack: give link (the permalink of the message to reply to in its thread, or the link of the channel, direct message or person), or channel and thread_ts.  Email: to, cc, bcc and subject, or reply_to (the Message-ID of the message to reply to all, in its thread).  files, paths of files of this host, go with it: Slack posts them in the message, under its text; an email attaches them.  The user sees each file named, with its size, and may remove one.  The user may change its text or where it goes, approves it in Emacs or on the phone, or by a prompt whose first line begins with send #3, or sends it, which tells you as a notice; send it yourself only once approved, by drover-draft-send.")
+    (drover-anvil--tool-plan-create
+     :id "drover-plan-create"
+     :description "Plan a change of infrastructure with Terraform, for the user to approve: terraform apply and terraform destroy go through a plan the user approved alone, never run directly.  Drover runs terraform plan in directory, on this host or on another (host, over ssh), with arguments such as -target=nomad_job.dns, environment variables, and secrets read from pass by entry.  It keeps the saved plan, numbers it as a draft (#3) and shows it to the user whole, with what it destroys and the commands its provisioners run: write nothing of its text in your reply.  The user approves it in Emacs or on the phone, or by a prompt whose first line begins with apply #3, or applies it, which tells you as a notice; apply it yourself only once approved, by drover-draft-send, which applies that very plan.  Refused when nothing would change.  A plan never changes and is applied once: when it is stale, failed to apply, or the configuration changed since, make another; discard with drover-draft-discard one you replace.  To destroy, give -destroy.  Run terraform init, validate and a plan of your own to look at, as you like.")
     (drover-anvil--tool-draft-update
      :id "drover-draft-update"
      :description "Change a draft of the caller's session: its text, whole, where it goes, or its files, whole.  Drover shows it to the user again.  A draft the user approved, sent or discarded is locked; one the user is editing, or changed since you last read it, is refused, the refusal telling its text and files as they are: change those.")
     (drover-anvil--tool-draft-get
      :id "drover-draft-get" :read-only t
-     :description "Return a draft of the caller's session as it stands, the user's edits included: its number, kind, status (draft, approved, sending, sent, discarded), where it goes, text, files, who approved it, and once sent its link.")
+     :description "Return a draft of the caller's session as it stands, the user's edits included: its number, kind, status (draft, approved, sending, sent, failed, discarded), where it goes, text, files, who approved it, and once sent its link.  Of a plan of Terraform: where it is made and applied, its text, and once applied (sent) or failed, the result and the end of the log.")
     (drover-anvil--tool-draft-list
      :id "drover-draft-list" :read-only t
      :description "Return the drafts of the caller's session, oldest first, as they stand, the user's edits included.")
     (drover-anvil--tool-draft-send
      :id "drover-draft-send"
-     :description "Send a draft of the caller's session that the user approved, as it stands now, the user's edits included, its files with it, and return its link (a Slack permalink, or an email's mu4e:msgid: link).  A draft the user has not approved is refused: the user approves it in Emacs or on the phone, or by a prompt whose first line begins with that, such as send #3 or send #3, and tell me once it went, or send or go ahead when one draft waits; a first line asking for a change or setting a condition, such as send #3, but shorter, approves nothing.  A file changed since it was attached stops it: tell the user, who removes it, or withdraws the approval for you to attach it again.")
+     :description "Send a draft of the caller's session that the user approved, as it stands now, the user's edits included, its files with it, and return its link (a Slack permalink, or an email's mu4e:msgid: link).  A draft the user has not approved is refused: the user approves it in Emacs or on the phone, or by a prompt whose first line begins with that, such as send #3 or send #3, and tell me once it went, or send or go ahead when one draft waits; a first line asking for a change or setting a condition, such as send #3, but shorter, approves nothing.  A file changed since it was attached stops it: tell the user, who removes it, or withdraws the approval for you to attach it again.  A plan made by drover-plan-create is applied: once, exactly as the user read it, approved by apply #3 rather than send #3.  The answer comes once Terraform ended, with the end of its log.")
     (drover-anvil--tool-draft-discard
      :id "drover-draft-discard"
-     :description "Discard a draft of the caller's session that should not go.")
+     :description "Discard a draft of the caller's session that should not go, or a plan of Terraform that should not be applied.")
     (drover-anvil--tool-job
      :id "drover-job" :read-only t
      :description "Return the answer of a job another drover tool answered with, for clients that cannot wait for answers."))

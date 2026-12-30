@@ -519,6 +519,16 @@ drover-conversation-test-follow
 drover-conversation-test-long-lines
 drover-conversation-test-not-ascii
 drover-conversation-test-unread
+drover-drafts-terraform-test-agent-applies
+drover-drafts-terraform-test-configuration-unread
+drover-drafts-terraform-test-host-lost
+drover-drafts-terraform-test-modules
+drover-drafts-terraform-test-never-changed
+drover-drafts-terraform-test-no-plan
+drover-drafts-terraform-test-provisioners
+drover-drafts-terraform-test-travels
+drover-drafts-terraform-test-user-applies
+drover-drafts-terraform-test-where
 drover-drafts-test-agent-changes
 drover-drafts-test-agent-sends-what-was-approved
 drover-drafts-test-approved-by-prompt
@@ -531,6 +541,7 @@ drover-drafts-test-edit-recipients
 drover-drafts-test-email-message-id-sent
 drover-drafts-test-email-new
 drover-drafts-test-email-reply
+drover-drafts-test-prompt-by-kind
 drover-drafts-test-prompt-counts-once
 drover-drafts-test-prompt-grammar
 drover-drafts-test-prompt-nearly
@@ -1104,6 +1115,7 @@ drover-opencode-test-open
 drover-opencode-test-open-fetches-unopened-session
 drover-opencode-test-open-shows-from-the-asking-window
 drover-opencode-test-pending-prompts
+drover-opencode-test-plans-shown
 drover-opencode-test-precedence
 drover-opencode-test-prefetch
 drover-opencode-test-preview

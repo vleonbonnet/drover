@@ -120,6 +120,8 @@
 (declare-function drover-remote-drafts-answer "drover-remote-drafts" (state peer connection message reply))
 (declare-function drover-remote-drafts-on-message "drover-remote-drafts" (peer message))
 (declare-function drover-remote-drafts-follow "drover-remote-drafts" (peer))
+(declare-function drover-drafts-prompt-groups "drover-drafts" (done which))
+(declare-function drover-drafts-nearly-lines "drover-drafts" (done &optional title))
 (declare-function drover-remote-budget-answer "drover-remote-budget" (connection message reply))
 (declare-function drover-remote-budget-on-message "drover-remote-budget" (peer message))
 (declare-function drover-remote-budget-follow "drover-remote-budget" (peer))
@@ -558,9 +560,10 @@ draft it sends from here, or has a peer send, carries its files' bytes
 `send' with :user true) counts as the user's here, as if typed here:
 it approves the drafts its first line names, and the answer tells, by
 session, those it approved and those it named saying more (:data, of
-:approved and :nearly); \"draft-to\": it changes where a draft goes
-for the peer's user (`drafts-act' `edit-to'); \"budgets\": it tells the
-spend caps it owns, read from its sources, and the thresholds it told
+:approved and :nearly, and of :plans, those of them that are plans);
+\"draft-to\": it changes where a draft goes for the peer's user
+\(`drafts-act' `edit-to'); \"budgets\": it tells
+the spend caps it owns, read from its sources, and the thresholds it told
 the user of, followed as they change (request and message `budgets',
 see drover-remote-budget.el); \"model-ids\": each model it tells
 \(requests `catalogs' and `opts') carries the identity it shares with
@@ -3592,17 +3595,13 @@ drafts it approved, and those it named asking for more, which it did not."
                 (let ((given (plist-get value field)))
                   (and (vectorp given)
                        (seq-take (seq-filter #'natnump (append given nil)) 16)))))
-      (let ((approved (numbers :approved))
-            (nearly (numbers :nearly))
-            (named (lambda (numbers)
-                     (format "Draft%s %s" (if (cdr numbers) "s" "")
-                             (mapconcat (lambda (number) (format "#%d" number)) numbers " and ")))))
-        (when approved
-          (drover-message "%s of %s approved" (funcall named approved) title))
-        (when nearly
-          (drover-message "%s of %s not approved: its first line asks for more than sending %s; put send %s alone on it"
-                          (funcall named nearly) title (if (cdr nearly) "them" "it")
-                          (mapconcat (lambda (number) (format "#%d" number)) nearly " and ")))))))
+      (require 'drover-drafts)
+      (let ((done (list :approved (numbers :approved) :nearly (numbers :nearly) :plans (numbers :plans))))
+        (pcase-dolist (`(,noun . ,numbers) (drover-drafts-prompt-groups done :approved))
+          (drover-message "%s%s %s of %s approved" noun (if (cdr numbers) "s" "")
+                          (mapconcat (lambda (number) (format "#%d" number)) numbers " and ") title))
+        (dolist (line (drover-drafts-nearly-lines done title))
+          (drover-message "%s" line))))))
 
 ;;;;; Files a prompt carries
 
@@ -4656,11 +4655,13 @@ as the drafts it approved, goes back to the peer as the session's data."
 (defun drover-remote--user-prompt-data (done)
   "Return what a prompt of the peer's user did here, DONE, as it travels, or nil.
 DONE is as `drover-note-user-prompt' returns it: the drafts the prompt
-approved and those it named without approving them, by number."
+approved and those it named without approving them, by number, and
+which of them are plans."
   (let ((approved (plist-get done :approved))
         (nearly (plist-get done :nearly)))
     (when (or approved nearly)
-      (list :approved (vconcat approved) :nearly (vconcat nearly)))))
+      (append (list :approved (vconcat approved) :nearly (vconcat nearly))
+              (and (plist-get done :plans) (list :plans (vconcat (plist-get done :plans))))))))
 
 (defun drover-remote--run (state)
   "Perform for a slice the actions of STATE's tasks, and come back for the rest.

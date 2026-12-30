@@ -126,7 +126,7 @@
 (defvar drover-owners-bot-agents)
 (declare-function drover-summary-mode "drover-summary" (&optional arg))
 (declare-function drover-items-set "drover-items" (session items))
-(declare-function drover-drafts-create "drover-drafts" (session kind to text &optional files))
+(declare-function drover-drafts-create "drover-drafts" (session kind to text &optional files plan origin))
 (declare-function drover-drafts-check-files "drover-drafts" (kind paths &optional directory host))
 (declare-function drover-drafts-check-to "drover-drafts" (kind given))
 (declare-function drover-drafts--key "drover-drafts" (session))
@@ -809,7 +809,8 @@ Each a vector of [NAME CONTENT], as the sender found them.")
 (defun drover-remote-agent--drafts-sender ()
   "Have the agent send its drafts, and those of its peers, through a test sender.
 It keeps what it sent, the files read as it sends, and answers a link
-of its own: a Slack permalink, or an email's mu4e link."
+of its own: a Slack permalink, or an email's mu4e link.  A plan it
+applies a second after, or fails to when its text says so."
   (cl-flet ((sender (link)
               (lambda (draft callback)
                 (push (plist-get draft :text) drover-remote-agent--drafts-sent)
@@ -823,7 +824,15 @@ of its own: a Slack permalink, or an email's mu4e link."
                 (funcall callback (list :link (format link (length drover-remote-agent--drafts-sent)))))))
     (setopt drover-drafts-senders
             (list (cons 'slack (sender "https://agent.slack.com/archives/C1/p%d"))
-                  (cons 'email (sender "mu4e:msgid:%d@agent.example"))))))
+                  (cons 'email (sender "mu4e:msgid:%d@agent.example"))
+                  (cons 'terraform
+                        (lambda (draft callback)
+                          (push (plist-get draft :text) drover-remote-agent--drafts-sent)
+                          (push [] drover-remote-agent--drafts-files)
+                          (run-at-time 1 nil callback
+                                       (if (string-search "stale" (plist-get draft :text))
+                                           (list :failure "Error: Saved plan is stale" :spent t)
+                                         (list :label "Apply complete! Resources: 1 added, 0 changed, 0 destroyed.")))))))))
 
 ;;;; Updating drover in place
 
@@ -1182,6 +1191,21 @@ be, :live, those live, and :sentinels, the timers of
                                            (plist-get args :text)
                                            (and (plist-get args :files)
                                                 (drover-drafts-check-files kind (append (plist-get args :files) nil))))))
+         (funcall reply (list :n (plist-get draft :id)))))
+      ("plan-create"
+       ;; A plan of Terraform of session ID, of TEXT, made in DIRECTORY
+       ;; of HOST, given ARGUMENTS and a secret of pass, as the tool
+       ;; drover-plan-create keeps one.  Applied by the test sender.
+       (require 'drover-drafts)
+       (drover-remote-agent--drafts-sender)
+       (drover-changed-now)
+       (let ((draft (drover-drafts-create (drover-index-session (cons 'fake (plist-get args :id)))
+                                          'terraform
+                                          (list :directory (plist-get args :directory) :host (plist-get args :host)
+                                                :program "terraform" :arguments (append (plist-get args :arguments) nil)
+                                                :environment '(("TF_DATA_DIR" . "/tmp/data"))
+                                                :secrets '(("TOKEN" . "agent/token")))
+                                          (plist-get args :text) nil '(:run "r1" :digest "d1"))))
          (funcall reply (list :n (plist-get draft :id)))))
       ("draft-files"
        ;; The paths of the files the draft N of session ID carries.

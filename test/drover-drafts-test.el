@@ -216,7 +216,44 @@ me's conversation is conv-me; other is a session drover knows."
   (should-not (drover-drafts-prompt-approves "sending it later"))
   (should-not (drover-drafts-prompt-approves "don't send"))
   ;; Go ahead says no send: more after it approves nothing.
-  (should-not (drover-drafts-prompt-approves "go ahead and run the tests")))
+  (should-not (drover-drafts-prompt-approves "go ahead and run the tests"))
+  ;; A plan is applied.
+  (should (equal (drover-drafts-prompt-approves "Apply #3") '(3)))
+  (should (equal (drover-drafts-prompt-approves "apply plan #3, then tell me") '(3)))
+  (should (equal (drover-drafts-prompt-approves "apply #3 and #4 now") '(3 4)))
+  (should (eq (drover-drafts-prompt-approves "apply it") 'one))
+  (should (eq (drover-drafts-prompt-approves "apply the plan") 'one))
+  (should (equal (drover-drafts-prompt-nearly "apply #3, but only the DNS") '(3)))
+  (should-not (drover-drafts-prompt-approves "apply the patch"))
+  (should-not (drover-drafts-prompt-approves "applying it"))
+  (should-not (drover-drafts-prompt-approves "send the plan")))
+
+(ert-deftest drover-drafts-test-prompt-by-kind ()
+  "Apply approves a plan and send a message, never the other; go ahead approves no plan."
+  (drover-drafts-test-with
+    (let* ((key (drover-drafts-test-me))
+           (session (drover-index-session '(fake . "me")))
+           (told nil)
+           (plan (lambda ()
+                   (drover-drafts-create session 'terraform '(:directory "/srv/dns" :host "citadel" :program "terraform")
+                                         "Plan: 1 to add, 0 to change, 0 to destroy.\n\nMore" nil '(:run "a1" :digest "d"))))
+           (say (lambda (text) (drover-note-user-prompt key text (+ (float-time) 1)))))
+      (cl-letf (((symbol-function 'drover-message)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) told))))
+        (funcall plan)
+        (should-not (funcall say "go ahead"))
+        (should-not (funcall say "send"))
+        ;; A message waits too: each word names the one of its kind, go ahead none.
+        (drover-drafts-test-create)
+        (should-not (funcall say "go ahead"))
+        (should (equal (funcall say "send #1 and #2") '(:approved (2) :nearly (1) :plans (1))))
+        (should (equal told '("Plan #1 not approved: put apply #1 alone on the first line of your prompt")))
+        (should (equal (funcall say "apply it") '(:approved (1) :nearly nil :plans (1))))
+        (drover-drafts-test-create)
+        (should (equal (funcall say "apply #3") '(:approved nil :nearly (3))))
+        (should (string-prefix-p "Draft #3 not approved" (car told)))
+        (should (equal (drover-drafts-prompt-groups '(:approved (1 2) :plans (1)) :approved)
+                       '(("Draft" 2) ("Plan" 1))))))))
 
 (ert-deftest drover-drafts-test-approved-by-prompt ()
   "The user's prompt approves the drafts it names; what drover submits for an agent does not."

@@ -136,6 +136,43 @@ line asking for a change is told here, approving nothing."
                  20))
         (should (equal (nth 1 (cadr (drover-remote-drafts-test-there))) "draft"))))))
 
+(ert-deftest drover-remote-drafts-test-plan-applied-here ()
+  "A plan of another host's session shows whole here, and is applied there: by a prompt naming it, or at once."
+  (drover-remote-drafts-test-with
+    (let ((text (concat "Plan: 1 to add, 0 to change, 0 to destroy.\n\n"
+                        (mapconcat (lambda (number) (format "  + line %d" number)) (number-sequence 1 6000) "\n")))
+          (status (lambda (number) (plist-get (drover-drafts-get drover-remote-drafts-test-key number) :status)))
+          (told nil))
+      (drover-remote-test-command "plan-create" :id "s0" :directory "/srv/dns" :host "citadel" :arguments ["-destroy"] :text text)
+      (drover-remote-test-command "plan-create" :id "s0" :directory "/srv/dns" :text "Plan: stale")
+      (drover-remote-drafts-read-key drover-remote-drafts-test-key)
+      (should (drover-remote-test-wait (lambda () (drover-drafts-get drover-remote-drafts-test-key 2))))
+      (let ((plan (drover-drafts-get drover-remote-drafts-test-key 1)))
+        (should (equal (plist-get plan :text) text))
+        (should (equal (drover-drafts-to-text plan) "citadel:/srv/dns -destroy"))
+        (should (equal (drover-drafts-variables-text plan) "TF_DATA_DIR=/tmp/data, TOKEN from pass agent/token")))
+      ;; Not to edit, here as there.
+      (should (plist-get (drover-remote-drafts-test-act "edit" '(:text "Plan: 0")) :failure))
+      (cl-letf (((symbol-function 'drover-message)
+                 (lambda (format-string &rest arguments) (push (apply #'format format-string arguments) told))))
+        (let ((drover-sending-user-prompt t)
+              (session (drover-remote-test-session "s0")))
+          (drover-backend-call session :send "send #1" nil)
+          (should (drover-remote-test-wait
+                   (lambda () (seq-some (lambda (line) (string-match-p "\\`Plan #1 of .* not approved: put apply #1 alone" line)) told)) 20))
+          (drover-backend-call session :send "apply #1" nil)
+          (should (drover-remote-test-wait
+                   (lambda () (seq-some (lambda (line) (string-match-p "\\`Plan #1 of .* approved\\'" line)) told)) 20))))
+      ;; Answered as its apply starts, its end told by the list.
+      (should (eq (plist-get (drover-remote-drafts-test-act "send") :status) 'sending))
+      (should (drover-remote-test-wait (lambda () (eq (funcall status 1) 'sent)) 20))
+      (should (string-prefix-p "Apply complete!" (plist-get (plist-get (drover-drafts-get drover-remote-drafts-test-key 1) :outcome) :label)))
+      ;; One whose apply fails is spent.
+      (drover-drafts-act drover-remote-drafts-test-key 2 "send" nil #'ignore)
+      (should (drover-remote-test-wait (lambda () (eq (funcall status 2) 'failed)) 20))
+      (should (equal (plist-get (drover-drafts-get drover-remote-drafts-test-key 2) :error) "Error: Saved plan is stale"))
+      (should (equal (plist-get (drover-remote-test-command "drafts-sent") :sent) (vector text "Plan: stale"))))))
+
 (ert-deftest drover-remote-drafts-test-recipients-changed-here ()
   "The user here changes where a draft of another host's session goes; the agent there is told."
   (drover-remote-drafts-test-with

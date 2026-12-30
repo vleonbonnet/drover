@@ -894,6 +894,38 @@ A draft may carry files of the session's host, which the agent names with =files
 
 A reply by email goes to all the recipients of the message it replies to, in its thread, from the mu4e context that message came to, which is restored afterwards; its outcome is the message's =mu4e:msgid:= link.  The drafts of a session of another host are read and acted on there, and a draft goes from the host its kind goes from (see [[*Other hosts][Other hosts]]): its files travel with it, read where the draft was written, and are deleted on the sending host once it went.
 
+* Plans of Terraform
+
+An agent does not run =terraform apply=.  It asks drover for a plan with the tool =drover-plan-create= (see [[*Agents][Agents]]), and drover shows you the plan as a draft: =Plan #3=.  Drover runs =terraform plan= in the directory the agent names, on this host or on another through ssh, and keeps the plan file there.  Once you approve the plan, drover applies that file and nothing else.
+
+You read the plan where drafts show (see [[*Drafts of messages][Drafts of messages]]).  Drover never cuts it.  Its first lines count the changes, name what the plan destroys, and name the resources whose provisioners run commands.  The text of those commands follows the plan, because Terraform leaves it out.  Drover cannot tell what such a command does, for example what an Ansible playbook changes.
+
+| To                                | Do                                                                                          |
+|-----------------------------------+---------------------------------------------------------------------------------------------|
+| read it in a buffer of its own    | =C-c '= on the plan, or =RET= on its row in the side list                                   |
+| apply it now                      | =C-c C-c=; drover asks you to confirm                                                       |
+| approve it for the agent to apply | =C-c C-a=, or a prompt whose first line begins with =apply #3=, =apply it= or =apply the plan= |
+| discard it                        | =C-c C-k=                                                                                   |
+
+=send #3= and =go ahead= do not approve a plan.  The other rules of prompts that approve drafts hold: =apply #3, but not the DNS= approves nothing.
+
+- Nobody edits a plan.  To change it, the agent makes another one.
+- A plan is applied once, however the apply ends.  After a failure, the agent makes another plan.
+- Terraform refuses a plan when the state changed after it was made.  Drover refuses one whose file changed.
+- The apply does not stop when Emacs stops or the connection to its host drops.  Drover follows it again when it can, then tells the session how it ended.
+
+WARNING: A plan file can hold secrets in clear text.  Only your user can read it, in =~/.local/state/drover/terraform/= of its host.  Drover deletes it after the apply, when you discard the plan, and after =drover-drafts-terraform-kept-days= days without a decision.  When the host cannot be reached, the file stays until the next plan made there at least a day later.
+
+The agent names the secrets a plan needs by their entries in =pass=, never by value.  The shell that runs Terraform reads them as it plans, and again as it applies.  The plan shows you which entries it read.
+
+| Option                                 | What it does                                                       |
+|----------------------------------------+--------------------------------------------------------------------|
+| =drover-drafts-terraform-kept-days=    | days a plan waits for you before drover discards it, 7 by default  |
+| =drover-drafts-terraform-plan-seconds= | seconds Terraform may take to plan, 900 by default                 |
+| =drover-drafts-terraform-watch-hours=  | hours drover asks a host it cannot reach how an apply ended there  |
+
+Both hosts need a POSIX shell and =tar=, and the host of the plan needs Terraform or OpenTofu.  Deny =terraform apply= and =terraform destroy= in the permissions of your harness, so that agents use the tool.
+
 * The items of a session
 
 A long session collects items: actions, decisions, follow-ups.  Its agent gives their list to drover with the tool =drover-session-items-set= (see [[*Agents][Agents]]), instead of printing it in the conversation, where a compaction can lose it.  Drover keeps the list of each conversation in =items.eld= of =drover-state-directory=.  It writes the file as the list changes, so the list survives a restart or a crash of Emacs.  A list holds every item its agent gives, however many: nothing counts the items of a list, and no item makes room for another.  Drover bounds each text only: a title to 200 characters, a next step to 300, a note to 20 lines and 2000 characters, a link to 1000.
@@ -1110,14 +1142,14 @@ In a Claude Code terminal, a hook shows the table (see [[*The items hook of Clau
 
 *** The drafts hook of Claude Code
 
-The hook program =etc/drover-drafts-hook.mjs= prints a draft an agent wrote in a Claude Code terminal, with how to act on it in Emacs, and needs Node.js alone.  The notice hook (see [[*Notices][Notices]]) writes down the prompts typed there that approve drafts, for drover to read.
+The hook program =etc/drover-drafts-hook.mjs= prints a draft an agent wrote, or a plan of Terraform it made, in a Claude Code terminal, with how to act on it in Emacs, and needs Node.js alone.  The notice hook (see [[*Notices][Notices]]) writes down the prompts typed there that approve drafts, for drover to read.
 
 #+begin_src json
 {
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "mcp__anvil-tools__drover-draft-create|mcp__anvil-tools__drover-draft-update",
+        "matcher": "mcp__anvil-tools__drover-draft-create|mcp__anvil-tools__drover-draft-update|mcp__anvil-tools__drover-plan-create",
         "hooks": [{"type": "command", "command": "node ~/.emacs.d/elpaca/sources/drover/etc/drover-drafts-hook.mjs", "timeout": 10}]
       }
     ]
@@ -1772,9 +1804,10 @@ Each dial runs SSH to Aiur's host, reads spyglass's registration file there, and
 | =drover-session-items-set= | Keeps the list of a session's items (=items=), the caller's by default (=key=); returns the list as kept, and =show=, whether drover shows it in the session's view (see below).  =review= is accepted and ignored |
 | =drover-session-items=     | Returns a session's list (=key=, the caller's by default): each item's number, title, status, link, next step, note, heading, sessions and where you said it goes |
 | =drover-draft-create=      | Writes a draft of a Slack message or an email for the caller's session, numbered by drover, which shows it to you (see [[*Drafts of messages][Drafts of messages]]) |
+| =drover-plan-create=       | Has Terraform plan a =directory=, on a =host=, with =arguments=, =environment= and =secrets= of =pass=, and shows you the plan to approve (see [[*Plans of Terraform][Plans of Terraform]]) |
 | =drover-draft-update=      | Changes a draft's text or where it goes; refused once you approved it, while you edit it, or when you changed it since the agent read it   |
 | =drover-draft-get=, =-list= | Return the caller's drafts as they stand, your edits included                                                                                 |
-| =drover-draft-send=        | Sends a draft you approved, as it stands; returns its link, a Slack permalink or a =mu4e:msgid:= link                                       |
+| =drover-draft-send=        | Sends a draft you approved, as it stands; returns its link, a Slack permalink or a =mu4e:msgid:= link; applies a plan you approved, and returns the end of its log |
 | =drover-draft-discard=     | Discards a draft that should not go                                                                                                          |
 | =drover-job=               | Returns the answer of a job a tool answered with, for clients that cannot wait                                                                 |
 

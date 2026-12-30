@@ -2,8 +2,9 @@
 // drover's drafts hook for Claude Code.
 //
 // A session's agent writes a draft of a message with the tools
-// drover-draft-create and drover-draft-update, and writes nothing of
-// its text after: drover shows the draft.  A terminal of Claude Code
+// drover-draft-create and drover-draft-update, or has Terraform plan
+// with drover-plan-create, and writes nothing of its text after: drover
+// shows the draft.  A terminal of Claude Code
 // shows only what Claude Code prints, so this program, installed for
 // the event PostToolUse of those tools, takes the draft out of the
 // tool's response and returns it as the hook's systemMessage, which
@@ -11,7 +12,7 @@
 // edit, approve or send it in Emacs.
 //
 // Usage, in Claude Code's settings, for PostToolUse, with the matcher
-// mcp__anvil-tools__drover-draft-create|mcp__anvil-tools__drover-draft-update:
+// mcp__anvil-tools__drover-draft-create|mcp__anvil-tools__drover-draft-update|mcp__anvil-tools__drover-plan-create:
 //
 //   node /path/to/drover-drafts-hook.mjs
 //
@@ -25,7 +26,7 @@
 import fs from 'node:fs';
 
 // The tools whose response holds a draft, whatever their MCP server is named.
-const TOOL = /(?:^|__|[._-])drover-draft-(?:create|update)$/;
+const TOOL = /(?:^|__|[._-])drover-(?:draft-(?:create|update)|plan-create)$/;
 
 // Characters at most of the message: Claude Code shows it whole.
 const LIMIT = 20000;
@@ -71,10 +72,16 @@ export function findDraft(value, depth = 0) {
   return null;
 }
 
+// Return VALUE when it is an array, of its strings, else none.
+function list(value) {
+  return Array.isArray(value) ? value.filter((each) => typeof each === 'string') : [];
+}
+
 // Return where DRAFT goes, a line.
 function where(draft) {
   const to = draft.to && typeof draft.to === 'object' ? draft.to : {};
   if (draft.kind === 'slack') return `Slack, ${to.link || to.channel || '?'}${to.thread_ts && !to.link ? ' (thread)' : ''}`;
+  if (draft.kind === 'terraform') return `Terraform, ${to.host ? `${to.host}:` : ''}${to.directory || '?'}${list(to.arguments).map((each) => ` ${each}`).join('')}`;
   const parts = [];
   if (to.reply_to) parts.push('reply to all');
   if (to.to) parts.push(`to ${to.to}`);
@@ -103,8 +110,26 @@ function fileLines(draft) {
     .map((file) => `  + ${file.name} (${sizeText(file.size)})${typeof file.path === 'string' ? `, ${file.path}` : ''}`);
 }
 
+// Return the message showing DRAFT, a plan of Terraform.  Cut, it says
+// so: the user approves a plan read whole.
+function planMessage(draft) {
+  const to = draft.to && typeof draft.to === 'object' ? draft.to : {};
+  const variables = [...list(to.environment), ...list(to.secrets).map((each) => each.replace('=', ' from pass '))];
+  const head = [
+    `drover keeps plan #${draft.number} · ${where(draft)}:`,
+    ...(variables.length > 0 ? [`With ${variables.join(', ')}`] : []),
+    `In Emacs, * shows it in drover's side list: RET shows it whole, C-c C-c applies it, C-c C-a approves it, C-c C-k discards it; the phone shows it too; or begin a prompt with apply #${draft.number}.`,
+    '',
+  ].join('\n');
+  const text = draft.text.split(/\r?\n/).map((line) => `  ${line}`).join('\n');
+  const room = LIMIT - head.length;
+  if (text.length <= room && draft.text_cut === undefined) return `${head}\n${text}`;
+  return `${head}\nThis is not the whole plan: read it in Emacs or on the phone before you approve it.\n\n${text.slice(0, room - 100)}…`;
+}
+
 // Return the message showing DRAFT.
 export function message(draft) {
+  if (draft.kind === 'terraform') return planMessage(draft);
   const lines = [`drover keeps draft #${draft.number} · ${where(draft)}:`, ''];
   for (const line of draft.text.split(/\r?\n/)) lines.push(`  ${line}`);
   const files = fileLines(draft);

@@ -261,7 +261,7 @@ SESSION is the tests' by default.  Return the file."
 Drover decides what it approves, as it does of a prompt typed anywhere."
   (drover-notice-hook-test-with
     (dolist (prompt '("send #3\nand thanks" "Write it shorter" "go ahead" "send #4, and tell me once it went"
-                      "sending it later"))
+                      "sending it later" "Apply #5"))
       (should (equal (car (drover-notice-hook-test-run
                            (drover-notice-hook-test-input "UserPromptSubmit" (cons 'prompt prompt))
                            directory))
@@ -272,7 +272,7 @@ Drover decides what it approves, as it does of a prompt typed anywhere."
            (lines (with-temp-buffer (insert-file-contents file) (split-string (buffer-string) "\n" t)))
            (entries (mapcar (lambda (line) (json-parse-string line :object-type 'plist)) lines)))
       (should (equal (mapcar (lambda (entry) (plist-get entry :prompt)) entries)
-                     '("send #3" "go ahead" "send #4, and tell me once it went")))
+                     '("send #3" "go ahead" "send #4, and tell me once it went" "Apply #5")))
       (should (seq-every-p (lambda (entry) (> (plist-get entry :at) 1.7e9)) entries))
       ;; Beside the notices, where drover reads them.
       (let ((drover-state-directory directory))
@@ -320,6 +320,25 @@ Drover decides what it approves, as it does of a prompt typed anywhere."
         (should (string-search "With 2 files:\n  + notes.txt (1.2 KiB), /tmp/a/notes.txt\n  + shot.png (12 B), /tmp/a/shot.png\n"
                                message))
         (should (string-search "C-c C-d removes a file" message)))
+      ;; A plan of Terraform, one longer than the terminal shows saying so first.
+      (cl-flet ((plan (text)
+                  (plist-get
+                   (json-parse-string
+                    (cdr (drover-notice-hook-test-run
+                          (drover-notice-hook-test-input
+                           "PostToolUse" '(tool_name . "mcp__anvil-tools__drover-plan-create")
+                           (cons 'tool_response
+                                 (json-serialize `((number . 5) (kind . "terraform") (text . ,text)
+                                                   (to . ((directory . "/srv/dns") (host . "citadel")
+                                                          (arguments . ["-destroy"]) (secrets . ["TOKEN=aiur/token"])))))))))
+                    :object-type 'plist)
+                   :systemMessage)))
+        (let ((shown (plan "Plan: 1 to add\n\n  + it")))
+          (should (string-prefix-p "drover keeps plan #5 · Terraform, citadel:/srv/dns -destroy:\nWith TOKEN from pass aiur/token\n" shown))
+          (should (string-search "apply #5" shown))
+          (should (string-search "\n  Plan: 1 to add\n  \n    + it" shown))
+          (should-not (string-search "not the whole plan" shown)))
+        (should (string-search "This is not the whole plan" (plan (make-string 30000 ?+)))))
       ;; Not for another tool, nor a subagent's call.
       (should (equal (cdr (drover-notice-hook-test-run
                            (cons '(agent_id . "a1") input)))

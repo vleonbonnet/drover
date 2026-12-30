@@ -3571,7 +3571,9 @@ the keys of `drover-opencode-items-mode', in every session buffer."
 ;; code mode program reports neither its output nor its draft's number:
 ;; a call of drover-draft-update names its draft, and one of
 ;; drover-draft-create is the draft created of its text (its :origin),
-;; the Nth such call the Nth such draft.  Keys on the draft act on it
+;; the last such call the last such draft, and so on back.  A plan of
+;; Terraform, made by drover-plan-create, shows likewise, by where it was
+;; made, to read alone.  Keys on the draft act on it
 ;; (`drover-opencode-drafts-mode').
 
 (declare-function drover-drafts--key "drover-drafts" (session))
@@ -3590,6 +3592,11 @@ the keys of `drover-opencode-items-mode', in every session buffer."
 (declare-function drover-drafts-edit-recipients "drover-drafts" ())
 (declare-function drover-drafts-file-lines "drover-drafts" (draft))
 (declare-function drover-drafts-edit "drover-drafts" ())
+(declare-function drover-drafts-plan-p "drover-drafts" (draft))
+(declare-function drover-drafts-name "drover-drafts" (draft))
+(declare-function drover-drafts-variables-text "drover-drafts" (draft))
+(autoload 'drover-drafts-terraform-origin "drover-drafts-terraform")
+(autoload 'drover-drafts-terraform-fontify "drover-drafts-terraform")
 (declare-function drover-remote-drafts-want "drover-remote-drafts" (key))
 (declare-function opencode-editable "opencode-render" (text &rest properties))
 (declare-function opencode-editable-find "opencode-render" (id))
@@ -3599,10 +3606,11 @@ the keys of `drover-opencode-items-mode', in every session buffer."
 (defvar drover-opencode-drafts-mode-map)
 
 (defcustom drover-opencode-drafts-tools
-  '("anvil-tools_drover-draft-create" "anvil-tools_drover-draft-update")
+  '("anvil-tools_drover-draft-create" "anvil-tools_drover-draft-update" "anvil-tools_drover-plan-create")
   "The names OpenCode gives the tools writing drafts.
-Those of drover-draft-create and drover-draft-update.  The last call
-of a draft in a session's buffer shows the draft, for the user to edit
+Those of drover-draft-create, drover-draft-update and
+drover-plan-create, which makes a plan of Terraform.  The last call of a
+draft in a session's buffer shows the draft, for the user to edit
 \(see `drover-opencode--draft-result')."
   :type '(repeat string)
   :group 'drover)
@@ -3624,14 +3632,24 @@ of a draft in a session's buffer shows the draft, for the user to edit
   (let ((text (alist-get 'text input)))
     (and (stringp text) (not (string-blank-p text)) text)))
 
+(defun drover-opencode--draft-call-origin (tool input)
+  "Return the :origin of the draft a call of TOOL given INPUT made, or nil."
+  (if (string-suffix-p "-plan-create" tool)
+      (drover-drafts-terraform-origin (alist-get 'directory input) (alist-get 'host input))
+    (when-let* ((text (drover-opencode--draft-input-text input)))
+      (drover-drafts-origin text))))
+
 (defun drover-opencode--draft-calls (session)
   "Return the calls of drafts in this buffer, in order, as (KEY CHILD NUMBER).
 KEY and CHILD name a call as `opencode-tool-result-functions' gets it,
-NUMBER the draft of SESSION it wrote, or nil when none is known."
+NUMBER the draft of SESSION it wrote, or nil when none is known.  Of the
+calls that made drafts of one origin, the last made the last of those
+drafts, and so on back: drover lets the oldest go."
   (let* ((key (drover-drafts--key session))
-         (drafts (plist-get (drover-drafts--list key) :drafts))
-         (created (make-hash-table :test #'equal))
+         (made (make-hash-table :test #'equal))
          (calls nil))
+    (dolist (draft (plist-get (drover-drafts--list key) :drafts))
+      (push (plist-get draft :id) (gethash (plist-get draft :origin) made)))
     (cl-flet ((add (key child tool input status)
                 (when (and (member tool drover-opencode-drafts-tools) (equal status "completed"))
                   (push (list key child
@@ -3640,14 +3658,7 @@ NUMBER the draft of SESSION it wrote, or nil when none is known."
                                     (cond ((natnump number) number)
                                           ((and (stringp number) (string-match "[0-9]+" number))
                                            (string-to-number (match-string 0 number)))))
-                                (when-let* ((text (drover-opencode--draft-input-text input)))
-                                  (let* ((origin (drover-drafts-origin text))
-                                         (index (gethash origin created 0)))
-                                    (puthash origin (1+ index) created)
-                                    (plist-get (nth index (seq-filter (lambda (draft)
-                                                                        (equal (plist-get draft :origin) origin))
-                                                                      drafts))
-                                               :id)))))
+                                (cons 'made (drover-opencode--draft-call-origin tool input))))
                         calls))))
       (dolist (overlay (sort (opencode-tool-blocks) :key #'overlay-start))
         (let ((data (opencode-block-data overlay)))
@@ -3659,6 +3670,10 @@ NUMBER the draft of SESSION it wrote, or nil when none is known."
                (opencode-execute-calls (plist-get data :metadata)))
             (add (plist-get data :key) nil (plist-get data :tool) (plist-get data :input)
                  (plist-get data :status))))))
+    (dolist (call calls)
+      (when (eq (car-safe (nth 2 call)) 'made)
+        (let ((origin (cdr (nth 2 call))))
+          (setf (nth 2 call) (and origin (pop (gethash origin made)))))))
     (nreverse calls)))
 
 (defun drover-opencode--draft-of-call (session key child)
@@ -3682,6 +3697,28 @@ key in the face of keys in help, as Markdown leaves it."
 
 (defun drover-opencode--draft-status-line (draft)
   "Return the line of DRAFT telling where it stands and the keys acting on it."
+  (if (drover-drafts-plan-p draft)
+      (drover-opencode--plan-status-line draft)
+    (drover-opencode--message-status-line draft)))
+
+(defun drover-opencode--plan-status-line (draft)
+  "Return the line of DRAFT, a plan, telling where it stands and its keys."
+  (let ((outcome (plist-get draft :outcome)))
+    (pcase (plist-get draft :status)
+      ('draft (concat "_Waiting for you._ "
+                      (drover-opencode--draft-keys
+                       "\\[drover-drafts-send-now] applies · \\[drover-drafts-approve-toggle] approves for the agent to apply · \\[drover-drafts-edit] shows it apart · \\[drover-drafts-discard-at-point] discards")))
+      ('approved (concat (if (eq (plist-get draft :approval) 'prompt) "_Approved by your prompt_" "_Approved_")
+                         ": the agent applies this very plan.  "
+                         (drover-opencode--draft-keys
+                          "\\[drover-drafts-send-now] applies now · \\[drover-drafts-approve-toggle] withdraws the approval")))
+      ('sending "_Being applied…_")
+      ('sent (concat "_Applied:_ " (or (plist-get outcome :label) "")))
+      ('failed "_Failed: this plan is applied no more._")
+      ('discarded "_Discarded._"))))
+
+(defun drover-opencode--message-status-line (draft)
+  "Return the line of DRAFT, a message, telling where it stands and its keys."
   (let ((hint (drover-opencode--draft-keys
                (concat "\\[drover-drafts-send-now] sends · \\[drover-drafts-approve-toggle] approves for the agent to send · \\[drover-drafts-edit] edits apart · \\[drover-drafts-edit-recipients] changes where it goes · "
                        (if (plist-get draft :files) "\\[drover-drafts-remove-file-at-point] removes a file · " "")
@@ -3715,24 +3752,35 @@ host's, read from it when not yet."
     (when-let* ((number (drover-opencode--draft-of-call session (plist-get data :key) (plist-get data :child)))
                 (draft (drover-drafts-get key number)))
       (let ((buffer (current-buffer))
+            (plan (drover-drafts-plan-p draft))
             (open (memq (plist-get draft :status) '(draft approved))))
-        (concat (format "**Draft #%d** · %s · %s\n\n" number (drover-drafts-kind-label (plist-get draft :kind))
-                        (drover-drafts-to-text draft))
+        (concat (format "**%s** · %s · " (drover-drafts-name draft) (drover-drafts-kind-label (plist-get draft :kind)))
+                (if plan (opencode-fontify-as (drover-drafts-to-text draft) 'verbatim) (drover-drafts-to-text draft))
+                "\n\n"
+                (when-let* ((variables (and plan (drover-drafts-variables-text draft))))
+                  (concat (opencode-fontify-as (concat "With " variables) 'verbatim) "\n\n"))
                 (when-let* ((lines (drover-drafts-file-lines draft)))
                   (concat (mapconcat (lambda (line) (opencode-fontify-as line 'verbatim)) lines "\n") "\n\n"))
-                (if open
-                    (opencode-editable
-                     (plist-get draft :text)
-                     :id (list 'drover-draft key number)
-                     :keymap drover-opencode-drafts-mode-map
-                     :commit (lambda (text)
-                               (drover-drafts-act key number "edit" (list :text text)
-                                                  (drover-drafts--report (format "Draft #%d not kept" number))))
-                     :editing (lambda (on)
-                                (drover-drafts-act key number "editing" (list :token (cons buffer number) :on on)
-                                                   #'ignore)))
-                  (opencode-fontify-as (concat (plist-get draft :text) "\n") 'verbatim))
-                (and (plist-get draft :error) (format "\n_Did not go: %s_\n" (plist-get draft :error)))
+                (cond
+                 (plan
+                  (opencode-fontify-as (concat (drover-drafts-terraform-fontify (plist-get draft :text)) "\n")
+                                       'verbatim))
+                 (open
+                  (opencode-editable
+                   (plist-get draft :text)
+                   :id (list 'drover-draft key number)
+                   :keymap drover-opencode-drafts-mode-map
+                   :commit (lambda (text)
+                             (drover-drafts-act key number "edit" (list :text text)
+                                                (drover-drafts--report (format "Draft #%d not kept" number))))
+                   :editing (lambda (on)
+                              (drover-drafts-act key number "editing" (list :token (cons buffer number) :on on)
+                                                 #'ignore))))
+                 (t (opencode-fontify-as (concat (plist-get draft :text) "\n") 'verbatim)))
+                (and (plist-get draft :error)
+                     (if plan
+                         (concat "\n" (opencode-fontify-as (plist-get draft :error) 'verbatim) "\n")
+                       (format "\n_Did not go: %s_\n" (plist-get draft :error))))
                 "\n" (drover-opencode--draft-status-line draft))))))
 
 (defun drover-opencode--draft-summary (input)
@@ -3741,6 +3789,10 @@ host's, read from it when not yet."
         (number (alist-get 'number input)))
     (string-join (delq nil (list (and number (format "#%s" number))
                                  (alist-get 'kind input)
+                                 (when-let* ((directory (alist-get 'directory input)))
+                                   (let ((host (alist-get 'host input)))
+                                     (concat (and (stringp host) (not (string-blank-p host)) (concat host ":"))
+                                             (format "%s" directory))))
                                  (and text (drover-bound-line (replace-regexp-in-string "\n+" " " text) 80))))
                  " ")))
 
@@ -3783,9 +3835,9 @@ on a draft alone."
   "Keys on the drafts the calls of an OpenCode buffer show.
 \\<drover-opencode-drafts-mode-map>
 On a draft:
-\\[drover-drafts-send-now] sends it now.
+\\[drover-drafts-send-now] sends it now, or applies a plan.
 \\[drover-drafts-approve-toggle] approves it for its agent to send, or withdraws that.
-\\[drover-drafts-edit] edits it in a buffer of its own.
+\\[drover-drafts-edit] edits it in a buffer of its own, where a plan shows whole.
 \\[drover-drafts-remove-file-at-point] removes the file of the line at point, or one asked for.
 \\[drover-drafts-edit-recipients] changes where it goes.
 \\[drover-drafts-discard-at-point] discards it.

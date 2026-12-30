@@ -2447,7 +2447,7 @@ non-nil when there were some."
           (drover-list--insert-heading (drover-list--truncate (drover-drafts-line draft) (plist-get metrics :width)))
           (drover-items--insert-detail-lines
            (mapcar (pcase-lambda (`(,label . ,text))
-                     (list label text (pcase label ("Text" 30) ("Files" (* 2 drover-drafts-files-count)) (_ 3)) nil))
+                     (list label text (pcase label ((or "Text" "Plan") 30) ("Files" (* 2 drover-drafts-files-count)) (_ 3)) nil))
                    (drover-drafts-details draft))
            metrics))))
     (drover-items--insert-note 'items (drover-items--note-line "Items" metrics))

@@ -75,12 +75,32 @@
                     :th (drover-remote-drafts--false (plist-get to :thread))
                     :l (drover-remote-drafts--false (plist-get to :link))
                     :dm (if (plist-get to :dm) t :false)))
+      ('terraform (list :d (plist-get to :directory)
+                        :ho (drover-remote-drafts--false (plist-get to :host))
+                        :pr (plist-get to :program)
+                        :a (vconcat (plist-get to :arguments))
+                        :v (drover-remote-drafts--wire-pairs (plist-get to :environment))
+                        :sc (drover-remote-drafts--wire-pairs (plist-get to :secrets))))
       (_ (list :to (drover-remote-drafts--false (plist-get to :to))
                :cc (drover-remote-drafts--false (plist-get to :cc))
                :bcc (drover-remote-drafts--false (plist-get to :bcc))
                :sb (drover-remote-drafts--false (plist-get to :subject))
                :re (drover-remote-drafts--false (plist-get to :reply))
                :fr (drover-remote-drafts--false (plist-get to :from)))))))
+
+(defun drover-remote-drafts--wire-pairs (pairs)
+  "Return PAIRS, (NAME . TEXT) each, as they travel."
+  (vconcat (mapcar (lambda (pair) (vector (car pair) (cdr pair))) pairs)))
+
+(defun drover-remote-drafts--wire-text (draft)
+  "Return the text of DRAFT as it travels: whole, but for a plan long over.
+Of one no view shows any more, its head alone (see
+`drover-drafts-plan-head')."
+  (let ((text (plist-get draft :text)))
+    (if (and (drover-drafts-plan-p draft) (not (drover-drafts-open-p draft))
+             (< (plist-get draft :updated) (- (float-time) drover-drafts-shown-seconds)))
+        (drover-drafts-plan-head text)
+      text)))
 
 (defun drover-remote-drafts--wire-files (draft)
   "Return the files DRAFT carries, as they travel in a list: what each is."
@@ -94,7 +114,7 @@
     (list :n (plist-get draft :id)
           :kd (symbol-name (plist-get draft :kind))
           :to (drover-remote-drafts--wire-to draft)
-          :x (plist-get draft :text)
+          :x (drover-remote-drafts--wire-text draft)
           :f (drover-remote-drafts--wire-files draft)
           :st (symbol-name (plist-get draft :status))
           :r (plist-get draft :revision)
@@ -136,7 +156,33 @@
                               :subject (drover-remote-drafts--field (plist-get value :sb) 1000)
                               :reply (drover-remote-drafts--field (plist-get value :re) 1000)
                               :from (drover-remote-drafts--field (plist-get value :fr) 200))))
-                (and (or (plist-get to :to) (plist-get to :reply)) to))))))
+                (and (or (plist-get to :to) (plist-get to :reply)) to)))
+      ('terraform (when-let* ((directory (drover-remote-drafts--field (plist-get value :d))))
+                    (list :directory directory
+                          :host (drover-remote-drafts--field (plist-get value :ho) 200)
+                          :program (or (drover-remote-drafts--field (plist-get value :pr)) "terraform")
+                          :arguments (and (vectorp (plist-get value :a))
+                                          (seq-keep #'drover-remote-drafts--field (seq-take (plist-get value :a) 200)))
+                          :environment (drover-remote-drafts--decode-pairs (plist-get value :v))
+                          :secrets (drover-remote-drafts--decode-pairs (plist-get value :sc))))))))
+
+(defun drover-remote-drafts--decode-pairs (value)
+  "Return VALUE, pairs as they travel, as (NAME . TEXT) each."
+  (and (vectorp value)
+       (seq-keep (lambda (pair)
+                   (when-let* (((vectorp pair))
+                               ((length= pair 2))
+                               (name (drover-remote-drafts--field (aref pair 0)))
+                               (text (drover-remote-drafts--field (aref pair 1))))
+                     (cons name text)))
+                 (seq-take value 200))))
+
+(defun drover-remote-drafts--decode-text (kind text)
+  "Return TEXT, that of a draft of KIND received, bounded as its kind is.
+A plan is bounded by its characters alone, as its owner bounds it: cut,
+it would hide what it changes."
+  (let ((limit (alist-get kind drover-drafts-text-limits 10000)))
+    (drover-bound-text text (if (drover-drafts-plan-p kind) limit 4000) limit)))
 
 (defun drover-remote-drafts--symbol (value choices)
   "Return VALUE, a string received, as the symbol of CHOICES it names, or nil."
@@ -172,7 +218,7 @@ OFFSET is how far the clock of the host telling it is ahead."
            (outcome (plist-get value :o)))
       (when (and kind to (natnump number) (> number 0) (stringp text) status)
         (list :id number :kind kind :to to
-              :text (drover-bound-text text 4000 (alist-get kind drover-drafts-text-limits 10000))
+              :text (drover-remote-drafts--decode-text kind text)
               :files (drover-remote-drafts--decode-files (plist-get value :f))
               :status status
               :revision (if (natnump (plist-get value :r)) (plist-get value :r) 1)
@@ -354,10 +400,11 @@ FINISH gets (:draft DRAFT), the draft as it travels, or (:failure WHY)."
 
 (defun drover-remote-drafts--deliver (message id finish)
   "Send from this host the draft MESSAGE, a peer's, tells, then call FINISH.
+A message alone: a plan is applied by the host whose agent made it.
 FINISH gets (:link LINK :label LABEL), or (:failure WHY).  The files
 it carries are written under the state directory for request ID,
 checked as a prompt's are, and deleted once it went or failed."
-  (let* ((kind (drover-remote-drafts--symbol (plist-get message :kd) drover-drafts-kinds))
+  (let* ((kind (drover-remote-drafts--symbol (plist-get message :kd) drover-drafts-message-kinds))
          (to (and kind (drover-remote-drafts--decode-to kind (plist-get message :to))))
          (text (plist-get message :x))
          (files (let ((given (plist-get message :f)))
@@ -375,7 +422,7 @@ checked as a prompt's are, and deleted once it went or failed."
             (funcall finish (list :failure written))
           (drover-drafts-deliver-here
            (list :kind kind :to to :files written
-                 :text (drover-bound-text text 4000 (alist-get kind drover-drafts-text-limits 10000)))
+                 :text (drover-remote-drafts--decode-text kind text))
            (lambda (outcome)
              (when directory
                (ignore-errors (delete-directory directory t)))
