@@ -24,9 +24,7 @@
 ;; they come to need you: waiting on a request, their turn failed, or
 ;; ended unseen.  Only the sessions you chose to be notified of do (see
 ;; `drover-toggle-notify', `!' on a session), none by default: the count
-;; of the mode line and the list tell of every one already.  A session
-;; running a command past its timeout is told whatever the choice (see
-;; `drover-stall-mode'): nothing else tells of it.  Those of
+;; of the mode line and the list tell of every one already.  Those of
 ;; other hosts are told too, as their records tell them, the choice
 ;; their owner's: the owner tells its own desktop and phones, another
 ;; screen, and nothing is told twice here of one change, nor again once
@@ -263,7 +261,7 @@ See `drover-notify--consider'."
         (puthash key signature needs)
       (remhash key needs))
     (cond
-     ((or (null signature) (not (drover-notify-told-p record)))
+     ((or (null signature) (not (drover-notify-p record)))
       (remhash key pending)
       (drover-notify--remove state key))
      ((equal signature (car (gethash key shown))))
@@ -333,7 +331,7 @@ back, if it needs you still: it is noted needing you no more."
         (remhash key (drover-notify--state-needs state)))
       (when-let* ((record (drover-index-needing key))
                   ((equal (drover-session-need-signature record) signature))
-                  ((drover-notify-told-p record)))
+                  ((drover-notify-p record)))
         (drover-notify--remove state key)
         (puthash key (cons signature (unless (funcall drover-notify-looking-function record)
                                        (drover-notify--show record)))
@@ -346,7 +344,6 @@ back, if it needs you still: it is noted needing you no more."
         (why (or (drover-session-brief record) (drover-session-detail record))))
     (drover-bound-line
      (pcase (drover-session-status record)
-       ((guard (drover-session-overdue record)) (concat "Overdue: " (drover-session-overdue record)))
        ('waiting (if (and request (plist-get request :summary)
                           (not (string-empty-p (plist-get request :summary))))
                      (concat (if (eq (plist-get request :kind) 'question) "Asks: " "Permission: ")
@@ -419,8 +416,7 @@ told through `drover-notify-function' once it stood so
 `drover-notify-delay' seconds, unless you look at it, and its
 notification goes once it no longer needs you.  Only the sessions you
 chose to be notified of are told, a subagent with the top of its tree
-\(see `drover-toggle-notify'), none by default, and those running a
-command past its timeout (see `drover-notify-told-p'); and of those, only
+\(see `drover-toggle-notify'), none by default; and of those, only
 what comes to need you after the choice and the mode, not what needed
 you before.  Enabling the mode starts the backends; disabling it
 removes what it told, which enabling it again while on keeps."

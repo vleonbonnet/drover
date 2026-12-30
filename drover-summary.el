@@ -197,7 +197,7 @@ cancels the request when the summary is given up."
 `ended' once its turn ended, `failed' or `waiting' for the user: a
 summary describes one of those, and goes once the session works again.
 Its turn tells (see `drover-session-turn-status'), not a status a choice
-or the watch of stalls shows in its place."
+shows in its place."
   (pcase (drover-session-turn-status session)
     ((or 'idle 'done) 'ended)
     ('failed 'failed)
