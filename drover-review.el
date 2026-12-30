@@ -64,6 +64,7 @@
 (require 'drover-ui)
 (require 'drover-sections)
 (require 'drover-command)
+(require 'drover-task-git)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
 (unless (and (boundp 'drover-core-generation) (>= drover-core-generation 53))
@@ -418,18 +419,19 @@ hunks, without the lines before them."
   "Run Git with ARGUMENTS in DIRECTORY, and call THEN with its result.
 THEN gets the output, a string, and the errors, once Git succeeded; or
 nil and a message, once it failed or could not run."
-  (drover-command-run
-   (concat "git " (car arguments)) (cons "git" arguments)
-   (lambda (result)
-     (drover-with-reporting "review"
-       (cond ((plist-get result :failure)
-              (funcall then nil (plist-get result :failure)))
-             ((eql (plist-get result :exit) 0)
-              (funcall then (or (plist-get result :output) "") (plist-get result :errors)
-                       (plist-get result :truncated)))
-             (t (funcall then nil (or (drover-bound-line (plist-get result :errors))
-                                      (format "git %s failed" (car arguments))))))))
-   directory))
+  (let ((drover-command-environment drover-task-git-environment))
+    (drover-command-run
+     (concat "git " (car arguments)) (cons "git" arguments)
+     (lambda (result)
+       (drover-with-reporting "review"
+         (cond ((plist-get result :failure)
+                (funcall then nil (plist-get result :failure)))
+               ((eql (plist-get result :exit) 0)
+                (funcall then (or (plist-get result :output) "") (plist-get result :errors)
+                         (plist-get result :truncated)))
+               (t (funcall then nil (or (drover-bound-line (plist-get result :errors))
+                                        (format "git %s failed" (car arguments))))))))
+     directory)))
 
 (defun drover-review--toplevel (directory callback)
   "Call CALLBACK with the top of the Git working tree DIRECTORY is in.
@@ -514,7 +516,9 @@ here, `drover-review-untracked-limit' of them at most, of
                 (changes)))))
          (changes ()
            (drover-review--git-run
-            directory (list "-c" "core.quotePath=false" "diff" "--no-color" "--no-ext-diff"
+            ;; Git's diff locks the index to refresh it whatever GIT_OPTIONAL_LOCKS says.
+            directory (list "-c" "core.quotePath=false" "-c" "diff.autoRefreshIndex=false"
+                            "diff" "--no-color" "--no-ext-diff"
                             "--find-renames" "--src-prefix=a/" "--dst-prefix=b/"
                             (format "-U%d" drover-review-context) base "--")
             (lambda (output &optional message truncated &rest _)

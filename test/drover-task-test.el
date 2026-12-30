@@ -227,6 +227,31 @@ Git: told apart by name, one place with the link resolved."
 
 ;;;; Worktrees
 
+(ert-deftest drover-task-test-git-reads-without-a-lock ()
+  "Git reading the status of a repository holds no lock, which it would leave once killed.
+A named pipe as its excludes file stops it where it would hold one."
+  (skip-unless (and (not (eq system-type 'windows-nt)) (executable-find "mkfifo")))
+  (drover-task-test-with-repo
+    (let* ((pipe (expand-file-name "excludes" root))
+           (trace (expand-file-name "trace" root))
+           (drover-command-shell nil)
+           (id nil))
+      (call-process "mkfifo" nil nil nil pipe)
+      (drover-task-test-git checkout "config" "core.excludesFile" pipe)
+      (unwind-protect
+          (progn
+            (with-environment-variables (("GIT_TRACE2_EVENT" trace))
+              (setq id (drover-task-git checkout '("status" "--porcelain=v1") #'ignore)))
+            (should (drover-task-test-wait
+                     (lambda ()
+                       (and (file-exists-p trace)
+                            (with-temp-buffer
+                              (insert-file-contents trace)
+                              (search-forward "\"category\":\"status\",\"label\":\"index\"" nil t))))))
+            (should (drover-command-live-p id))
+            (should-not (file-exists-p (expand-file-name ".git/index.lock" checkout))))
+        (drover-command-cancel id)))))
+
 (ert-deftest drover-task-test-worktree-from-fresh-origin ()
   "A worktree is made from origin's default branch fetched, on a named branch, locked, marked."
   (drover-task-test-with-repo

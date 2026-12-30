@@ -190,6 +190,33 @@ The session is `session' in BODY; its review's buffer is killed after."
 
 ;;;; Git
 
+(ert-deftest drover-review-test-git-leaves-the-index ()
+  "Reading the changes does not write the index, for which Git would lock it."
+  (let* ((directory (file-name-as-directory (make-temp-file "drover-review-git" t)))
+         (file (expand-file-name "a.el" directory)))
+    (unwind-protect
+        (with-environment-variables
+            (("GIT_AUTHOR_NAME" "T") ("GIT_AUTHOR_EMAIL" "t@t")
+             ("GIT_COMMITTER_NAME" "T") ("GIT_COMMITTER_EMAIL" "t@t")
+             ("GIT_CONFIG_NOSYSTEM" "1") ("HOME" "/nonexistent"))
+          (cl-flet ((index ()
+                      (with-temp-buffer
+                        (set-buffer-multibyte nil)
+                        (insert-file-contents-literally (expand-file-name ".git/index" directory))
+                        (buffer-string))))
+            (drover-review-test-git directory "init" "-q" "-b" "main")
+            (drover-test-write file "one\n")
+            (drover-review-test-git directory "add" "-A")
+            (drover-review-test-git directory "commit" "-q" "-m" "First")
+            ;; The same text at another time, which Git would note there.
+            (set-file-times file (time-subtract nil 3600))
+            (let* ((before (index))
+                   (review (drover-review-test-fetch #'drover-review--git directory nil)))
+              (should-not (plist-get review :failure))
+              (should-not (plist-get review :files))
+              (should (equal (index) before)))))
+      (delete-directory directory t))))
+
 (ert-deftest drover-review-test-git ()
   "The working tree is compared with where HEAD was as the session started."
   (let* ((directory (file-name-as-directory (make-temp-file "drover-review-git" t)))

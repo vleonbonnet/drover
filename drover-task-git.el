@@ -63,8 +63,10 @@ A path under ALIAS is the path under DIRECTORY, such as
 
 (defconst drover-task-git-environment
   '("GIT_TERMINAL_PROMPT=0" "SSH_ASKPASS_REQUIRE=never" "GCM_INTERACTIVE=never"
-    "GIT_EDITOR=true" "GH_PROMPT_DISABLED=1")
-  "The environment of the commands tasks run: none may prompt.")
+    "GIT_EDITOR=true" "GH_PROMPT_DISABLED=1" "GIT_OPTIONAL_LOCKS=0")
+  "The environment of the commands drover runs on a repository.
+None may prompt, and none that only reads takes the lock of the index,
+which Git would leave behind once killed, as by `delete-process'.")
 
 ;;;; Paths
 

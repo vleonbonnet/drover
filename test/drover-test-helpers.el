@@ -143,7 +143,9 @@ Read nothing, and return nil, for a file outside the temporary directory:
 it tells a service no test started.  An advice of
 `opencode-service-read-registration'."
   (let ((file (opencode-service-registration-file)))
-    (if (not (file-in-directory-p (file-truename file) drover-test--temporary-directory))
+    ;; `file-in-directory-p' reads the directory's attributes twice, which
+    ;; differ when another program writes there in between.
+    (if (not (string-prefix-p drover-test--temporary-directory (file-truename file)))
         (progn (drover-test--stray (format "read the service registration %s" file))
                nil)
       (let ((registration (funcall read)))
@@ -445,6 +447,7 @@ none sees what another left.  Options stay as they are."
          (drover--change-timer nil)
          (drover--changed-keys nil)
          (drover--changed-backends nil)
+         (drover--notice-carriers (make-hash-table :test #'eq :weakness 'key))
          (drover--changed-all nil)
          (drover--changed-applied nil)
          (drover--index nil)

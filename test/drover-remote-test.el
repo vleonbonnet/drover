@@ -3613,16 +3613,21 @@ timers it held are cancelled."
       (drover-remote-test-synced 3)
       (should-not (seq-some (lambda (event) (string-prefix-p "greeted again" (nth 2 event)))
                             (drover-remote--peer-history (drover-remote--peer "agent"))))
-      ;; Subscribed once on the connection kept, the agent's, and never
-      ;; again there.  The election may first keep this host's own
-      ;; connection, whose greeting can come first, and subscribe there
-      ;; too before the agent's wins.
+      ;; Subscribed once on the connection kept, and never again there.
+      ;; That is the agent's, unless the agent found this host down and
+      ;; stands by, as on Windows, which takes seconds to refuse a
+      ;; connection.  The election may first keep this host's own, whose
+      ;; greeting can come first, and subscribe there too before the
+      ;; agent's wins.
       (let ((subscribed (seq-filter (lambda (event) (eq (nth 1 event) 'sub))
-                                    (drover-remote--peer-history (drover-remote--peer "agent")))))
+                                    (drover-remote--peer-history (drover-remote--peer "agent"))))
+            (kept (if (eq (plist-get (drover-remote-test-stats) :through) 'accepted)
+                      "kept the connection it dialed"
+                    "kept the connection this host dialed")))
         (should-not (seq-some (lambda (event) (string-prefix-p "subscribed again" (nth 2 event))) subscribed))
         (should (= (apply #'+ (mapcar (lambda (event) (nth 3 event))
                                       (seq-filter (lambda (event)
-                                                    (string-prefix-p "kept the connection it dialed" (nth 2 event)))
+                                                    (string-prefix-p kept (nth 2 event)))
                                                   subscribed)))
                    1))))))
 
