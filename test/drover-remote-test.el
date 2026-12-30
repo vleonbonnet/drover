@@ -6600,14 +6600,14 @@ offers each model once, then its providers apart, as the prompt does."
       (make-directory (file-name-directory database) t)
       (let ((db (sqlite-open database)))
         (dolist (statement
-                 '("CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, title text, time_created integer)"
+                 '("CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, title text, time_created integer, time_archived integer)"
                    "CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer, time_created integer NOT NULL, data text NOT NULL)"
                    "CREATE TABLE session_part (message_id text, session_id text, ordinal integer, type text, data text)"
                    "CREATE TABLE automation (id text PRIMARY KEY, session_id text, directory text NOT NULL, name text NOT NULL, \"trigger\" text NOT NULL, action text NOT NULL, status text NOT NULL, next_due_at integer, expires_at integer, run_count integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL)"
                    "CREATE TABLE automation_run (id text PRIMARY KEY, automation_id text NOT NULL, run integer, name text NOT NULL, action_type text NOT NULL, \"trigger\" text, due_at integer, time_started integer NOT NULL, time_ended integer, manual integer DEFAULT false NOT NULL, outcome text NOT NULL, output text, session_id text, message_id text, state_changed integer)"))
           (sqlite-execute db statement))
         (let ((ms (lambda (time) (round (* 1000 time)))))
-          (sqlite-execute db "INSERT INTO session_v2 VALUES ('ses_w', NULL, '/work', 'Build', ?)" (list (funcall ms (- now 600))))
+          (sqlite-execute db "INSERT INTO session_v2 VALUES ('ses_w', NULL, '/work', 'Build', ?, NULL)" (list (funcall ms (- now 600))))
           (sqlite-execute db "INSERT INTO automation VALUES ('aut_w', 'ses_w', '/work', 'Watchdog', '{\"type\":\"every\",\"every\":\"30 minutes\"}', '{\"type\":\"prompt\",\"prompt\":\"Check\",\"to\":{\"session\":\"ses_w\"}}', 'active', NULL, NULL, 1, ?, ?)"
                           (list (funcall ms (- now 600)) (funcall ms now)))
           (sqlite-execute db "INSERT INTO automation_run VALUES ('aur_1', 'aut_w', 1, 'Watchdog', 'prompt', NULL, ?, ?, ?, 0, 'fired', 'Prompted ses_w', 'ses_w', 'msg_aut_w_1', NULL)"
