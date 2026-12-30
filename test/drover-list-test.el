@@ -7589,12 +7589,13 @@ at 60, the choice of whether background work keeps a session busy one
 more at 100.  The keys working through a session's items and watching
 it for stalls took one more at 160 and at 100, and three more at 60
 and at 240: at 240 the columns they widened leave no room for Prompt
-runs alone, which goes under Task."
+runs alone, which goes under Task.  How it works, there, took one more
+at 240."
   (drover-list-test-elsewhere
     ;; The table of fields shows in two halves side by side, or one under
     ;; the other, as room asks; the view settings show, the list being in
     ;; sight, the prompt keys editing a prompt buffer do not.
-    (pcase-dolist (`(,width . ,bound) '((240 . 13) (160 . 17) (100 . 28) (60 . 45)))
+    (pcase-dolist (`(,width . ,bound) '((240 . 14) (160 . 17) (100 . 28) (60 . 45)))
       (cl-letf (((symbol-function 'drover--menu-width) (lambda () width)))
         (execute-kbd-macro (kbd "C-'"))
         (let ((lines (split-string (string-trim-right (drover-list-test-menu-text)) "\n")))

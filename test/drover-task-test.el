@@ -1264,7 +1264,7 @@ prompt (see `drover-session-first-prompt')."
         (re-search-forward "Fix")
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (prompt &rest _) (push prompt prompts) (pop answers)))
-                  ((symbol-function 'read-string) (lambda (_prompt initial) (setq offered initial) "make all")))
+                  ((symbol-function 'read-string) (lambda (_prompt initial &rest _) (setq offered initial) "make all")))
           (drover-task-review-how))
         (should-not answers)
         (should (equal offered "make deps"))
