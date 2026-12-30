@@ -389,7 +389,7 @@ have drover's own heartbeat; a test of silent peers sets
                   :engine-id "ses_1" :cache-expires 400.0 :cache-ttl 300 :cache-tokens 10
                   :cache-prompt-tokens 20 :agent-display agent :context-estimated t :archived 300.0
                   :changes '(12 nil 3) :background '("Probe" "npm run dev") :background-work t
-                  :unwatched t :overdue "Running past its 10 min timeout since 14:32: make test"))
+                  :unwatched t))
          (decoded (drover-remote-test--roundtrip record nil '(opencode . "ses_0") 10)))
     (should (equal (drover-session-id decoded) '(opencode . "ses_1")))
     (should (eq (drover-session-backend decoded) 'remote:core))
@@ -401,7 +401,7 @@ have drover's own heartbeat; a test of silent peers sets
     (dolist (slot '(title directory project branch status requests agent model effort effort-default
                           provider-name context-tokens context-limit context-tier detail engine
                           engine-id cache-ttl cache-tokens cache-prompt-tokens context-estimated changes
-                          background background-work unwatched overdue))
+                          background background-work unwatched))
       (should (equal (cl-struct-slot-value 'drover-session slot decoded)
                      (cl-struct-slot-value 'drover-session slot record))))
     ;; The owner's clock is 10 s ahead of this host's.

@@ -1010,45 +1010,105 @@ whose turn ended with work left is done, the work its background."
       (drover-claude-code-transcripts-test-scan)
       (should-not (drover-claude-code-transcripts-background "tasks")))))
 
-(ert-deftest drover-claude-code-transcripts-test-shell-calls ()
-  "The transcript tells the shell commands run with a timeout: moved past it, or in the foreground.
-A shell run in the background from the start has none, and a command
-started before SINCE is left out."
+(ert-deftest drover-claude-code-transcripts-test-ended-tasks ()
+  "The notifications of a text tell the tasks ended, each it names, however long its report."
+  (cl-flet ((ended (&rest texts) (sort (drover-claude-code-transcripts--ended-tasks (apply #'concat texts)))))
+    (should (equal (ended "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<result>"
+                          (make-string 1000000 ?x) "<task-id>b0</task-id></result>\n</task-notification>\n"
+                          "<task-notification><task-id> a2 </task-id><task-id>a3</task-id><status>stopped</status></task-notification>")
+                   '("a1" "a2" "a3")))
+    (should-not (ended "<task-notification><task-id>a1</task-id><summary>still running</summary></task-notification>"))
+    (should-not (ended "<task-notification><task-id>a1</task-id><status>completed</status>"))
+    (should-not (ended ""))))
+
+(defun drover-claude-code-transcripts-test-queued (operation time text)
+  "Return the record of OPERATION on the CLI's queue at TIME, of a notification TEXT."
+  (drover-fixture-line :type "queue-operation" :operation operation :timestamp (drover-fixture-time time)
+                       :sessionId "tasks" :content text))
+
+(ert-deftest drover-claude-code-transcripts-test-background-ends-mid-turn ()
+  "Work ending while a turn runs, or stopped by the agent, runs no more.
+The CLI queues the notification of its end, then gives it to the turn as
+an attachment: no message of the user's side tells it, nor does one tell
+a task the agent stopped."
   (drover-claude-code-transcripts-test-with
     (let* ((project (expand-file-name "work/" home))
            (start 1790000100.0)
-           (file (drover-fixture-claude "calls" project)))
-      (cl-flet ((call (time id input)
+           (file (drover-fixture-claude "tasks" project)))
+      (cl-flet ((result (time value)
                   (drover-fixture-line
-                   :parentUuid :null :isSidechain :false :type "assistant"
-                   :message (list :role "assistant" :model "claude-opus-5-5" :stop_reason "tool_use"
-                                  :content (vector (list :type "tool_use" :id id :name "Bash" :input input)))
-                   :uuid (format "calls-a%d" (truncate time)) :timestamp (drover-fixture-time time)
-                   :cwd project :sessionId "calls")))
+                   :parentUuid :null :isSidechain :false :type "user"
+                   :message (list :role "user" :content (vector (list :tool_use_id "toolu_other" :type "tool_result"
+                                                                      :content "ok")))
+                   :toolUseResult value :timestamp (drover-fixture-time time) :cwd project :sessionId "tasks"))
+                (running () (length (drover-claude-code-transcripts-background "tasks"))))
         (apply #'drover-fixture-claude-append file
-               (append (list (drover-fixture-claude-user "calls" project start "Build and check it")
-                             (call (+ start 1) "toolu_build" (list :command "make all" :description "Build all"))
-                             (drover-fixture-line
-                              :parentUuid :null :isSidechain :false :type "user"
-                              :message (list :role "user"
-                                             :content (vector (list :tool_use_id "toolu_build" :type "tool_result"
-                                                                    :content "moved to the background")))
-                              :toolUseResult (list :backgroundTaskId "bbuild001" :timedOutAfterMs 600000)
-                              :timestamp (drover-fixture-time (+ start 601)) :cwd project :sessionId "calls"))
-                       (drover-fixture-claude-launch "calls" project (+ start 610) "toolu_dev"
-                                                     :backgroundTaskId "bdev00001")
-                       (list (call (+ start 700) "toolu_check" (list :command "make check" :timeout 300000))))))
+               (drover-fixture-claude-user "tasks" project start "Clean the registry")
+               (seq-mapcat (lambda (n)
+                             (drover-fixture-claude-launch "tasks" project (+ start n) (format "toolu_%d" n)
+                                                           :backgroundTaskId (format "btask000%d" n)
+                                                           :timedOutAfterMs 120000))
+                           '(1 2 3 4)))
+        (drover-claude-code-transcripts-test-scan)
+        (should (= (running) 4))
+        ;; Asked about, a task that runs on; so does one a report quotes.
+        (drover-fixture-claude-append
+         file
+         (result (+ start 10) '(:retrieval_status "timeout" :task (:task_id "btask0001" :status "running")))
+         (drover-claude-code-transcripts-test-queued
+          "enqueue" (+ start 11) "Why <task-notification><task-id>btask0001</task-id><status>completed</status></task-notification>?"))
+        (should (= (running) 4))
+        (let ((text "<task-notification>\n<task-id>btask0001</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n<status>completed</status>\n<summary>Background command completed (exit code 0)</summary>\n</task-notification>"))
+          (drover-fixture-claude-append
+           file
+           (drover-claude-code-transcripts-test-queued "enqueue" (+ start 20) text)
+           (drover-claude-code-transcripts-test-queued "remove" (+ start 21) text)
+           (drover-fixture-line :type "attachment" :isSidechain :false
+                                :attachment (list :type "queued_command" :prompt text :commandMode "task-notification")
+                                :timestamp (drover-fixture-time (+ start 21)) :sessionId "tasks")))
+        (should (= (running) 3))
+        ;; Stopped by the agent.
+        (drover-fixture-claude-append
+         file
+         (result (+ start 30) '(:message "Successfully stopped task: btask0002 (npm run dev)" :task_id "btask0002"
+                                         :task_type "local_bash" :command "npm run dev")))
+        (should (= (running) 2))
+        ;; Gone with a process before, several told at once.
+        (drover-fixture-claude-append
+         file
+         (drover-claude-code-transcripts-test-queued
+          "enqueue" (+ start 40)
+          "<task-notification>\n<task-id>btask0003</task-id>\n<task-id>btask0004</task-id>\n<task-id>__orphan_summary__:shell</task-id>\n<status>stopped</status>\n<summary>2 tasks have no completion record.</summary>\n</task-notification>"))
+        (should (= (running) 0))
+        ;; Ending as it moves to the background: queued before its start is told.
+        (let ((text "<task-notification>\n<task-id>btask0005</task-id>\n<status>completed</status>\n</task-notification>")
+              (launch (drover-fixture-claude-launch "tasks" project (+ start 50) "toolu_5"
+                                                    :backgroundTaskId "btask0005" :timedOutAfterMs 120000)))
+          (drover-fixture-claude-append
+           file (car launch) (drover-claude-code-transcripts-test-queued "enqueue" (+ start 51) text) (cadr launch)
+           (drover-claude-code-transcripts-test-queued "remove" (+ start 52) text)))
+        (should (= (running) 0))))))
+
+(ert-deftest drover-claude-code-transcripts-test-background-named-late ()
+  "A command moved to the background as its timeout passed keeps its call's name.
+Its call was read minutes before the result telling the move, behind the
+requests the CLI records whole."
+  (drover-claude-code-transcripts-test-with
+    (let* ((project (expand-file-name "work/" home))
+           (start 1790000100.0)
+           (file (drover-fixture-claude "tasks" project))
+           (records (drover-fixture-claude-launch "tasks" project (+ start 1) "toolu_dev"
+                                                  :backgroundTaskId "bdev00001" :timedOutAfterMs 120000)))
+      (drover-fixture-claude-append file (drover-fixture-claude-user "tasks" project start "Serve it")
+                                    (car records))
       (drover-claude-code-transcripts-test-scan)
-      (should (equal (drover-claude-code-transcripts-shell-calls "calls")
-                     `((:id "bbuild001" :command "Build all" :started ,(+ start 1.0) :timeout 600.0)
-                       (:id "toolu_check" :command "make check" :started ,(+ start 700) :timeout 300.0))))
-      (should (equal (mapcar (lambda (call) (plist-get call :id))
-                             (drover-claude-code-transcripts-shell-calls "calls" (+ start 650)))
-                     '("toolu_check")))
-      ;; Any front end of the conversation asks the records.
-      (should (equal (mapcar (lambda (call) (plist-get call :id))
-                             (drover-recorded-shell-calls 'claude-code "calls" (+ start 650)))
-                     '("toolu_check"))))))
+      (should-not (drover-claude-code-transcripts-background "tasks"))
+      (drover-fixture-claude-append
+       file
+       (drover-fixture-line :type "api-request-blob" :sessionId "tasks" :blob (make-string 150000 ?x)))
+      (should-not (drover-claude-code-transcripts-background "tasks"))
+      (drover-fixture-claude-append file (cadr records))
+      (should (equal (drover-claude-code-transcripts-background "tasks") '("Start the dev server"))))))
 
 (ert-deftest drover-claude-code-transcripts-test-retry-and-wait-kind ()
   "A turn the CLI retries a request of retries, as its transcript tells, until it goes on.

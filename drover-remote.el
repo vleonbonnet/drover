@@ -542,8 +542,8 @@ which it schedules with it or not at all, and its jobs name the prompt
 a follower waits for the turn of (:fo of :w, see
 `drover-schedule-add-followers'); \"stall\": it watches its sessions for
 stalls (see `drover-stall-mode'), its records telling the choice of each
-conversation (:unwatched) and a command run past its timeout
-\(:overdue), and keeps the choice for its peers (action `stall-watch');
+conversation (:unwatched), and keeps the choice for its peers (action
+`stall-watch');
 \"drafts\": it tells the drafts of messages its sessions' agents wrote
 \(request `drafts', each list as it changes in a message `drafts'),
 does what the peer's user does to one, editing, approving, discarding
@@ -1197,7 +1197,6 @@ identifier cannot travel."
         (put :background-work (and (drover-session-background-work record) t))
         ;; Kept here: this host watches its sessions for stalls.
         (put :unwatched (and (drover-session-unwatched record) t))
-        (put :overdue (drover-remote--plain (drover-session-overdue record)))
         ;; What its turn tells, when that choice shows another status.
         (put :turn (and (drover-session-turn record) (symbol-name (drover-session-turn record))))
         ;; Found here, from its worktree and first prompt (see `drover-task').
@@ -1446,7 +1445,6 @@ minus this host's.  Nil when DATA names no session."
         :notify (eq (plist-get data :notify) t)
         :background-work (eq (plist-get data :background-work) t)
         :unwatched (eq (plist-get data :unwatched) t)
-        :overdue (drover-remote--line (plist-get data :overdue))
         :turn (and (stringp (plist-get data :turn)) (drover-remote--status (plist-get data :turn)))
         :task-id (drover-remote--task-id (plist-get data :task))
         :brief-session (let ((story (plist-get data :brief-session)))

@@ -18,10 +18,9 @@
 ;;; Commentary:
 
 ;; The watch of stalls: turns ended waiting on something nothing will
-;; wake them for, prompted once, and shell commands run past their
-;; timeouts, flagged.  The backend is a fake one, named stub, whose
-;; sessions, recaps, shell commands and prompts the tests set; the cheap
-;; model answers what `drover-stall-test--answer' holds.
+;; wake them for, prompted once.  The backend is a fake one, named stub,
+;; whose sessions, recaps and prompts the tests set; the cheap model
+;; answers what `drover-stall-test--answer' holds.
 
 ;;; Code:
 
@@ -40,14 +39,8 @@
 (defvar drover-stall-test--recaps nil
   "The recaps of the fake sessions, as an alist (ID . RECAP).")
 
-(defvar drover-stall-test--calls nil
-  "The shell commands of the fake sessions, as an alist (ID . CALLS).")
-
 (defvar drover-stall-test--submitted nil
   "The prompts the fake backend took, newest first, as (ID . TEXT).")
-
-(defvar drover-stall-test--seen nil
-  "The sessions the fake backend marked seen, newest first.")
 
 (defvar drover-stall-test--answer nil
   "What the fake cheap model answers, a text, or nil for a failure.")
@@ -62,9 +55,7 @@
      (drover-test-with-state
        (let ((drover-stall-test--served nil)
              (drover-stall-test--recaps nil)
-             (drover-stall-test--calls nil)
              (drover-stall-test--submitted nil)
-             (drover-stall-test--seen nil)
              (drover-stall-test--answer "WAITS: yes\nON: other\nWHAT: the Drone build")
              (drover-stall-test--asked nil)
              (drover-stall-delay 0)
@@ -73,12 +64,7 @@
              (drover-stall-reply-threshold 400)
              (drover-stall--unwatched nil)
              (drover-stall--turns nil)
-             (drover-stall--overdue (make-hash-table :test #'equal))
-             (drover-stall--seen-calls (make-hash-table :test #'equal))
-             (drover-stall--deadlines (make-hash-table :test #'equal))
-             (drover-stall--deadline-timer nil)
-             (drover-stall--calls-looked (make-hash-table :test #'equal))
-             (drover-stall--copies (make-hash-table :test #'eq :weakness 'key))
+             (drover-stall--unwatched-copies (make-hash-table :test #'eq :weakness 'key))
              (drover-stall--seen-updated (make-hash-table :test #'equal))
              (drover-stall--queue (make-hash-table :test #'equal))
              (drover-stall--queue-timer nil)
@@ -86,7 +72,6 @@
              (drover-stall--graces (make-hash-table :test #'equal))
              (drover-stall--warned nil)
              (drover-stall-function #'drover-stall--record)
-             (drover-mark-seen-functions nil)
              (drover-stall-mode nil))
          (drover-register-backend
           'stub
@@ -97,10 +82,7 @@
                                                 '(:failure "no recap") nil #'equal)))
           :submit (lambda (session text then _else)
                     (push (cons (drover-session-id session) text) drover-stall-test--submitted)
-                    (funcall then))
-          :mark-seen (lambda (session) (push (drover-session-id session) drover-stall-test--seen))
-          :shell-calls (lambda (session)
-                         (alist-get (drover-session-id session) drover-stall-test--calls nil nil #'equal)))
+                    (funcall then)))
          (cl-letf (((symbol-function 'drover-cheap-generate)
                     (lambda (prompt system callback &rest _)
                       (push (list prompt system) drover-stall-test--asked)
@@ -316,95 +298,35 @@
       (should (eq (drover-stall-test-state "s1") 'scheduled))
       (should-not drover-stall-test--submitted))))
 
-(defun drover-stall-test-call (id started timeout)
-  "Return a shell command ID started at STARTED with a TIMEOUT in seconds."
-  (list :id id :command "make test -j8" :started started :timeout timeout))
-
-(ert-deftest drover-stall-test-overdue-call-flagged ()
-  "A command run past its timeout makes its session need the user, until seen."
+(ert-deftest drover-stall-test-choice-kept ()
+  "The choice of a conversation shows in its record, is kept, and comes back."
   (drover-stall-test-with
-    (let ((now (float-time)))
-      (setf (alist-get "s1" drover-stall-test--calls nil nil #'equal)
-            (list (drover-stall-test-call "sh_1" (- now 700) 600)))
-      (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working)))
-      (let ((record (drover-index-session '(stub . "s1"))))
-        (should (eq (drover-session-status record) 'failed))
-        (should (eq (drover-session-turn-status record) 'working))
-        (should (drover-session-turn-active-p record))
-        (should (drover-session-attention-p record))
-        (should (drover-notify-told-p record))
-        (should (string-match-p "\\`Running past its 10 min timeout since [0-9:]+: make test -j8\\'"
-                                (drover-session-overdue record)))
-        (should (equal (drover-session-detail record) (drover-session-overdue record)))
-        (should (string-search "overdue:" (drover-session-need-signature record)))
-        ;; Looked at: seen, and flagged no more while it runs.
-        (drover-backend-call record :mark-seen))
-      (should (equal drover-stall-test--seen '("s1")))
-      (let ((record (drover-index-session '(stub . "s1"))))
-        (should (eq (drover-session-status record) 'working))
-        (should-not (drover-session-overdue record)))
-      (clrhash drover-stall--calls-looked)
-      (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working :updated 1001.0)))
-      (should-not (drover-session-overdue (drover-index-session '(stub . "s1"))))
-      (should-not drover-stall-test--submitted))))
-
-(ert-deftest drover-stall-test-overdue-call-ends ()
-  "A flag goes as its command ends, and a command within its timeout is timed."
-  (drover-stall-test-with
-    (let ((now (float-time)))
-      (setf (alist-get "s1" drover-stall-test--calls nil nil #'equal)
-            (list (drover-stall-test-call "sh_1" (- now 200) 120)
-                  (drover-stall-test-call "sh_2" (- now 10) 600)))
-      (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'done :background '("x" "y"))))
-      (should (drover-session-overdue (drover-index-session '(stub . "s1"))))
-      ;; The second's timeout is timed.
-      (should (<= (gethash '(stub . "s1") drover-stall--deadlines) (+ now 591)))
-      (should (timerp drover-stall--deadline-timer))
-      ;; The first ends.
-      (setf (alist-get "s1" drover-stall-test--calls nil nil #'equal)
-            (list (drover-stall-test-call "sh_2" (- now 10) 600)))
-      (clrhash drover-stall--calls-looked)
-      (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'done :background '("y")
-                                                                 :updated 1001.0)))
-      (let ((record (drover-index-session '(stub . "s1"))))
-        (should-not (drover-session-overdue record))
-        (should (eq (drover-session-status record) 'done)))
-      ;; Its timeout passes: the timer flags it.
-      (setf (alist-get "s1" drover-stall-test--calls nil nil #'equal)
-            (list (drover-stall-test-call "sh_2" (- now 700) 600)))
-      (puthash '(stub . "s1") (- now 1) drover-stall--deadlines)
-      (drover-stall--deadlines-due)
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working)))
+    (let ((key '(stub . "s1")))
+      (should-not (drover-session-unwatched (drover-index-session key)))
+      (drover-toggle-stall-watch (drover-index-session key))
       (drover-changed-now)
-      (should (string-search "sh_2" (format "%S" (gethash '(stub . "s1") drover-stall--overdue)))))))
-
-(ert-deftest drover-stall-test-overdue-not-watched ()
-  "A conversation the watch is off for is not flagged; turning it off takes a flag off."
-  (drover-stall-test-with
-    (let ((now (float-time)))
-      (setf (alist-get "s1" drover-stall-test--calls nil nil #'equal)
-            (list (drover-stall-test-call "sh_1" (- now 700) 600)))
-      (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working)))
-      (should (drover-session-overdue (drover-index-session '(stub . "s1"))))
-      (drover-toggle-stall-watch (drover-index-session '(stub . "s1")))
+      (should (drover-session-unwatched (drover-index-session key)))
+      (should (eq (drover-session-status (drover-index-session key)) 'working))
+      ;; Kept for the conversation, read again after a restart.
+      (should (file-exists-p (drover-stall-unwatched-file)))
+      (setq drover-stall--unwatched nil)
+      (should-not (drover-stall-watch-p (drover-index-session key)))
+      (drover-toggle-stall-watch (drover-index-session key))
       (drover-changed-now)
-      (let ((record (drover-index-session '(stub . "s1"))))
-        (should-not (drover-session-overdue record))
-        (should (drover-session-unwatched record))
-        (should (eq (drover-session-status record) 'working)))
-      ;; Kept for the conversation.
-      (should (file-exists-p (drover-stall-unwatched-file))))))
+      (should-not (drover-session-unwatched (drover-index-session key))))))
 
-(ert-deftest drover-stall-test-overdue-subagent-needs-user ()
-  "A subagent shown failed for a command past its timeout did not end: it needs the user."
+(ert-deftest drover-stall-test-reads-older-file ()
+  "The turns of a file an older drover wrote read, what it noted besides left out."
   (drover-stall-test-with
-    (setf (alist-get "sub" drover-stall-test--calls nil nil #'equal)
-          (list (drover-stall-test-call "sh_1" (- (float-time) 700) 600)))
-    (drover-stall-test-change (list (drover-stall-test-session "parent" :status 'working)
-                                    (drover-stall-test-session "sub" :status 'working :parent "parent")))
-    (let ((record (drover-index-session '(stub . "sub"))))
-      (should (eq (drover-session-status record) 'failed))
-      (should-not (drover-session-ended-subagent-p record))
-      (should (drover-session-attention-p record)))))
+    (drover-write-data (drover-stall-file) "Turns and commands" drover-stall--version :entries
+                       '((turn (stub . "s1") "sig" prompted "the build" 1000.0)
+                         (seen (stub . "s1") "toolu_1" 1001.0)))
+    (setq drover-stall--turns nil)
+    (should (eq (drover-stall-test-state "s1") 'prompted))
+    (drover-stall--save)
+    (should (equal (drover-read-data (drover-stall-file) drover-stall--version :entries)
+                   '((turn (stub . "s1") "sig" prompted "the build" 1000.0))))))
 
 (provide 'drover-stall-test)
 ;;; drover-stall-test.el ends here

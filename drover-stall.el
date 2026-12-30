@@ -1,4 +1,4 @@
-;;; drover-stall.el --- Wake stalled sessions, flag commands past their timeouts  -*- lexical-binding: t; -*-
+;;; drover-stall.el --- Wake stalled sessions  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Valentin Leon
 
@@ -20,31 +20,28 @@
 
 ;;; Commentary:
 
-;; `drover-stall-mode' watches this host's sessions for two stalls.
+;; `drover-stall-mode' watches this host's sessions for turns that end
+;; waiting on something nothing will wake them for.  A turn whose final
+;; reply is shorter than `drover-stall-reply-threshold' characters is
+;; read by the cheap model of this host, which tells whether the agent
+;; waits on something other than its user, and what.  When it does, and
+;; the work its turn left running is still running, drover waits for
+;; that work to end: the harness then starts a turn with its result, and
+;; when none starts within `drover-stall-grace' seconds, or when no work
+;; runs and nothing is scheduled for the session, drover prompts it
+;; once, through its backend's :submit, to check what it waits on and
+;; schedule its next check.  A turn is judged once, a turn drover's own
+;; prompt started never prompts again, and what was judged is kept in
+;; `stall.eld' of `drover-state-directory'.
 ;;
-;; A turn that ends waiting on something nothing will wake it for.  A
-;; turn whose final reply is shorter than `drover-stall-reply-threshold'
-;; characters is read by the cheap model of this host, which tells
-;; whether the agent waits on something other than its user, and what.
-;; When it does, and the work its turn left running is still running,
-;; drover waits for that work to end: the harness then starts a turn
-;; with its result, and when none starts within `drover-stall-grace'
-;; seconds, or when no work runs and nothing is scheduled for the
-;; session, drover prompts it once, through its backend's :submit, to
-;; check what it waits on and schedule its next check.  A turn is judged
-;; once, a turn drover's own prompt started never prompts again, and
-;; what was judged is kept in `stall.eld' of `drover-state-directory'.
+;; A turn still running is left alone, however long its commands take: a
+;; harness moves a command past its timeout to the background, and wakes
+;; its agent as the command ends.
 ;;
-;; A shell command run past the timeout its call gave, or its harness's
-;; default: the session then needs you, shown failed with the command
-;; as its detail, and is told on the desktop and the phones whatever its
-;; choice of notifications, until you look at it or the command ends.
-;; No prompt goes: its turn runs.  Backends tell the commands their
-;; sessions run with a timeout (:shell-calls, :recorded-shell-calls).
-;;
-;; Either is off for a conversation you choose (`drover-toggle-stall-watch',
-;; `M' on a session), kept in `stall-unwatched.eld'.  A session of another
-;; host is watched by its host, which keeps the choice.
+;; The watch is off for a conversation you choose
+;; (`drover-toggle-stall-watch', `M' on a session), kept in
+;; `stall-unwatched.eld'.  A session of another host is watched by its
+;; host, which keeps the choice.
 
 ;;; Code:
 
@@ -67,7 +64,7 @@
 (defvar drover-links-type)
 
 (defgroup drover-stall nil
-  "Wake sessions whose turns ended waiting, flag commands past their timeouts."
+  "Wake sessions whose turns ended waiting."
   :group 'drover
   :prefix "drover-stall-")
 
@@ -127,7 +124,7 @@ watch was turned off, read from `drover-stall-unwatched-file'.")
   (list :variable 'drover-stall--unwatched :file #'drover-stall-unwatched-file
         :key-p #'drover--notify-key-p
         :what "the sessions not watched for stalls"
-        :description "Sessions drover neither wakes nor flags as stalled"
+        :description "Sessions drover does not wake when they stall"
         :limit drover-stall-unwatched-limit))
 
 (defun drover-stall--unwatched-p (session)
@@ -154,16 +151,13 @@ owner performs the action for this host now (see `drover-supports-p')."
 (defun drover-set-stall-watch (session on &optional then else)
   "Have drover watch SESSION for stalls when ON, else not.
 The choice is remembered for SESSION's conversation across Emacs
-sessions.  Off, a flag on a command it runs past its timeout goes, and
-its turns are no longer judged.  Of a session of another host, its
-owner keeps the choice and is asked to make it: THEN is called with no
-argument once it did, ELSE with a line once it refused or failed.  Of a
-session of this host, THEN is called at once."
+sessions.  Off, its turns are no longer judged.  Of a session of
+another host, its owner keeps the choice and is asked to make it: THEN
+is called with no argument once it did, ELSE with a line once it
+refused or failed.  Of a session of this host, THEN is called at once."
   (cond
    ((null (drover-session-host session))
     (when (drover--choices-set (drover-stall--unwatched-choice) (drover--conversation-key session) (not on))
-      (unless on
-        (drover-stall--unflag (drover--conversation-key session)))
       (drover-take-in-again (drover--notify-conversation-keys session)))
     (when then (funcall then)))
    (t
@@ -173,8 +167,7 @@ session of this host, THEN is called at once."
 (defun drover-toggle-stall-watch (session)
   "Toggle whether drover watches SESSION for stalls.
 Watched, the default, a turn of SESSION that ends waiting on something
-nothing will wake it for is prompted once to check it, and a shell
-command it runs past its timeout makes it need you (see
+nothing will wake it for is prompted once to check it (see
 `drover-stall-mode').  The choice is SESSION's conversation's,
 remembered across Emacs sessions; a session of another host's owner
 keeps it.  Interactively, SESSION is the session at point."
@@ -186,201 +179,20 @@ keeps it.  Interactively, SESSION is the session at point."
                             (lambda (why)
                               (message "%s: stall watch unchanged: %s" title why)))))
 
-;;;; Commands past their timeouts
-
-(defvar drover-stall--overdue (make-hash-table :test #'equal)
-  "The commands run past their timeouts, by conversation key.
-Each value is a plist of :call, the command's identifier, :line, what
-the session shows, and :since, when its timeout passed.")
-
-(defvar drover-stall--seen-calls (make-hash-table :test #'equal)
-  "The flagged commands the user saw, (CONVERSATION . CALL) to when.
-Seen, a command is flagged no more, however long it runs.")
-
-(defvar drover-stall--deadlines (make-hash-table :test #'equal)
-  "The sessions running a command whose timeout is still to pass.
-Their keys mapped to the earliest such deadline, a float time.")
-
-(defvar drover-stall--deadline-timer nil
-  "Timer looking at the sessions whose commands' timeouts pass, or nil.")
-
-(defvar drover-stall--copies (make-hash-table :test #'eq :weakness 'key)
-  "Records given what the watch tells, each mapped to (STATE . COPY).")
-
-(defun drover-stall-shell-calls (session)
-  "Return the shell commands SESSION runs that were called with a timeout.
-Each a plist of :id, :command, :started and :timeout, as its backend
-tells them (:shell-calls of `drover-register-backend'); none from a
-backend that does not.  Those whose fields do not read are left out."
-  (let* ((function (drover-backend-property session :shell-calls))
-         (calls (and (functionp function)
-                     (drover-with-reporting "shell calls" (funcall function session)))))
-    (seq-filter (lambda (call)
-                  (and (plistp call) (plist-get call :id)
-                       (numberp (plist-get call :started)) (numberp (plist-get call :timeout))))
-                (and (proper-list-p calls) calls))))
-
-(defun drover-stall--duration (seconds)
-  "Return SECONDS as a short duration, such as \"10 min\" or \"90 s\"."
-  (if (and (>= seconds 120) (zerop (mod (round seconds) 60)))
-      (format "%d min" (/ (round seconds) 60))
-    (format "%d s" (round seconds))))
-
-(defun drover-stall--line (call)
-  "Return the line a session shows for CALL, run past its timeout."
-  (let ((deadline (+ (plist-get call :started) (plist-get call :timeout))))
-    (drover-bound-line
-     (format "Running past its %s timeout since %s: %s"
-             (drover-stall--duration (plist-get call :timeout))
-             (format-time-string "%H:%M" deadline)
-             (or (drover-bound-line (format "%s" (or (plist-get call :command) ""))) "a shell command")))))
-
-(defun drover-stall--flag (conversation keys call now)
-  "Flag CALL of CONVERSATION, run past its timeout at NOW or before.
-KEYS are the sessions showing the conversation, taken in again."
-  (let ((old (gethash conversation drover-stall--overdue)))
-    (unless (equal (plist-get old :call) (plist-get call :id))
-      (puthash conversation
-               (list :call (plist-get call :id) :line (drover-stall--line call)
-                     :since (min now (+ (plist-get call :started) (plist-get call :timeout))))
-               drover-stall--overdue)
-      (drover-take-in-again keys))))
-
-(defun drover-stall--unflag (conversation &optional keys)
-  "Take the flag of CONVERSATION off, if it has one, KEYS taken in again."
-  (when (gethash conversation drover-stall--overdue)
-    (remhash conversation drover-stall--overdue)
-    (drover-take-in-again (or keys (gethash conversation (drover--index-engines (drover-index)))
-                              (list conversation)))))
-
-(defun drover-stall--busy-p (session)
-  "Return non-nil when SESSION may run a shell command: its turn or work runs."
-  (or (drover-session-turn-active-p session)
-      (drover-session-background session)))
-
-(defun drover-stall--watched-p (session)
-  "Return non-nil when SESSION is one of this host's that drover watches."
-  (and (drover-own-session-p session)
-       (not (drover-session-archived-p session))
-       (not (drover-stall--unwatched-p session))))
-
-(defconst drover-stall--calls-interval 5
-  "Seconds at least between two looks at the commands of a session at work.
-A turn changes its session many times a second; a timeout is minutes.")
-
-(defvar drover-stall--calls-looked (make-hash-table :test #'equal)
-  "When the commands of each session at work were last looked at, by key.")
-
-(defun drover-stall--follow-calls (key session now &optional due)
-  "Bring the flag of SESSION, of KEY, up to date with its commands at NOW.
-A command past its timeout, not seen, flags its conversation; the
-earliest timeout still to pass is timed.  A session at work is looked
-at once per `drover-stall--calls-interval' seconds, unless DUE, its
-change meanwhile looked at once the interval passed."
-  (let ((looked (gethash key drover-stall--calls-looked)))
-    (if (and (not due) looked (drover-stall--busy-p session)
-             (< (- now looked) drover-stall--calls-interval))
-        (let ((again (+ looked drover-stall--calls-interval)))
-          (puthash key (min again (gethash key drover-stall--deadlines again)) drover-stall--deadlines)
-          (drover-stall--arm-deadlines))
-      (puthash key now drover-stall--calls-looked)
-      (drover-stall--look-at-calls key session now))))
-
-(defun drover-stall--look-at-calls (key session now)
-  "Bring the flag of SESSION, of KEY, up to date with its commands at NOW.
-See `drover-stall--follow-calls'."
-  (let* ((conversation (drover--conversation-key session))
-         (calls (and (drover-stall--watched-p session)
-                     (drover-stall--busy-p session)
-                     (drover-stall-shell-calls session)))
-         (overdue nil)
-         (next nil))
-    (dolist (call calls)
-      (let ((deadline (+ (plist-get call :started) (plist-get call :timeout))))
-        (cond
-         ((gethash (cons conversation (plist-get call :id)) drover-stall--seen-calls))
-         ((<= deadline now)
-          (when (or (null overdue) (< deadline (+ (plist-get overdue :started) (plist-get overdue :timeout))))
-            (setq overdue call)))
-         ((or (null next) (< deadline next))
-          (setq next deadline)))))
-    (let ((keys (drover--notify-conversation-keys session))
-          (flagged (gethash conversation drover-stall--overdue)))
-      (cond
-       (overdue (drover-stall--flag conversation keys overdue now))
-       ;; A flag stays while its command runs, an earlier one ended.
-       ((and flagged (not (seq-some (lambda (call) (equal (plist-get call :id) (plist-get flagged :call)))
-                                    calls)))
-        (drover-stall--unflag conversation keys))))
-    (if next
-        (puthash key next drover-stall--deadlines)
-      (remhash key drover-stall--deadlines))
-    (drover-stall--arm-deadlines)))
-
-(defun drover-stall--arm-deadlines ()
-  "Time the look at the session whose command's timeout passes first."
-  (when (timerp drover-stall--deadline-timer)
-    (cancel-timer drover-stall--deadline-timer)
-    (setq drover-stall--deadline-timer nil))
-  (let ((next nil))
-    (maphash (lambda (_ time) (when (or (null next) (< time next)) (setq next time)))
-             drover-stall--deadlines)
-    (when next
-      (setq drover-stall--deadline-timer
-            ;; A moment past it: the command may end as its timeout passes.
-            (run-at-time (max 0 (- (+ next 1) (float-time))) nil #'drover-stall--deadlines-due)))))
-
-(defun drover-stall--deadlines-due ()
-  "Look at the sessions whose commands' timeouts passed, from a timer."
-  (drover-with-reporting "stall watch"
-    (setq drover-stall--deadline-timer nil)
-    (let ((now (float-time))
-          (due nil))
-      (maphash (lambda (key time) (when (<= time now) (push key due))) drover-stall--deadlines)
-      (dolist (key due)
-        (remhash key drover-stall--deadlines)
-        (when-let* ((session (drover-index-session key)))
-          (drover-stall--follow-calls key session now t)))
-      (drover-stall--arm-deadlines))))
-
-(defun drover-stall--seen (session)
-  "Note that the user saw SESSION: the command flagged in it is flagged no more.
-For `drover-mark-seen-functions'."
-  (when (drover-own-session-p session)
-    (let ((conversation (drover--conversation-key session)))
-      (when-let* ((flagged (gethash conversation drover-stall--overdue)))
-        (puthash (cons conversation (plist-get flagged :call)) (float-time) drover-stall--seen-calls)
-        (drover-stall--save)
-        (drover-stall--unflag conversation)))))
+(defvar drover-stall--unwatched-copies (make-hash-table :test #'eq :weakness 'key)
+  "Records whose conversation's choice they do not tell, each mapped to its copy.")
 
 (defun drover-stall--record (record)
-  "Return RECORD, or a copy telling what the watch of stalls tells of it.
-Its choice (the slot `unwatched'), and a command it runs past its
-timeout: STATUS then shows `failed' since the timeout passed, with the
-command as its detail and no brief, the status of its turn kept beside
-\(see `drover-session-turn-status').  A copy is made once per record and
-state.  For `drover-stall-function'."
-  (let* ((conversation (drover--conversation-key record))
-         (unwatched (drover-stall--unwatched-p record))
-         (flag (and (not unwatched) (gethash conversation drover-stall--overdue))))
-    (if (and (eq unwatched (and (drover-session-unwatched record) t)) (null flag)
-             (null (drover-session-overdue record)))
+  "Return RECORD, or a copy telling its conversation's choice of the watch.
+That is its slot `unwatched'.  A copy is made once per record.  For
+`drover-stall-function'."
+  (let ((unwatched (drover-stall--unwatched-p record)))
+    (if (eq unwatched (and (drover-session-unwatched record) t))
         record
-      (let ((state (cons unwatched flag))
-            (made (gethash record drover-stall--copies)))
-        (if (and made (equal (car made) state))
-            (cdr made)
+      (or (gethash record drover-stall--unwatched-copies)
           (let ((copy (drover-copy-record record)))
-            (setf (drover-session-unwatched copy) unwatched
-                  (drover-session-overdue copy) (plist-get flag :line))
-            (when flag
-              (setf (drover-session-turn copy) (drover-session-turn-status record)
-                    (drover-session-status copy) 'failed
-                    (drover-session-since copy) (plist-get flag :since)
-                    (drover-session-detail copy) (plist-get flag :line)
-                    (drover-session-brief copy) nil))
-            (puthash record (cons state copy) drover-stall--copies)
-            copy))))))
+            (setf (drover-session-unwatched copy) unwatched)
+            (puthash record copy drover-stall--unwatched-copies))))))
 
 ;;;; Turns that ended waiting
 
@@ -388,7 +200,7 @@ state.  For `drover-stall-function'."
   "Version of the format of the file of what the watch judged.")
 
 (defconst drover-stall--limit 500
-  "How many turns judged, and commands seen, the file keeps, the newest.")
+  "How many turns judged the file keeps, the newest.")
 
 (defvar drover-stall--turns nil
   "The turns judged, by conversation key, or nil until read.
@@ -421,8 +233,7 @@ Each value is a plist of :signature, of the turn's prompt and reply,
 
 (defun drover-stall--table ()
   "Return the table of the turns judged, read from its file the first time.
-The commands the user saw are read too.  A file that does not read is
-warned of, and written anew."
+A file that does not read is warned of, and written anew."
   (or drover-stall--turns
       (let ((table (make-hash-table :test #'equal)))
         (setq drover-stall--turns table)
@@ -433,31 +244,24 @@ warned of, and written anew."
                         ,(and state (pred symbolp)) ,what ,(and time (pred numberp)))
                  (puthash key (list :signature signature :state state
                                     :what (and (stringp what) (drover-bound-line what)) :time time)
-                          table))
-                (`(seen ,(and key (pred drover--notify-key-p)) ,call ,(and time (pred numberp)))
-                 (puthash (cons key call) time drover-stall--seen-calls))))
+                          table))))
           (error (drover-warn "What the watch of stalls judged does not read, and is written anew: %s"
                               (drover-error-message err))))
         table)))
 
 (defun drover-stall--save ()
-  "Write the turns judged and the commands seen, the newest of each."
-  (let ((turns nil)
-        (seen nil))
+  "Write the turns judged, the newest."
+  (let ((turns nil))
     (maphash (lambda (key entry)
                (push (list 'turn key (plist-get entry :signature) (plist-get entry :state)
                            (plist-get entry :what) (plist-get entry :time))
                      turns))
              (drover-stall--table))
-    (maphash (lambda (key time) (push (list 'seen (car key) (cdr key) time) seen))
-             drover-stall--seen-calls)
     (condition-case err
-        (drover-write-data (drover-stall-file) "Turns and commands the watch of stalls judged"
+        (drover-write-data (drover-stall-file) "Turns the watch of stalls judged"
                            drover-stall--version :entries
-                           (append (seq-take (sort turns :key (lambda (entry) (nth 5 entry)) :reverse t)
-                                             drover-stall--limit)
-                                   (seq-take (sort seen :key (lambda (entry) (nth 3 entry)) :reverse t)
-                                             drover-stall--limit)))
+                           (seq-take (sort turns :key (lambda (entry) (nth 5 entry)) :reverse t)
+                                     drover-stall--limit))
       (error (drover-warn "What the watch of stalls judged was not saved: %s" (drover-error-message err))))))
 
 (defun drover-stall--judge (conversation signature state &optional what)
@@ -475,7 +279,9 @@ warned of, and written anew."
 A session of this host's own backends, watched, at the top of its tree,
 neither archived nor being wrapped up, whose backend tells recaps and
 takes prompts."
-  (and (drover-stall--watched-p session)
+  (and (drover-own-session-p session)
+       (not (drover-session-archived-p session))
+       (not (drover-stall--unwatched-p session))
        (null (drover-session-parent session))
        (drover-supports-p session :submit)
        (functionp (drover-backend-property session :recap))
@@ -793,38 +599,20 @@ the session's."
                      drover-changed-sessions))
         (let ((session (drover-index-session key)))
           (cond
-           ((null session)
-            (remhash key drover-stall--seen-updated)
-            (remhash key drover-stall--calls-looked)
-            (remhash key drover-stall--deadlines))
-           ((drover-own-session-p session)
-            (drover-stall--follow-calls key session now)
-            (if (drover-stall--eligible-p session)
-                (drover-stall--note key session now)
-              (remhash key drover-stall--queue))))))
-      ;; A flag whose session is gone goes.
-      (let ((gone nil))
-        (maphash (lambda (conversation _)
-                   (unless (or (gethash conversation (drover--index-engines (drover-index)))
-                               (drover-index-session conversation))
-                     (push conversation gone)))
-                 drover-stall--overdue)
-        (dolist (conversation gone)
-          (remhash conversation drover-stall--overdue))))))
+           ((null session) (remhash key drover-stall--seen-updated))
+           ((drover-stall--eligible-p session) (drover-stall--note key session now))
+           (t (remhash key drover-stall--queue))))))))
 
 (defun drover-stall--stop ()
   "Cancel the timers of the watch and forget what it follows in memory."
-  (dolist (timer (list drover-stall--queue-timer drover-stall--deadline-timer))
-    (when (timerp timer) (cancel-timer timer)))
+  (when (timerp drover-stall--queue-timer)
+    (cancel-timer drover-stall--queue-timer))
   (maphash (lambda (_ timer) (cancel-timer timer)) drover-stall--graces)
   (maphash (lambda (_ cancel) (when (functionp cancel) (funcall cancel))) drover-stall--asking)
-  (setq drover-stall--queue-timer nil
-        drover-stall--deadline-timer nil)
+  (setq drover-stall--queue-timer nil)
   (clrhash drover-stall--graces)
   (clrhash drover-stall--asking)
   (clrhash drover-stall--queue)
-  (clrhash drover-stall--deadlines)
-  (clrhash drover-stall--calls-looked)
   (clrhash drover-stall--seen-updated))
 
 ;;;###autoload
@@ -833,22 +621,13 @@ the session's."
 A turn whose short final reply tells it waits on something other than
 its user, as the cheap model reads it, is prompted once to check it,
 when nothing will wake it: no work it left running, nothing scheduled.
-A shell command run past its timeout makes its session need you,
-whatever its notifications.  `drover-toggle-stall-watch' turns either
-off for a conversation.  Turning the mode off takes the flags off."
+`drover-toggle-stall-watch' turns the watch off for a conversation."
   :global t
   :group 'drover
   (remove-hook 'drover-changed-hook #'drover-stall--changed)
-  (remove-hook 'drover-mark-seen-functions #'drover-stall--seen)
   (drover-stall--stop)
-  (let ((flagged (hash-table-keys drover-stall--overdue)))
-    (clrhash drover-stall--overdue)
-    (dolist (conversation flagged)
-      (drover-take-in-again (or (gethash conversation (drover--index-engines (drover-index)))
-                                (list conversation)))))
   (when drover-stall-mode
     (add-hook 'drover-changed-hook #'drover-stall--changed)
-    (add-hook 'drover-mark-seen-functions #'drover-stall--seen)
     (drover-stall--table)
     (drover-start)
     (let ((drover-changed-sessions t))
@@ -864,8 +643,8 @@ off for a conversation.  Turning the mode off takes the flags off."
   (setq drover-stall-function nil)
   nil)
 
-;; Records tell the choice of their conversation whether the mode runs,
-;; so that peers show it; a flag only while it runs.
+;; Records tell the choice of their conversation whether the mode runs
+;; or not, so that peers show it.
 (setq drover-stall-function #'drover-stall--record)
 
 ;; Reloaded with the mode on, follow anew: what was judged stays.

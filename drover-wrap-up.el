@@ -364,16 +364,15 @@ Return a function showing it as it is again, for a refusal."
 
 (defun drover-wrap-up--shown (record)
   "Return RECORD, or a copy showing it working while its session is closed.
-One that works, waits for the user or runs a command past its timeout
-tells so itself; of another host, its owner's word then stands.  A copy
-is made once per record.  For `drover-wrap-up-function'."
+One that works or waits for the user tells so itself; of another host,
+its owner's word then stands.  A copy is made once per record.  For
+`drover-wrap-up-function'."
   (let* ((conversation (and (> (hash-table-count drover-wrap-up--closing) 0)
                             (drover--conversation-key record)))
          (since (and conversation (gethash conversation drover-wrap-up--closing))))
     (cond
      ((null since) record)
      ((or (drover-session-archived record)
-          (drover-session-overdue record)
           (not (memq (drover-session-status record) '(done idle failed))))
       (when (drover-session-host record)
         (remhash conversation drover-wrap-up--closing))

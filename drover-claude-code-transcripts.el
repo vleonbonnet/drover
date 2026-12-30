@@ -516,7 +516,7 @@ left out.  Its other titles are read apart (see
     data))
 
 (defconst drover-claude-code-transcripts--task-regexp
-  "\"backgroundTaskId\"\\|\"async_launched\"\\|<task-notification>\\|\"handback\":true"
+  "\"backgroundTaskId\"\\|\"async_launched\"\\|<task-notification>\\|\"handback\":true\\|\"task_id\""
   "What the records of a background task's start or end hold.")
 
 (defconst drover-claude-code-transcripts--task-limit 20
@@ -543,69 +543,88 @@ call: found in the reply that made it, before its result."
 
 (defun drover-claude-code-transcripts--ended-tasks (text)
   "Return the identifiers of the tasks whose end the notifications in TEXT tell.
-Each <task-notification> with a <task-id> and a <status>; the report
-after its <result> is the model's to read, and never looked into."
+Those each <task-notification> with a <status> names, a <task-id> each:
+one tells the end of several, as of those a process gone since left.
+The report after its <result> is the model's to read, and never looked
+into."
   (let ((ids nil)
-        (start 0))
-    (while (string-match "<task-notification>\\(\\(?:.\\|\n\\)*?\\)</task-notification>" text start)
-      (let ((body (car (split-string (match-string 1 text) "<result>"))))
-        (setq start (match-end 0))
-        (when (and (string-match "<status>[ \t\n]*[^< \t\n]" body)
-                   (string-match "<task-id>[ \t\n]*\\([^< \t\n]+\\)" body))
-          (push (match-string 1 body) ids))))
+        (start 0)
+        (end nil))
+    ;; A regexp over a notification overflows its stack on a long report.
+    (while (and (setq start (string-search "<task-notification>" text start))
+                (setq end (string-search "</task-notification>" text start)))
+      (let* ((result (string-search "<result>" text start))
+             (body (substring text start (if result (min result end) end)))
+             (from 0))
+        (when (string-match-p "<status>[ \t\n]*[^< \t\n]" body)
+          (while (string-match "<task-id>[ \t\n]*\\([^< \t\n]+\\)" body from)
+            (push (match-string 1 body) ids)
+            (setq from (match-end 0)))))
+      (setq start end))
     ids))
 
-(defun drover-claude-code-transcripts--tasks (beg end tasks)
+(defun drover-claude-code-transcripts--tasks (beg end tasks &optional title-before)
   "Return TASKS with what the records between BEG and END tell of background work.
 TASKS, and the value, are the background tasks of the conversation not
-known to have ended, oldest first, as (ID :title TITLE :launched TIME
-:timeout SECONDS): a subagent or a shell its agent started in the
-background, from the result of the call that started it, until a
-notification tells the task's end, with a status, or the subagent hands
-its report back; SECONDS, for a shell the CLI moved to the background
-as the timeout its call gave passed, at TIME, is that timeout, else
-nil.  A notification without a status comes while the task runs.  The
-newest `drover-claude-code-transcripts--task-limit' are kept."
-  (cl-flet ((start (id title time &optional timeout)
-              (setq tasks (append (assoc-delete-all id tasks)
-                                  (list (append (list id :title title :launched time)
-                                                (and timeout (list :timeout timeout)))))))
+known to have ended, oldest first, as (ID :title TITLE :launched TIME):
+a subagent or a shell its agent started in the background, or a command
+the CLI moved there as its timeout passed, from the result of the call
+that started it, until its end.  That is the notification the CLI queues
+as the task ends, with a status, whether it starts a turn or goes to the
+one running, which records it as no message of the user's; the subagent
+handing its report back; or the agent stopping it, which no notification
+tells.  A notification without a status comes while the task runs.
+TITLE-BEFORE is a function of a call's identifier returning its title
+from the records before BEG, for a call made there.  The newest
+`drover-claude-code-transcripts--task-limit' are kept."
+  (cl-flet ((start (id title time)
+              (setq tasks (append (assoc-delete-all id tasks) (list (list id :title title :launched time)))))
             (end (id) (setq tasks (assoc-delete-all id tasks))))
     (save-excursion
       (goto-char beg)
       (while (re-search-forward drover-claude-code-transcripts--task-regexp end t)
         (when-let* ((record (drover-transcript-line))
-                    ((equal (alist-get 'type record) "user"))
                     ((not (alist-get 'isSidechain record))))
-          (let* ((result (alist-get 'toolUseResult record))
-                 (origin (alist-get 'origin record))
-                 (content (alist-get 'content (alist-get 'message record)))
-                 (time (drover-transcript-time (alist-get 'timestamp record))))
-            (cond
-             ((and (drover-json-object-p result) (stringp (alist-get 'backgroundTaskId result)))
-              (let ((use (and (listp content)
-                              (seq-some (lambda (block)
-                                          (and (drover-json-object-p block) (alist-get 'tool_use_id block)))
-                                        content))))
-                (start (alist-get 'backgroundTaskId result)
-                       (or (and (stringp use)
-                                (drover-claude-code-transcripts--tool-use-title
-                                 use (point-min) (line-beginning-position)))
-                           "background shell")
-                       time
-                       (let ((timeout (alist-get 'timedOutAfterMs result)))
-                         (and (numberp timeout) (> timeout 0) (/ timeout 1000.0))))))
-             ((and (drover-json-object-p result) (equal (alist-get 'status result) "async_launched")
-                   (stringp (alist-get 'agentId result)))
-              (start (alist-get 'agentId result)
-                     (or (drover-transcript-text (alist-get 'description result)) "background agent")
-                     time))
-             ((and (drover-json-object-p origin) (eq (alist-get 'handback origin) t)
-                   (stringp (alist-get 'senderTaskId origin)))
-              (end (alist-get 'senderTaskId origin)))
-             ((and (drover-json-object-p origin) (equal (alist-get 'kind origin) "task-notification"))
-              (when-let* ((text (drover-claude-code--texts content)))
-                (mapc #'end (drover-claude-code-transcripts--ended-tasks text)))))))
+          (pcase (alist-get 'type record)
+            ("queue-operation"
+             ;; Queued or taken from the queue: a task that ends as it moves
+             ;; to the background is queued before its start is told.
+             (when-let* ((text (alist-get 'content record))
+                         ((stringp text))
+                         ((string-prefix-p "<task-notification>" text)))
+               (mapc #'end (drover-claude-code-transcripts--ended-tasks text))))
+            ("user"
+             (let ((result (alist-get 'toolUseResult record))
+                   (origin (alist-get 'origin record))
+                   (content (alist-get 'content (alist-get 'message record)))
+                   (time (drover-transcript-time (alist-get 'timestamp record))))
+               (cond
+                ((and (drover-json-object-p result) (stringp (alist-get 'backgroundTaskId result)))
+                 (let ((use (and (listp content)
+                                 (seq-some (lambda (block)
+                                             (and (drover-json-object-p block) (alist-get 'tool_use_id block)))
+                                           content))))
+                   (start (alist-get 'backgroundTaskId result)
+                          (or (and (stringp use)
+                                   (or (drover-claude-code-transcripts--tool-use-title
+                                        use (point-min) (line-beginning-position))
+                                       (and title-before (funcall title-before use))))
+                              "background shell")
+                          time)))
+                ((and (drover-json-object-p result) (equal (alist-get 'status result) "async_launched")
+                      (stringp (alist-get 'agentId result)))
+                 (start (alist-get 'agentId result)
+                        (or (drover-transcript-text (alist-get 'description result)) "background agent")
+                        time))
+                ;; What TaskStop answers, once it stopped the task.
+                ((and (drover-json-object-p result) (stringp (alist-get 'task_id result)))
+                 (end (alist-get 'task_id result)))
+                ((and (drover-json-object-p origin) (eq (alist-get 'handback origin) t)
+                      (stringp (alist-get 'senderTaskId origin)))
+                 (end (alist-get 'senderTaskId origin)))
+                ((and (drover-json-object-p origin) (equal (alist-get 'kind origin) "task-notification"))
+                 (when-let* ((text (drover-claude-code--texts content)))
+                   (mapc #'end (drover-claude-code-transcripts--ended-tasks text)))))))))
         (forward-line 1))))
   (last tasks drover-claude-code-transcripts--task-limit))
 
@@ -1255,6 +1274,10 @@ as a title.  Return non-nil when the transcript is to be read again."
 Each (SIZE INODE . TASKS): TASKS as `drover-claude-code-transcripts--tasks'
 folds them, over the file's first SIZE bytes, whole lines.")
 
+;; Reloaded, fold them anew: a task whose end an older drover did not
+;; read would run forever, the bytes telling it read already.
+(clrhash drover-claude-code-transcripts--task-files)
+
 (defun drover-claude-code-transcripts--file-tasks (file)
   "Return the background tasks transcript FILE tells, not known to have ended.
 As `drover-claude-code-transcripts--tasks' folds them over the whole
@@ -1262,7 +1285,9 @@ file: read whole the first time it is asked, then what was appended
 since, its last line cut short left for the next time.  The index of
 transcripts reads a transcript's head and tail alone, and a task's start
 lies wherever its turn began, before requests of tens of kilobytes the
-CLI records whole: only the sessions running ask, so few are read so."
+CLI records whole: only the sessions running ask, so few are read so.
+The call of a command the CLI moved to the background as its timeout
+passed was read minutes before: its title is looked for back from there."
   (when-let* ((attributes (file-attributes file)))
     (let* ((size (file-attribute-size attributes))
            (inode (file-attribute-inode-number attributes))
@@ -1277,7 +1302,13 @@ CLI records whole: only the sessions running ask, so few are read so."
           (goto-char (point-max))
           (when (search-backward "\n" nil t)
             (let ((end (1+ (point))))
-              (setq tasks (drover-claude-code-transcripts--tasks (point-min) end tasks)
+              (setq tasks (drover-claude-code-transcripts--tasks
+                           (point-min) end tasks
+                           (lambda (call)
+                             (drover-transcript-look-back
+                              file from 0
+                              (lambda (beg end)
+                                (drover-claude-code-transcripts--tool-use-title call beg end)))))
                     from (+ from (drover-transcript--bytes (point-min) end)))))))
       (puthash file (cons from (cons inode tasks)) drover-claude-code-transcripts--task-files)
       tasks)))
@@ -1302,58 +1333,6 @@ report back."
                      (plist-get (cdr task) :title)))
               (drover-claude-code-transcripts--file-tasks file))))
 
-;; Claude Code's Bash runs a command in the foreground for the timeout
-;; its call gives, two minutes by default and ten at most, then moves it
-;; to the background, the call's result telling `timedOutAfterMs'; one
-;; the call runs in the background has no timeout.
-
-(defconst drover-claude-code-transcripts--bash-timeout 120
-  "Seconds Claude Code's Bash runs a command in the foreground by default.")
-
-(defconst drover-claude-code-transcripts--bash-timeout-limit 600
-  "Seconds at most Claude Code's Bash runs a command in the foreground.")
-
-(defun drover-claude-code-transcripts-shell-calls (id &optional since)
-  "Return the shell commands conversation ID runs that its calls gave a timeout.
-As its transcript tells them: the shells the CLI moved to the background
-as their timeouts passed, not known to have ended, at SINCE or after, a
-float time, when given (see `drover-claude-code-transcripts-background'),
-and the calls of Bash its newest turn waits on, in the foreground.
-Each a plist of :id, :command, :started and :timeout.  The backend's
-:recorded-shell-calls."
-  (when-let* ((file (drover-claude-code-transcripts--file id)))
-    (append
-     (seq-keep (lambda (task)
-                 (when-let* ((timeout (plist-get (cdr task) :timeout))
-                             (launched (plist-get (cdr task) :launched))
-                             ((or (null since)
-                                  (>= launched (- since drover-claude-code-transcripts--clock-slack)))))
-                   (list :id (car task) :command (plist-get (cdr task) :title)
-                         :started (- launched timeout) :timeout timeout)))
-               (drover-claude-code-transcripts--file-tasks file))
-     (seq-keep (lambda (call)
-                 (pcase-let ((`(,call-id ,name ,input ,time) call))
-                   (when (and (equal name "Bash") (numberp time) (listp input)
-                              (not (eq (alist-get 'run_in_background input) t))
-                              (or (null since) (>= time (- since drover-claude-code-transcripts--clock-slack))))
-                     (let ((timeout (alist-get 'timeout input)))
-                       (list :id call-id
-                             :command (drover-transcript-text (alist-get 'command input))
-                             :started time
-                             :timeout (if (and (numberp timeout) (> timeout 0))
-                                          (min (/ timeout 1000.0) drover-claude-code-transcripts--bash-timeout-limit)
-                                        drover-claude-code-transcripts--bash-timeout))))))
-               (drover-transcript-pending-calls file #'drover-claude-code-transcripts--fold-call)))))
-
-(defun drover-claude-code-transcripts--shell-calls (session)
-  "Return the shell commands SESSION runs that its calls gave a timeout.
-Of a conversation the CLI runs in another terminal or in the background,
-since its process started (see `drover-claude-code-transcripts-shell-calls');
-none of one no process runs.  The backend's :shell-calls."
-  (when-let* ((id (drover-session-engine-id session))
-              (agent (gethash id drover-claude-code-transcripts--agents)))
-    (drover-claude-code-transcripts-shell-calls id (plist-get agent :started))))
-
 (defun drover-claude-code-transcripts-retry (id)
   "Return the retry the turn of conversation ID waits for, or nil.
 A plist of :attempt, :at and :message, as its transcript tells it (see
@@ -1367,9 +1346,8 @@ after it."
 (defun drover-claude-code-transcripts--fold-call (record pending)
   "Return the calls waiting after RECORD, of a transcript, given PENDING.
 For `drover-transcript-pending-call': a tool's call of the assistant is
-added, as (ID NAME INPUT TIME), TIME when it was recorded, one whose
-result came removed, and a prompt of the user ends them all, its turn
-being another."
+added, one whose result came removed, and a prompt of the user ends
+them all, its turn being another."
   (let ((type (alist-get 'type record))
         (content (alist-get 'content (alist-get 'message record))))
     (cond
@@ -1377,9 +1355,7 @@ being another."
      ((and (equal type "assistant") (proper-list-p content))
       (dolist (part content)
         (when (and (consp part) (equal (alist-get 'type part) "tool_use") (stringp (alist-get 'id part)))
-          (push (list (alist-get 'id part) (alist-get 'name part) (alist-get 'input part)
-                      (drover-transcript-time (alist-get 'timestamp record)))
-                pending)))
+          (push (list (alist-get 'id part) (alist-get 'name part) (alist-get 'input part)) pending)))
       pending)
      ((and (equal type "user") (not (eq (alist-get 'isMeta record) t)))
       (let ((results (and (proper-list-p content)
@@ -1917,8 +1893,6 @@ The first time, note it: replies before count as seen (see
    :recorded-run #'drover-claude-code-transcripts--recorded-run
    :recorded-title #'drover-claude-code-transcripts--recorded-title
    :recorded-turn #'drover-claude-code-transcripts--recorded-turn
-   :recorded-shell-calls #'drover-claude-code-transcripts-shell-calls
-   :shell-calls #'drover-claude-code-transcripts--shell-calls
    :pending-call #'drover-claude-code-transcripts-pending-call
    :recorded-seen #'drover-claude-code-transcripts--recorded-seen
    :caches t
