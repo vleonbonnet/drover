@@ -4668,7 +4668,9 @@ of the fixture's, `volume', told by its name as /Volumes/Share is."
 (ert-deftest drover-test-other-volume ()
   "A share, another drive or a mounted volume is told by its name."
   (cl-letf (((symbol-function 'file-symlink-p) #'ignore))
-    (dolist (name '("//nas/share/a/" "/Volumes/Share/a" "/mnt/nas/a" "/media/usb/" "/run/media/val/usb/a" "/net/h/a"))
+    (dolist (name (if (eq system-type 'windows-nt)
+                      '("//nas/share/a/" "y:/a")
+                    '("//nas/share/a/" "/Volumes/Share/a" "/mnt/nas/a" "/media/usb/" "/run/media/val/usb/a" "/net/h/a")))
       (should (drover--other-volume-p name)))
     (dolist (name '("/" "/home/val/a/" "/Volumes/" "/mnt" "~/" "/mntx/a/b"))
       (should-not (drover--other-volume-p name))))
@@ -4680,7 +4682,7 @@ of the fixture's, `volume', told by its name as /Volumes/Share is."
                (lambda (file) (if (string-prefix-p (expand-file-name "~/") (file-name-as-directory file)) "/mnt/home"
                                 (funcall tell file))))))
     (should-not (drover--other-volume-p "~/src/"))
-    (should (drover--other-volume-p "/mnt/nas/a/"))))
+    (should (drover--other-volume-p (if (eq system-type 'windows-nt) "y:/a/" "/mnt/nas/a/")))))
 
 (ert-deftest drover-test-index-refresh-reported-backend ()
   "A refresh asks a backend reporting its changes only for the sessions whose branch changed."
