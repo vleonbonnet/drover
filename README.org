@@ -96,6 +96,12 @@ Drover wakes this host's sessions whose turn ended waiting on something nothing 
 
 =M= (=drover-toggle-stall-watch=), for monitor, turns the watch off, or on again, for the conversation at point. Drover keeps the choice in =stall-unwatched.eld= of =drover-state-directory=, and the menu shows =Stall watch on= or =off= among the session settings. A session of another host is watched by that host, which keeps the choice. What the watch judged is kept in =stall.eld=, so that a restart prompts nothing again.
 
+** Failing jobs
+
+Drover gives this host's scheduled jobs that keep failing to an agent, rather than warn you (=drover-failing-mode=, on as drover starts). The jobs are OpenCode's automations and the prompts of drover's queue (see [[*Routines][Routines]]). The session that created the job gets it, or a new session when that one is archived or gone. The agent is told what failed, and to fix the job, run it at another time, or pause or delete it. It asks you only what it cannot decide or do itself.
+
+A job that runs again within =drover-failing-soon= seconds (an hour) is given after =drover-failing-patience= failures in a row (3); a job that runs later, or never again, at its first failure. A job that still fails is given =drover-failing-attempts= times at most (3); the last time, the agent is told to pause it and tell you why. A job you paused, cancelled or deleted is left alone. =(remove-hook 'drover-start-hook #'drover-failing-mode)= before drover starts keeps it off.
+
 ** Notifications
 
 A turn that ends with a subagent or a shell still running in the background is done, then idle once seen, as any turn: its reply waits for you, and the list shows the work beside the session. =J= (=drover-toggle-background-work=) chooses otherwise for the session at point: its work then keeps it working until the work ends. Drover keeps the choice for the conversation, in =background-work.eld= of =drover-state-directory=, and the menu shows =Jobs busy on= or =off= among the session settings, beside =!= for notifications. A session of another host is that host's to show, which keeps the choice; the menu shows the choice you made at once, until that host tells it back. The choice changes what the session shows, and nothing else: a hand-off, a wrap-up and a prompt scheduled for the end of its turn go once the turn ended, whatever work runs on.

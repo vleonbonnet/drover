@@ -18,6 +18,7 @@
 | =drover-notify.el=                  | Notifications on the desktop of the sessions coming to need the user, this host's and its peers', those the user chose (=!=): told once due, unless looked at, removed as they no longer need the user; the choice itself is the core's, which the pushes to phones follow too                                                                                                                                                                                                                                                                                                                                                                                           |
 | =drover-subagent-notice.el=         | Subagent questions: the parent of an OpenCode subagent asking a question is noticed it may answer if its task settles the answer, and an idle parent is woken once the question has waited; the questions told are kept in =subagent-questions.eld=, so a restart tells nothing again                                                                                                                                                                                                                                                                                                                                                                                    |
 | =drover-stall.el=                   | Stalled sessions: a turn whose short final reply tells, as the cheap model reads it, that it waits on something other than the user, prompted once when nothing will wake it, after the work it left running ended without a turn; the choice of a conversation (=M=); what was judged kept in =stall.eld= |
+| =drover-failing.el=                 | Routines that keep failing, given to an agent: the session that created one, or a new session when that one is archived or gone; when, how often, and what it is told; what was given kept in =failing.eld= |
 | =drover-search.el=                  | The search of sessions, =S=: candidates matched as keys are typed, scoped and ordered as the list, a completion style of its own; the backends searching what was said, debounced, cancelled, bounded and merged; the menu of the settings scoping it                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | =drover-list.el=                    | The lists of sessions, the one of an ordinary window and the sidebar: collapsible =magit-section= groups, proportional font, a layout chosen by width; animated glyphs; the recap of a session's last turn; selecting sessions with the region; moving between sessions for the menu                                                                                                                                                                                                                                                                                                                                                                                     |
 | =drover-pending.el=                 | Prompts for a session waiting on its user: the question asked whatever its front end and host (send past the requests, dismissing them, queue behind them, answer, cancel, discard), the backends' :check, :waits and :send through it, and =drover-dismiss=                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -344,6 +345,33 @@ From 2026-12-11 to 2026-12-30, the watch also flagged a shell command that ran p
 
 A turn that ended waiting on such a command is still judged, as any turn that left work running.  An older drover's =stall.eld= also holds the commands the user saw (=seen=), which are not read.
 
+* Routines that keep failing
+
+A routine runs with nobody watching: an automation of OpenCode's service, or a prompt of drover's queue (see "Routines").  One that failed told nobody.  In December 2026 a weekly check failed twice in a row, four scheduled prompts never went, and a watch of a Slack thread failed 299 times in a row before it expired.
+
+A warning was the obvious answer, and the user refused it: a user warned of everything reads no warning.  =drover-failing-mode= (=drover-failing.el=) tells an agent instead, which can read why, fix the routine, run it at another time, or pause or delete one nobody needs any more.  The user hears only of what the agent cannot decide or do, as of any session that asks.
+
+** When
+
+The mode reads this host's routines and their runs of a month every =drover-failing-interval= seconds (=drover-routines-recent=, about 10 ms).  A routine's failures count from its last run that succeeded; a run skipped, or not made while automations were off, tells nothing either way.
+
+- One that runs again within =drover-failing-soon= seconds (an hour), or at its next event, may recover by itself: it is given after =drover-failing-patience= failures in a row (three).
+- One that runs later is given at its first failure: a weekly job that waited for three would tell after three weeks.
+- One that will not run again is given at its first failure: a prompt or an automation of one time, one that expired, or one OpenCode paused because its folder or its session is gone.  OpenCode records that pause as it records a user's, with the status =paused= alone; its last run then failed as it was paused (=:updated=).
+- One a user or an agent paused, cancelled or deleted is settled, and never given.
+
+A failure over a day old is left as it is, so that neither the first start of the mode nor a week without Emacs brings back what is long over.
+
+One given is given again when it fails again as often, the failures of the first hour apart, since the agent is at it then.  It is given =drover-failing-attempts= times at most (three) until a run succeeds, so that a job nobody can fix does not wake an agent every day for ever; the last time, the agent is told to pause it and to tell the user why.
+
+** To whom
+
+To the session that created it, which knows what the job is for; for a prompt the user scheduled, to the session it prompts.  A subagent's automation goes to the top of its tree.  When that session is archived or gone, a new session starts, in no window: the user put the old one away, and restoring it would bring back a conversation that was over.  OpenCode's own record tells whether a creator is archived (=:owner=), as drover lists only its newest sessions.  The new session works in the routine's folder, or in the nearest folder above that still exists, as a deleted worktree is one reason a job fails.  It runs in OpenCode for an automation, which only OpenCode's agents can change, else in the harness the user prefers.
+
+The prompt goes through the queue (=drover-schedule-deliver=, of origin =failing=), so it waits for a session that asks something, touches no draft, and is no routine itself.  It shows the last failures as recorded and what the job runs, fenced and without secrets (=drover-summary-redact=).  What was given is saved before the prompt goes, in =failing.eld=, so that a restart gives nothing twice.  When no session takes it, drover warns once and tries again an hour later.
+
+Each host gives its own routines to its own sessions: a peer lists those sessions as any other, and needs to know nothing of this.
+
 ** The choice of a conversation
 
 The watch is on by default, and off for a conversation the user chose (=drover-toggle-stall-watch=, =M=, for monitor, =U= being taken, shown in the menu's Session settings as =Stall watch on= or =off=, after =J=): its turns are not judged.  It is kept as the choices of auto-bury, notifications and work left running are, in =stall-unwatched.eld=, the newest 1000; a record carries it (the slot =unwatched=), whether the mode runs, so that peers show it, and the owner keeps it: on a session of another host, =M= is the action =stall-watch= (see =doc/remote.org=).  =drover-core-generation= is 49 with the slot =unwatched=.
@@ -582,7 +610,7 @@ A package manager updating drover in a running Emacs loads drover's files anew. 
 - =drover-remote-mode= stops its layer as a restart, which its peers ride out, keeping this host's sessions, then starts it again (=drover-remote--restart=, see =doc/remote.org=).
 - =drover-notify-mode= keeps its state: the notifications shown stay, and those due are told.  Only turning it off removes them.
 - =drover-subagent-notice-mode= keeps the wakes of parents due.  Only turning it off cancels them.
-- =drover-summary-mode=, =drover-task-mode=, =drover-attention-mode=, =drover-budget-mode=, =drover-stall-mode=, =drover-fanout-mode= and =drover-goal-mode= set their hooks again and follow anew, keeping what they hold.
+- =drover-summary-mode=, =drover-task-mode=, =drover-attention-mode=, =drover-budget-mode=, =drover-stall-mode=, =drover-failing-mode=, =drover-fanout-mode= and =drover-goal-mode= set their hooks again and follow anew, keeping what they hold.
 - =drover-cheap-title-mode= and =drover-usage-mode-line-mode= keep their state too.  The reloader does not call them, as their names are not those of their features, but a reloader that does would not turn them off: turned off, the first deletes the file OpenCode reads its title model from.
 
 The buffer-local modes, such as =drover-prompt-mode=, are not the reloader's.  The tables of goals and fan-outs of another layout are still dropped and made anew, so a goal running is paused, and an attempt being prepared fails.

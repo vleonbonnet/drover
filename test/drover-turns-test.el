@@ -68,7 +68,7 @@
   "Make OpenCode's database, with the tables and columns read; return it."
   (make-directory (file-name-directory drover-opencode-database) t)
   (let ((db (sqlite-open drover-opencode-database)))
-    (sqlite-execute db "CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, title text, time_created integer)")
+    (sqlite-execute db "CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, directory text, title text, time_created integer, time_archived integer)")
     (sqlite-execute db "CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer, time_created integer NOT NULL, data text NOT NULL)")
     (sqlite-execute db "CREATE TABLE session_part (message_id text, session_id text, ordinal integer, type text, data text)")
     db))
@@ -100,7 +100,7 @@ changed, TEXT what it said, TOOLS the names of the tools it called."
 
 (defun drover-turns-test-oc-session (db id parent time)
   "Add to DB the session ID, a child of PARENT or nil, made at TIME."
-  (sqlite-execute db "INSERT INTO session_v2 VALUES (?, ?, '/work', 'Work', ?)"
+  (sqlite-execute db "INSERT INTO session_v2 VALUES (?, ?, '/work', 'Work', ?, NULL)"
                   (list id parent (round (* 1000 time)))))
 
 (ert-deftest drover-turns-test-opencode ()
