@@ -3603,7 +3603,10 @@ its sessions throughout: told it restarts, never closing it nor
 dimming its sessions, then greeted under a new epoch and following its
 changes.  The agent kept its remote layer on through the load, and
 keeps one connection, its state's timers cancelled."
-  (let ((drover-remote-peers '(("agent"))))
+  ;; Longer than any machine takes to load the files, so that only a
+  ;; restart taken for an end dims its sessions.
+  (let ((drover-remote-peers '(("agent")))
+        (drover-remote-grace 120))
     (drover-remote-mode 1)
     (let ((process-environment (cons (concat "DROVER_AGENT_DIAL=" spyglass-registration-file)
                                      process-environment)))
@@ -3624,7 +3627,7 @@ keeps one connection, its state's timers cancelled."
                                    (and (drover-remote--peer-epoch peer)
                                         (not (equal (drover-remote--peer-epoch peer) epoch))
                                         (eq (drover-remote--peer-state peer) 'open)))
-                                 30)
+                                 100)
         (should-not closed)
         (should-not dropped)
         (should-not dimmed)

@@ -209,7 +209,8 @@ A run that succeeds starts the count anew."
           (drover-failing-check drover-failing-test-now))
         (pcase-let ((`(:create ,directory ,_ ,options) (assq :create drover-test-calls)))
           ;; Its worktree deleted, the nearest directory above it.
-          (should (file-equal-p directory temporary-file-directory))
+          (should (equal (file-name-as-directory (file-truename directory))
+                         (file-name-as-directory (file-truename temporary-file-directory))))
           (should (plist-get options :hidden))
           (should (equal (plist-get options :title) "Failing job: Nightly check")))
         (pcase-let ((`((,link . ,prompt)) (drover-failing-test-queued)))

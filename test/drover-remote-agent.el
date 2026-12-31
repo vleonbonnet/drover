@@ -921,10 +921,12 @@ is as a drover of other layouts made it once those modes are off (see
 tells the modes kept on, those turned off and the files loaded, or the
 error the update ended with."
   (let* ((directory (file-name-directory (locate-library "drover-core")))
+         ;; Compared by name: `file-equal-p' reads the directory's
+         ;; attributes twice, which differ when a program uses it in between.
          (drover (seq-filter (lambda (feature)
                                (when-let* ((file (locate-library (symbol-name feature))))
                                  (and (string-prefix-p "drover" (symbol-name feature))
-                                      (file-equal-p (file-name-directory file) directory))))
+                                      (equal (file-name-directory file) directory))))
                              features))
          (modes (seq-filter (lambda (mode) (and (boundp mode) (symbol-value mode)))
                             (mapcar (lambda (feature) (intern (format "%s-mode" feature))) drover)))
