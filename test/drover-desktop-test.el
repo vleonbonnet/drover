@@ -120,6 +120,26 @@ is non-nil."
         (should (window-parameter window 'no-delete-other-windows))
         (should (window-preserved-size window t))))))
 
+(ert-deftest drover-desktop-test-side-lists-keep-whole-columns ()
+  "The pixels the frame has beyond its columns stay with the main window.
+A batch Emacs has columns of one pixel: they are told wider as the
+windows are settled."
+  (drover-desktop-test-with
+    (drover-list-side)
+    (drover-items)
+    (cl-letf* ((settle (symbol-function 'drover-desktop--settle))
+               ((symbol-function 'drover-desktop--settle)
+                (lambda ()
+                  (cl-letf (((symbol-function 'frame-char-width) (lambda (&optional _frame) 5)))
+                    (funcall settle)))))
+      (restart nil))
+    (should-not (memq #'drover-desktop--settle desktop-after-read-hook))
+    (dolist (window (list (drover-list--side-window) (drover-items--side-window)))
+      (should (= (window-pixel-width window) 20))
+      (should (window-preserved-size window t)))
+    (should (= (window-pixel-width (window-main-window))
+               (- (window-pixel-width (frame-root-window)) 40)))))
+
 (ert-deftest drover-desktop-test-hidden-lists-stay-hidden ()
   "A list hidden as the desktop was saved does not come back shown."
   (drover-desktop-test-with

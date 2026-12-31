@@ -27,8 +27,9 @@
 ;; those alone whose buffers exist again: it deletes the others.  The
 ;; list of `drover-list', the sidebar and the side list of items have it
 ;; keep them (`desktop-save-buffer'), and `drover-desktop-restore' makes
-;; them again, empty, before it restores the windows.  They are drawn
-;; once Emacs is idle: starting drover then holds nothing back.
+;; them again, empty, before it restores the windows.  The side windows
+;; get their exact widths back as it ends, and all are drawn once Emacs
+;; is idle: starting drover then holds nothing back.
 ;;
 ;; `drover-main-width' tells how wide the window you work in is beside
 ;; both side lists, whether they show or not: a terminal keeping the
@@ -63,10 +64,31 @@ Emacs is idle (see `drover-desktop--draw')."
   (when-let* ((buffer (cond ((equal name drover-list-sidebar-buffer-name) (drover-list--buffer t))
                             ((equal name drover-list-buffer-name) (drover-list--buffer))
                             ((equal name drover-items-buffer-name) (drover-items--buffer t)))))
+    (add-hook 'desktop-after-read-hook #'drover-desktop--settle)
     (unless (timerp drover-desktop--timer)
       (setq drover-desktop--timer
             (run-with-idle-timer drover-desktop--delay nil #'drover-desktop--draw)))
     buffer))
+
+(defun drover-desktop--settle ()
+  "Give the side lists restored whole columns, and have them keep their widths.
+Emacs restores windows by columns, and the last one takes the pixels the
+frame has beyond them, which the main window had: a terminal sized for
+that window would then lose a column.  For `desktop-after-read-hook', so
+that it is done before anything restored measures the frame."
+  (remove-hook 'desktop-after-read-hook #'drover-desktop--settle)
+  (drover-with-reporting "restored lists"
+    (dolist (frame (frame-list))
+      (let ((windows (delq nil (list (drover-list--side-window frame) (drover-items--side-window frame))))
+            ;; Else Emacs rounds what it resizes by to columns.
+            (window-resize-pixelwise t))
+        ;; Their widths kept first, what one gives goes to the main window alone.
+        (mapc #'drover-list--set-up-side-window windows)
+        (dolist (window windows)
+          (let ((extra (% (window-pixel-width window) (frame-char-width frame))))
+            (when (and (memq (window-parameter window 'window-side) '(left right)) (> extra 0))
+              (window-resize window (- extra) t window t)
+              (window-preserve-size window t t))))))))
 
 (defun drover-desktop--draw ()
   "Start drover and draw the lists that the windows restored show.
