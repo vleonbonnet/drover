@@ -436,6 +436,23 @@ session of `buffer', a temporary buffer, active."
               (drover-backend-call session :fork-hidden #'ignore (lambda (message) (push message failed)))
               (should (equal failed '("Could not locate the new Claude Code buffer"))))))))))
 
+(ert-deftest drover-claude-code-ide-test-fit-width ()
+  "The width of a terminal that repaints is set in it; another keeps none."
+  (drover-claude-code-ide-test-with
+    (let* ((terminal (drover-claude-code-ide-test-terminal "*claude* width"))
+           (session (drover-claude-code-ide-test-session terminal))
+           (calls nil))
+      (cl-letf (((symbol-function 'claude-code-ide-reflow-set-width)
+                 (lambda (cols) (push (cons (current-buffer) cols) calls))))
+        (should-not (drover-supports-p session :fit-width))
+        (with-current-buffer terminal
+          (setq-local claude-code-ide-reflow-mode t))
+        (should (drover-supports-p session :fit-width))
+        (drover-backend-call session :fit-width 166)
+        (should (equal calls (list (cons terminal 166))))
+        (kill-buffer terminal)
+        (should-not (drover-supports-p session :fit-width))))))
+
 (ert-deftest drover-claude-code-ide-test-compact ()
   "Compacting types /compact in the terminal, once its turn ended and it reads input."
   (drover-claude-code-ide-test-with

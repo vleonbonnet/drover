@@ -117,6 +117,7 @@
 (declare-function claude-code-ide--get-working-directory "ext:claude-code-ide" ())
 (declare-function claude-code-ide--start-session "ext:claude-code-ide" (&optional continue resume))
 (declare-function claude-code-ide--touch-session "ext:claude-code-ide" (session))
+(declare-function claude-code-ide-reflow-set-width "ext:claude-code-ide-reflow" (cols))
 (declare-function claude-code-ide-mcp--active-sessions "ext:claude-code-ide-mcp" ())
 (declare-function claude-code-ide-mcp--mru-session "ext:claude-code-ide-mcp" (project-dir))
 (declare-function claude-code-ide-mcp-session-buffer "ext:claude-code-ide-mcp" (session) t)
@@ -2454,6 +2455,13 @@ reads input, as when switching models.  The backend's :compact."
       (drover-claude-code-ide--type "/compact")
       (drover-claude-code-ide--press 'return))))
 
+(defun drover-claude-code-ide--fit-width (session columns)
+  "Give the terminal of SESSION COLUMNS columns, kept whatever its windows.
+Claude Code repaints the conversation at that width.  The backend's
+:fit-width."
+  (with-current-buffer (drover-claude-code-ide--live-buffer session)
+    (claude-code-ide-reflow-set-width columns)))
+
 (defconst drover-claude-code-ide--terminal-operations
   '(:open :respond :dismiss :interrupt :mark-seen :preview :rename :compact)
   "Operations that need the session's terminal.")
@@ -2462,12 +2470,18 @@ reads input, as when switching models.  The backend's :compact."
   "Return non-nil when OPERATION applies to SESSION.
 Those of `drover-claude-code-ide--terminal-operations' need its live
 terminal, which a session archived may have lost, compacting and
-renaming a turn over too, as slash commands typed; forking and deleting
+renaming a turn over too, as slash commands typed; fitting its width
+needs a terminal that repaints at a new one; forking and deleting
 need its conversation, which a terminal not started by drover tells
 once Claude Code recorded it.  The backend's :supports."
   (cond ((and (memq operation '(:compact :rename)) (drover-session-turn-active-p session))
          ;; Typed as slash commands, they wait for the turn to end.
          nil)
+        ((eq operation :fit-width)
+         ;; Only a terminal that repaints keeps a width of its own.
+         (when-let* (((fboundp 'claude-code-ide-reflow-set-width))
+                     (buffer (drover-claude-code-ide--buffer session)))
+           (and (with-current-buffer buffer (bound-and-true-p claude-code-ide-reflow-mode)) t)))
         ((memq operation drover-claude-code-ide--terminal-operations)
          (and (drover-claude-code-ide--buffer session) t))
         ((memq operation '(:fork :fork-hidden :delete))
@@ -2571,6 +2585,7 @@ With several, the most recently used."
    :fork #'drover-claude-code-ide--fork
    :fork-hidden #'drover-claude-code-ide--fork-hidden
    :compact #'drover-claude-code-ide--compact
+   :fit-width #'drover-claude-code-ide--fit-width
    :supports #'drover-claude-code-ide--supports
    :engines '(claude-code)
    :create #'drover-claude-code-ide--create

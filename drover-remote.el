@@ -1268,14 +1268,16 @@ greys out what its access forbids, and this host checks it again."
 (defun drover-remote--unrecorded-ops (record)
   "Return the actions of RECORD's ops that its slots do not tell, a list.
 Taking back the prompts it holds unsent, only while it holds some, as
-`drover-edit-pending-prompt' applies, and summarizing it, while this
-host's summaries are on: its record the same, its ops may change, which
-then sends it anew (see `drover-remote--note').  It must cost little,
-read of every session noted."
+`drover-edit-pending-prompt' applies, setting the width of its terminal,
+only once that keeps one, and summarizing it, while this host's
+summaries are on: its record the same, its ops may change, which then
+sends it anew (see `drover-remote--note').  It must cost little, read of
+every session noted."
   (drover-with-reporting "remote operations"
     (delq nil (list (and (drover-supports-p record :withdraw-pending)
                          (> (drover-pending-prompts record) 0)
                          "withdraw")
+                    (and (drover-supports-p record :fit-width) "fit-width")
                     (and (featurep 'drover-summary) (not (drover-summary-refusal record)) "summarize")))))
 
 (defconst drover-remote--options
@@ -2932,7 +2934,7 @@ held no more."
 (defconst drover-remote--actions
   '("interrupt" "mark-seen" "archive" "unarchive" "delete" "rename" "answer" "send" "options"
     "wrap-up" "work-through" "notify" "background-work" "stall-watch" "dismiss" "fork" "compact" "withdraw"
-    "summarize")
+    "summarize" "fit-width")
   "The actions on its sessions a host performs for its peers.")
 
 (defun drover-remote--note-ops (peer key data)
@@ -3383,7 +3385,7 @@ PENDING maps the owner's keys to the kinds asked, as
     (:wrap-up . "wrap-up") (:set-notify . "notify") (:set-background-work . "background-work")
     (:set-stall-watch . "stall-watch")
     (:dismiss . "dismiss") (:fork . "fork") (:fork-hidden . "fork") (:compact . "compact")
-    (:edit-pending . "withdraw") (:summarize . "summarize"))
+    (:edit-pending . "withdraw") (:summarize . "summarize") (:fit-width . "fit-width"))
   "The operations of a peer's proxy forwarded to the owner, by action.
 :respond is not: a request the owner does not answer for its peers is
 answered in the session's terminal, which this host mirrors (see
@@ -3404,6 +3406,7 @@ OBJECT is \"it\" or \"its sessions\", which the phrase ends with."
       ("stall-watch" (format "keep a choice of watching %s for stalls" object))
       ("withdraw" (format "take back the prompts %s unsent" (if (equal object "it") "it holds" "they hold")))
       ("summarize" (format "summarize %s anew" object))
+      ("fit-width" (format "set the width of %s terminal%s" its (if (equal object "it") "" "s")))
       (_ (format "%s %s" action object)))))
 
 (defun drover-remote--refusal (peer &optional session action)
@@ -3965,6 +3968,17 @@ For the proxy's :compact."
              (lambda (&rest _)
                (drover-message "%s compacts the conversation of %s" (drover-host-label name) title)))))
 
+(defun drover-remote--set-width (name session columns)
+  "Have the peer NAME give the terminal of SESSION COLUMNS columns.
+For the proxy's :fit-width."
+  (let ((title (drover-session-display-title session)))
+    (drover-remote--act name "fit-width" session (list :columns columns)
+                        (lambda (&rest _)
+                          (drover-message "The terminal of %s on %s: %d columns" title
+                                          (drover-host-label name) columns))
+                        (lambda (message)
+                          (drover-warn "Could not fit the terminal of %s: %s" title message)))))
+
 (defun drover-remote--pending-there (name session)
   "Return 1 when the peer NAME tells SESSION holds prompts unsent, else 0.
 For the proxy's :pending-prompts: the owner offers to take them back
@@ -4380,6 +4394,10 @@ A string tells why they do not fit."
                             (and (eq (plist-get args :user) t) (list :user t))
                             options)))))
       ("options" (drover-remote--check-options args t))
+      ("fit-width" (let ((columns (plist-get args :columns)))
+                     (if (and (natnump columns) (<= 10 columns 1000))
+                         (list :columns columns)
+                       "no width, or one of no terminal")))
       ("fork" (let ((title (plist-get args :title)))
                 (cond ((memq title '(nil :false)) nil)
                       ((drover-remote--line title) (list :title (drover-remote--line title)))
@@ -4652,6 +4670,13 @@ for a failure, a fifth, \"unsent\" when nothing was sent for sure, or
          (save-window-excursion
            (drover-backend-call record :compact))
          (then)))
+      ("fit-width"
+       (if (not (drover-supports-p record :fit-width))
+           (else "its terminal keeps no width of its own")
+         (condition-case err
+             (progn (drover-backend-call record :fit-width (plist-get args :columns))
+                    (then))
+           (error (else (drover-error-message err))))))
       ("withdraw"
        (if (not (drover-supports-p record :withdraw-pending))
            (else "its front end takes back no prompt for another host")
@@ -8779,6 +8804,7 @@ See `drover-remote-ask'."
      :fork #'drover-fork-shown
      :fork-hidden (lambda (session then else) (drover-remote--fork name session then else))
      :compact (lambda (session) (drover-remote--compact name session))
+     :fit-width (lambda (session columns) (drover-remote--set-width name session columns))
      :pending-prompts (lambda (session) (drover-remote--pending-there name session))
      :edit-pending (lambda (session) (drover-remote--edit-pending name session))
      :summarize (drover-remote--confirming name "summarize")
@@ -9366,6 +9392,23 @@ and the lists look for the mirror of every session of a peer they draw."
   (and (provided-mode-derived-p (buffer-local-value 'major-mode buffer) 'spyglass-mirror-mode)
        (buffer-local-value 'drover-remote--mirror-kind buffer)
        (local-variable-p 'spyglass--mirror buffer)))
+
+(defun drover-remote--fit-width (window)
+  "Have the terminal that WINDOW mirrors take the width of WINDOW, and keep it.
+Return non-nil when WINDOW shows a mirror of a peer's terminal.  For
+`claude-code-ide-reflow-fit-width-functions', so that the command
+fitting a terminal of this host fits one of a peer too."
+  (when (drover-remote--mirror-p (window-buffer window))
+    (let ((session (with-current-buffer (window-buffer window)
+                     (or (drover-remote--shown-session)
+                         (user-error "Its host no longer lists this session")))))
+      (unless (drover-supports-p session :fit-width)
+        (user-error "%s" (or (drover-unsupported-reason session :fit-width)
+                             "Its terminal keeps no width of its own")))
+      (drover-backend-call session :fit-width (window-max-chars-per-line window))
+      t)))
+
+(add-hook 'claude-code-ide-reflow-fit-width-functions #'drover-remote--fit-width)
 
 (defun drover-remote--mirror-buffers (name key)
   "Return the live buffers mirroring the peer NAME's session KEY, newest first.

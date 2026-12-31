@@ -6822,6 +6822,8 @@ each on a line of what the list knows of it (see `drover-prompt-dwim').
   :group 'drover-list
   :interactive nil
   (setq-local drover-view-p t)
+  ;; Desktop keeps its windows (see `drover-desktop-restore').
+  (setq-local desktop-save-buffer t)
   (setq-local drover-list--visibility (make-hash-table :test #'equal))
   (setq-local drover-session-at-point-function #'drover-list--session-at-point)
   (setq-local drover-selected-sessions-function #'drover-list--selected-sessions)

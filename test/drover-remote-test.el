@@ -1457,6 +1457,31 @@ What the failure is sure of is told, by which the peer's queue decides."
         (should (equal (drover-remote--check-args "fork" '(:title 3)) "a title of no known shape"))
         (should (equal (drover-remote--check-args "fork" nil) nil))))))
 
+(ert-deftest drover-remote-test-fit-width-performed ()
+  "The owner offers to set the width of a terminal that keeps one, and checks the width."
+  (drover-remote-test-owning (list (drover-test-session "a" :status 'idle))
+    (let ((record (drover-index-session '(fake . "a")))
+          (outcomes nil))
+      (cl-flet ((perform (columns)
+                  (drover-remote--perform "fit-width" (list :columns columns) record
+                                          (lambda (ok &optional message &rest _) (push (list ok message) outcomes)))
+                  (car outcomes)))
+        (should-not (member "fit-width" (append (drover-remote--record-ops record) nil)))
+        (should (equal (perform 166) '(nil "its terminal keeps no width of its own")))
+        (setf (alist-get 'fake drover--backends)
+              (append (list :fit-width (lambda (session columns)
+                                         (when (= columns 13) (user-error "Not a reflowing terminal"))
+                                         (push (list :fit-width (drover-session-id session) columns)
+                                               drover-test-calls)))
+                      (alist-get 'fake drover--backends)))
+        (should (member "fit-width" (append (drover-remote--record-ops record) nil)))
+        (should (equal (perform 166) '(t nil)))
+        (should (equal (car drover-test-calls) '(:fit-width "a" 166)))
+        (should (equal (perform 13) '(nil "Not a reflowing terminal")))))
+    (should (equal (drover-remote--check-args "fit-width" '(:columns 166)) '(:columns 166)))
+    (dolist (columns '(nil :false 0 9 1001 16.6 "166"))
+      (should (stringp (drover-remote--check-args "fit-width" (list :columns columns)))))))
+
 (ert-deftest drover-remote-test-holding-prompts-resent ()
   "A session that begins or stops holding prompts unsent is sent anew, its record the same."
   (drover-remote-test-owning (list (drover-test-session "a" :status 'working))
@@ -3923,6 +3948,16 @@ See `drover-remote-test-opened'."
                          (list (car size) (cdr size)))))
         ;; RET again shows the same mirror.
         (should (eq (drover-remote-test-open "s1") mirror))
+        ;; Fitted from the mirror, for the command fitting terminals.
+        (should (memq #'drover-remote--fit-width claude-code-ide-reflow-fit-width-functions))
+        (should (drover-remote--fit-width (get-buffer-window mirror)))
+        (drover-remote-test-wait (lambda () (drover-remote-test-calls "fit-width")))
+        (should (equal (drover-remote-test-calls "fit-width")
+                       (list (list "fit-width" "s1" (window-max-chars-per-line (get-buffer-window mirror))))))
+        (with-temp-buffer
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            (should-not (drover-remote--fit-width (selected-window)))))
         ;; Closed here: the terminal runs on there, unshared a while later.
         (kill-buffer mirror)
         (drover-remote-test-wait (lambda () (null (drover-remote-test-shares))) 10)

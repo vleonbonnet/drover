@@ -69,8 +69,8 @@
 ;; it registers no backend and owns no sessions, telling so
 ;; (`drover-remote-viewer'), as the Emacs of a phone holding Org files.
 ;; Its fake sessions fork in no window, the fork a session of their own,
-;; compact, and hold prompts unsent, which "pending" sets and its
-;; backend takes back.
+;; compact, take a width, and hold prompts unsent, which "pending" sets
+;; and its backend takes back.
 ;; With DROVER_AGENT_OPENCODE set, it runs a fake OpenCode service
 ;; (test/drover-fake-opencode.el), which opencode.el finds as its
 ;; service, and a backend `opencode' of its sessions, which drover's
@@ -614,6 +614,8 @@ directory named \"fail\"; in one named \"slow\", a second later."
                        (funcall then (gethash fork drover-remote-agent--sessions))))))
    :compact (lambda (session)
               (push (vector "compact" (drover-session-id session) :false) drover-remote-agent--calls))
+   :fit-width (lambda (session columns)
+                (push (vector "fit-width" (drover-session-id session) columns) drover-remote-agent--calls))
    :pending-prompts (lambda (session) (length (gethash (drover-session-id session) drover-remote-agent--pending)))
    :edit-pending #'ignore
    :withdraw-pending (lambda (session then _else)

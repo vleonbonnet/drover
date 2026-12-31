@@ -3191,6 +3191,8 @@ list, the choices kept.
   :group 'drover
   :interactive nil
   (setq-local drover-items--sought (make-hash-table :test #'equal))
+  ;; Desktop keeps its window (see `drover-desktop-restore').
+  (setq-local desktop-save-buffer t)
   (setq-local revert-buffer-function #'drover-items--revert)
   (setq-local drover-session-at-point-function #'drover-items--session-at-point)
   (setq-local drover-beside-session-p t)

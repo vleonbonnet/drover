@@ -2207,6 +2207,8 @@ PROPERTIES is a plist of:
              `drover-session' once it exists, ELSE with a message, at
              most one of them once.  It must not wait.
  :compact    Function of a session compacting its conversation.
+ :fit-width  Function of a session and COLUMNS giving its terminal that
+             many columns, which it keeps whatever its windows.
  :summarize  Function of a session having it summarized now, anew, for
              a backend whose sessions are summarized elsewhere, as
              another host's: see `drover-summarize'.
