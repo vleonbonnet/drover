@@ -53,7 +53,10 @@
     (while page
       (setq entries (append (append (plist-get page :e) nil) entries))
       (setq page (and (plist-get page :more)
-                      (drover-conversation-test--page session (plist-get page :from) count))))
+                      (let ((before (drover-conversation-test--page session (plist-get page :from) count)))
+                        ;; Each page goes further back, or they would never end.
+                        (should (< (plist-get before :from) (plist-get page :from)))
+                        before))))
     entries))
 
 (defun drover-conversation-test--claude (directory)
@@ -222,6 +225,22 @@ Windows of a few bytes cut lines and characters of several bytes."
       ;; A line still being written is not read until whole.
       (drover-fixture-write file (list "{\"type\":\"user\",\"mess") t)
       (should (= (length (plist-get (drover-conversation-test--page session) :e)) 4)))))
+
+(ert-deftest drover-conversation-test-line-longer-than-a-page ()
+  "A line longer than a page reads back, as one holding images, is read past, not read forever."
+  (drover-test-with-homes
+    (let* ((directory (file-name-as-directory (expand-file-name "work" home)))
+           (id drover-conversation-test--id)
+           (file (drover-fixture-claude-file id directory))
+           (session (drover-conversation-test--session 'claude-code id directory))
+           (drover-conversation-scan-limit 100000))
+      (drover-fixture-write file (list (drover-fixture-claude-user id directory 1790000000.0 "Before")
+                                       (drover-fixture-claude-user id directory 1790000001.0
+                                                                   (make-string 500000 ?L))
+                                       (drover-fixture-claude-user id directory 1790000002.0 "After")))
+      (let ((entries (drover-conversation-test--all session 60)))
+        (should (equal (mapcar (lambda (entry) (plist-get entry :y)) entries) '("user" "meta" "user")))
+        (should (equal (plist-get (car entries) :x) "Before"))))))
 
 (ert-deftest drover-conversation-test-follow ()
   "Lines appended are followed, whole; a file replaced or shrunk ends it."

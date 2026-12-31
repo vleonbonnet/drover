@@ -71,7 +71,7 @@
   "Bytes at most of a line parsed: a longer one is told by its start alone.")
 
 (defconst drover-conversation-scan-limit (* 8 1024 1024)
-  "Bytes at most a page reads back.")
+  "Bytes at most a page reads back, but to the start of its last line.")
 
 (defconst drover-conversation-head 8192
   "Bytes of the start of a line too long to parse read to tell what it was.")
@@ -476,7 +476,7 @@ function stopping the reading."
                       ;; The line being read ends at the newline before END;
                       ;; BUFFER holds the bytes from START to it.
                       :start (max 0 (1- end)) :buffer "" :long nil
-                      :entries nil :count 0 :scanned 0 :first end :done (<= end 0))))
+                      :entries nil :count 0 :scanned 0 :first end :end end :done (<= end 0))))
     (cl-labels
         ((finish ()
            (unless stopped
@@ -538,10 +538,12 @@ being written."
 (defun drover-conversation--back (state)
   "Read one window more of STATE's file, backward, noting the lines it completes.
 STATE is done once enough entries came, the file's start was reached,
-or `drover-conversation-scan-limit' bytes were read.  Past STATE's
-:until, a time, the lines left are kept for the next call, which reads
-the window before them."
-  (if (> (plist-get state :scanned) drover-conversation-scan-limit)
+or `drover-conversation-scan-limit' bytes were read and a line with
+them: a page of no line would begin where it ends, and so would the
+page before it, forever.  Past STATE's :until, a time, the lines left
+are kept for the next call, which reads the window before them."
+  (if (and (> (plist-get state :scanned) drover-conversation-scan-limit)
+           (< (plist-get state :first) (plist-get state :end)))
       (plist-put state :done t)
     (let* ((start (plist-get state :start))
            (from (max 0 (- start drover-conversation-window)))
