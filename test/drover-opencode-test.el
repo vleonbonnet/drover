@@ -3651,6 +3651,23 @@ Return a function telling how many times the backend called back."
           (outcome "form_1" '(:answer (("q0" . "Up"))))
           (should (equal (car outcomes) "no such request pending")))))))
 
+(ert-deftest drover-opencode-test-field-value ()
+  "An answer received goes as its field takes it: options by value, several as a list, one alone too."
+  (let ((one '((type . "string") (options ((label . "Left") (value . "left")))))
+        (several '((type . "multiselect") (custom . t)
+                   (options ((label . "A") (value . "a")) ((label . "B") (value . "b"))))))
+    (pcase-dolist (`(,field ,value ,expected)
+                   `((,one "Left" "left")
+                     (,one "Up" nil)
+                     (,several ["A" "B"] ["a" "b"])
+                     (,several ["A"] ["a"])
+                     (,several "A" ["a"])
+                     (,several "Something else" ["Something else"])
+                     (,(cons '(custom) several) "Something else" nil)
+                     (,several t nil)))
+      (ert-info ((format "%S" value))
+        (should (equal (drover-opencode--field-value field value) expected))))))
+
 (ert-deftest drover-opencode-test-requests-tell-question-bodies ()
   "A question's fields tell their header, their question and their Markdown body, bounded."
   (drover-opencode-test-with-session

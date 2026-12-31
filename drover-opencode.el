@@ -1573,7 +1573,8 @@ Nothing is shown and nothing asks.  The backend's :requests."
 (defun drover-opencode--field-value (field value)
   "Return VALUE, an answer received for FIELD of a form, as the service takes it.
 An option's label stands for its value; text no option offers is kept
-only where FIELD takes typed answers.  Nil when VALUE does not fit."
+only where FIELD takes typed answers.  One answer to a field taking
+several may come alone, as phones sent it.  Nil when VALUE does not fit."
   (let-alist field
     (cl-flet ((choice (text)
                 (and (stringp text)
@@ -1582,9 +1583,10 @@ only where FIELD takes typed answers.  Nil when VALUE does not fit."
                          (or (alist-get 'value option) text)
                        (and (or .custom (null .options)) (drover-bound-text text 20 4096))))))
       (pcase .type
-        ("multiselect" (and (vectorp value)
-                            (let ((chosen (mapcar #'choice (seq-take value 50))))
-                              (and (not (memq nil chosen)) (vconcat chosen)))))
+        ("multiselect" (let ((value (if (stringp value) (vector value) value)))
+                         (and (vectorp value)
+                              (let ((chosen (mapcar #'choice (seq-take value 50))))
+                                (and (not (memq nil chosen)) (vconcat chosen))))))
         ("boolean" (cond ((eq value t) t) ((eq value :false) :false)))
         ((or "number" "integer") (and (numberp value) value))
         (_ (choice value))))))
