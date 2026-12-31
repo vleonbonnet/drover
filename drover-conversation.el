@@ -22,8 +22,8 @@
 ;; they answered, the patches it applied, its errors.  They are read
 ;; from the files engines record, Claude Code's transcripts and Codex's
 ;; rollouts, a line a record: pages from the end, backward, in slices
-;; of a few milliseconds from timers, each `drover-slice-delay' after
-;; the last so that Emacs reads its processes between them, and lines
+;; of a few milliseconds from timers, each through
+;; `drover-run-slice' so that Emacs reads its processes between them, and lines
 ;; appended since followed by one shared timer looking at the files.
 ;;
 ;; An entry is a plist JSON carries: :i, its identifier, the byte offset
@@ -501,8 +501,7 @@ function stopping the reading."
                      (drover-conversation--back state))
                    (if (plist-get state :done)
                        (finish)
-                     (run-at-time drover-slice-delay nil
-                                  (lambda () (drover-with-reporting "conversation" (step))))))
+                     (drover-run-slice (lambda () (drover-with-reporting "conversation" (step))))))
                (error (setq stopped t)
                       (drover-with-reporting "conversation"
                         (funcall callback (list :failure (drover-error-message err)))))))))
@@ -699,7 +698,7 @@ function stopping it."
                (when entries
                  (funcall (plist-get follow :callback) (list :entries entries :to (plist-get follow :offset))))
                (if (< (+ (plist-get follow :offset) (length (or (plist-get follow :pending) ""))) size)
-                   (run-at-time drover-slice-delay nil #'step)
+                   (drover-run-slice #'step)
                  (plist-put follow :reading nil)))))))
     (step)))
 

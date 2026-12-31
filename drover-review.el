@@ -1125,17 +1125,17 @@ Point keeps to the section it was in."
 (defun drover-review--draw-later ()
   "Draw more of the review from a timer."
   (setq drover-review--timer
-        (run-at-time 0.005 nil
-                     (let ((buffer (current-buffer)))
-                       (lambda ()
-                         (drover-with-reporting "review drawing"
-                           (when (buffer-live-p buffer)
-                             (with-current-buffer buffer
-                               (setq drover-review--timer nil)
-                               (when drover-review--drawing
-                                 (drover-review--draw-some)
-                                 (when drover-review--drawing
-                                   (drover-review--draw-later)))))))))))
+        (drover-run-slice
+         (let ((buffer (current-buffer)))
+           (lambda ()
+             (drover-with-reporting "review drawing"
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (setq drover-review--timer nil)
+                   (when drover-review--drawing
+                     (drover-review--draw-some)
+                     (when drover-review--drawing
+                       (drover-review--draw-later)))))))))))
 
 (defun drover-review--ends (&rest sections)
   "Move the ends of SECTIONS, and of the root, to the end of the buffer."

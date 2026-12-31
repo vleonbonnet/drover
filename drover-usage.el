@@ -937,7 +937,7 @@ what is new, until nothing is left."
       (cond ((or more (drover-usage--oc-again oc))
              (setf (drover-usage--oc-again oc) nil)
              (setf (drover-usage--oc-timer oc)
-                   (run-at-time 0.05 nil #'drover-usage--oc-work oc)))
+                   (drover-run-slice (lambda () (drover-usage--oc-work oc)) 0.05)))
             (t (setf (drover-usage--oc-busy oc) nil)
                ;; Kept at once when the history was read to its start.
                (drover-usage--oc-save oc (and history (not (consp (drover-usage--oc-back oc))))))))))

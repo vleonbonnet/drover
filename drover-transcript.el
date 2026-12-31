@@ -1664,7 +1664,7 @@ THEN run out of a command: an error they signal is reported briefly."
                             file nil))))
                  (cond (stopped)
                        ((or file queue)
-                        (setq timer (run-at-time drover-slice-delay nil #'run)))
+                        (setq timer (drover-run-slice #'run)))
                        (t (finish))))))))
       (setq timer (run-at-time 0 nil #'run))
       (lambda ()

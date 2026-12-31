@@ -651,7 +651,8 @@ notes and subagents' records are not."
 Waiting as its command loop does, through `read-event', Emacs runs the
 timers due again and again before it reads its processes: slices each
 scheduling the next at once kept it from reading for as long as the
-reading lasted, its peers unheard."
+reading lasted, its peers unheard.  So did slices that a slow redisplay
+made due before Emacs would read, as they are here, with no delay."
   (drover-prompts-test-with
     (let* ((base drover-prompts-test--base)
            (id drover-prompts-test--claude)
@@ -659,6 +660,7 @@ reading lasted, its peers unheard."
            (file (drover-fixture-claude id directory :start (+ base 1) :prompt "Prompt 0"))
            (heard 0)
            (talker nil)
+           (drover-slice-delay 0)
            (result nil))
       (apply #'drover-fixture-claude-append file
              (cl-loop for index from 1 below 300

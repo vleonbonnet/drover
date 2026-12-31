@@ -34,7 +34,7 @@
 ;;   prompt parsed: a look at a line's text leaves out the others, the
 ;;   tools' results and the agent's replies, most of a file's bytes.
 ;;
-;; Each reads in slices from timers, `drover-slice-delay' apart, so
+;; Each reads in slices from timers (`drover-run-slice'), so
 ;; that Emacs reads its connections meanwhile: a month of prompts takes
 ;; half a minute on a host of many conversations.
 ;;
@@ -421,8 +421,7 @@ not be read.  Return a function stopping the reading."
                (cond
                 (failure (setq stopped t) (funcall done failure))
                 ((length< rows drover-prompts-opencode-page) (setq stopped t) (funcall done nil))
-                (t (run-at-time drover-slice-delay nil
-                                (lambda () (drover-with-reporting "prompts of OpenCode" (step))))))))))
+                (t (drover-run-slice (lambda () (drover-with-reporting "prompts of OpenCode" (step))))))))))
       (cond
        ((not (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
         (funcall done "this Emacs has no SQLite"))
@@ -828,14 +827,14 @@ function stopping the reading."
                                                (setq ended t)
                                                (when failure
                                                  (push (cons engine failure) failures))
-                                               (run-at-time drover-slice-delay nil
-                                                            (lambda () (drover-with-reporting "prompts" (next)))))))
+                                               (drover-run-slice
+                                                (lambda () (drover-with-reporting "prompts" (next)))))))
                                 (error (push (cons engine (drover-error-message err)) failures)
                                        (setq ended t)
-                                       (run-at-time drover-slice-delay nil
-                                                    (lambda () (drover-with-reporting "prompts" (next))))
+                                       (drover-run-slice
+                                        (lambda () (drover-with-reporting "prompts" (next))))
                                        nil)))))))))
-      (run-at-time drover-slice-delay nil (lambda () (drover-with-reporting "prompts" (next))))
+      (drover-run-slice (lambda () (drover-with-reporting "prompts" (next))))
       (lambda ()
         (setq stopped t)
         (when stop (funcall stop))))))

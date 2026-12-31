@@ -25,8 +25,8 @@
 ;; plugin let pass unasked; a Claude Code line is a prompt asked,
 ;; whose answer its conversation's transcript tells: a refused call's
 ;; result says the user did not want to proceed.  The ledger and the
-;; transcripts are read in slices from timers, `drover-slice-delay'
-;; apart, only the lines that may tell parsed.  Each host reads its
+;; transcripts are read in slices from timers (`drover-run-slice'),
+;; only the lines that may tell parsed.  Each host reads its
 ;; own, its peers answering through the protocol as for the prompts
 ;; the user sent (`drover-prompts-gather-hosts'); the AI retro reads
 ;; them through Anvil's `drover-permissions' tool.
@@ -293,10 +293,10 @@ stopping the reading, after which CALLBACK is not called."
         (stopped nil))
     (cl-labels
         ((later (function)
-           (setq stop (let ((timer (run-at-time drover-slice-delay nil
-                                                (lambda ()
-                                                  (drover-with-reporting "permissions"
-                                                    (unless stopped (funcall function)))))))
+           (setq stop (let ((timer (drover-run-slice
+                                       (lambda ()
+                                         (drover-with-reporting "permissions"
+                                           (unless stopped (funcall function)))))))
                         (lambda () (cancel-timer timer)))))
          (fail (engine message)
            (push (cons engine message) failures))

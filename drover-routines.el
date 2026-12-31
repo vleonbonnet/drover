@@ -432,8 +432,8 @@ the reading."
                                         (cl-mapc (lambda (run turn)
                                                    (plist-put run :turn (drover-routines--turn-data turn)))
                                                  runs turns)
-                                        (run-at-time drover-slice-delay nil
-                                                     (lambda () (drover-with-reporting "routines" (next)))))))))))))
+                                        (drover-run-slice
+                                         (lambda () (drover-with-reporting "routines" (next)))))))))))))
       (next)
       (lambda ()
         (setq stopped t)

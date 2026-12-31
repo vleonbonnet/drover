@@ -172,7 +172,7 @@ not called."
                                    nil))
                           (progn (setq stopped t) (funcall done nil))
                         (unless stopped
-                          (run-at-time drover-slice-delay nil #'next)))))))
+                          (drover-run-slice #'next)))))))
       (run-at-time 0 nil #'next))
     (lambda () (setq stopped t))))
 

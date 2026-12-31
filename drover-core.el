@@ -510,8 +510,22 @@ As `message', through `drover-format-message'."
 ;; server answered no client, as Core's Emacs did for a minute reading
 ;; a month of prompts.  A slice due a little later lets Emacs read.
 (defconst drover-slice-delay 0.005
-  "Seconds between two slices of a long work, from timers, more than 0.
-So that Emacs reads its processes and sockets between them.")
+  "Seconds between two slices of a long work (see `drover-run-slice').")
+
+(defun drover--slice (function)
+  "Read what Emacs's processes and sockets hold, then call FUNCTION."
+  (accept-process-output nil 0)
+  (funcall function))
+
+(defun drover-run-slice (function &optional delay)
+  "Call FUNCTION from a timer, the next slice of a long work, and return the timer.
+It runs DELAY seconds later, `drover-slice-delay' by default, once Emacs
+read its processes and sockets.  A delay alone does not have it read
+them: while a redisplay takes longer, Emacs runs the timers due since,
+and starts over (see \"Slices that let Emacs read\" in doc/design.org).
+FUNCTION must check that its work still stands: what Emacs reads may
+stop it, too late to cancel the timer."
+  (run-at-time (or delay drover-slice-delay) nil #'drover--slice function))
 
 ;;;; Hosts
 
@@ -7368,13 +7382,13 @@ on the next ones, as long as requests may go and for
     (unless (and (timerp drover--bulk-timer) drover--bulk-due (<= drover--bulk-due due))
       (when (timerp drover--bulk-timer)
         (cancel-timer drover--bulk-timer))
-      (setq drover--bulk-timer (run-at-time delay nil #'drover--bulk-run)
+      (setq drover--bulk-timer (drover-run-slice #'drover--bulk-run delay)
             drover--bulk-due due))))
 
 (defun drover--bulk-schedule-next (paced)
   "Schedule the next slice of the actions on several sessions, if any is due.
 After `drover-slice-delay' while sessions may be acted on or finished
-now, so that Emacs reads its processes between slices; after
+now; after
 `drover--bulk-pace' seconds when PACED, requests whose answers are not
 awaited having been sent as many as may be; otherwise in a second, to
 fail answers late, the answers that come running slices sooner."
