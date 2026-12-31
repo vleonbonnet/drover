@@ -2280,26 +2280,33 @@ Its host lists it no longer live, and serves it with its older sessions."
 (ert-deftest drover-remote-test-cut-snapshot-goes-on ()
   "A snapshot cut by its stream ending goes on from what had come."
   (drover-remote-test-with nil
-    (let ((drover-remote-batch 10))
-      (drover-remote-test-connect (drover-remote-test-start-agent dir))
-      (let ((peer (drover-remote--peer "agent"))
-            (cut nil))
-        (drover-remote-test-counting
-          (let ((stop (lambda (&rest _)
-                        (when (and (not cut) (length> taken 250))
-                          (setq cut t)
-                          (run-at-time 0 nil #'spyglass-connection-drop-stream
-                                       (drover-remote--peer-dialed peer))))))
-            (advice-add 'drover-remote-decode-record :after stop)
-            (unwind-protect
-                (progn
-                  (drover-remote-test-command "sessions" :n 1000)
-                  (drover-remote-test-synced 1000))
-              (advice-remove 'drover-remote-decode-record stop)))
-          (should cut)
-          ;; But for the groups the cut split, of a few sessions each.
-          (should (length= (seq-uniq taken) 1000))
-          (should (length< taken 1015)))))))
+    (drover-remote-test-connect (drover-remote-test-start-agent dir))
+    (let ((peer (drover-remote--peer "agent"))
+          (cut nil))
+      (drover-remote-test-counting
+        (let ((stop (lambda (&rest _)
+                      (when (and (not cut) (length> taken 250))
+                        (setq cut t)
+                        (run-at-time 0 nil #'spyglass-connection-drop-stream
+                                     (drover-remote--peer-dialed peer))))))
+          (advice-add 'drover-remote-decode-record :after stop)
+          (unwind-protect
+              (progn
+                (drover-remote-test-command "sessions" :n 1000)
+                (drover-remote-test-synced 1000))
+            (advice-remove 'drover-remote-decode-record stop)))
+        (should cut)
+        (should (length= (seq-uniq taken) 1000))
+        ;; Only the group the cut split comes again.  Its size depends on
+        ;; where the cut falls: up to some 20 of the 1000 sessions.
+        (let ((again (cl-loop for (id . before) on taken
+                              when (member id before) collect id)))
+          (should (length< (seq-uniq (mapcar (lambda (id)
+                                               (drover-remote--group
+                                                (drover-remote--place (concat "fake " id))
+                                                drover-remote--group-least))
+                                             again))
+                           2)))))))
 
 (ert-deftest drover-remote-test-both-dial ()
   "When both hosts dial, both keep the connection dialed by the host whose name sorts first."
