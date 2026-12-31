@@ -201,6 +201,7 @@ identifiers; fan-outs, goals and the state are fresh, no mode on."
                (drover-fanout-test-git checkout "push" "-q" "origin" "main")
                (drover-fanout-test-git checkout "remote" "set-head" "origin" "main")
                (drover-test-write file drover-fanout-test-org)
+               (drover-test-know-org file)
                (with-current-buffer (find-file-noselect file)
                  (org-mode)
                  (goto-char (point-min))
@@ -270,7 +271,7 @@ CHOICES are offered as those chosen last, and started as they are."
     (unwind-protect
         (progn
           (drover-test-write file "* TODO Fix it\n:PROPERTIES:\n:ID: T1\n:END:\n")
-          (puthash "T1" file org-id-locations)
+          (drover-test-know-org file)
           (with-temp-buffer
             (setq-local drover-session-at-point-function (lambda () (error "The session asked")))
             (insert "See [[id:T1][Fix it]].\n")

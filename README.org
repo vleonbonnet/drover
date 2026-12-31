@@ -803,7 +803,7 @@ The task keys (=N=, =n=, =F=, =I=, =&= and =G=) act on the Org task point refers
 - On a link to a heading, in any buffer, the task is the heading that the link names. That buffer can be a session's buffer or an Org file. A link names a heading by its ID (=[[id:ID]]=), or by a search of a file's headings (=[[file:FILE::*Title]]= or =[[file:FILE::#custom-id]]=). In an Org buffer, =[[*Title]]= and =[[#custom-id]]= name headings of that buffer.
 - Elsewhere in an Org buffer, the task is the heading that point is on or under.
 
-A link at point wins over the heading that point is under, and over the session of a session's buffer. The Task group of the menu shows the title of the task, so that you see the task before you press a key. A heading named by its ID is found in the file that =org-id-locations= records, or in an Org buffer you visit. In drover's own prompt, point refers to no task. The menu recognizes links only once Org is loaded, because it never loads Org itself.
+A link at point wins over the heading that point is under, and over the session of a session's buffer. The Task group of the menu shows the title of the task, so that you see the task before you press a key. A heading named by its ID is found in the file that =org-id-locations= records, else by a search of the files Org knows (see below). In drover's own prompt, point refers to no task. The menu recognizes links only once Org is loaded, because it never loads Org itself.
 
 =C-' I= on a link in a session's buffer links that session to the task at once. If the session serves the task already, =C-' I= unlinks it. On a heading, an agenda entry, or a link in another buffer, =C-' I= asks which session to link.
 
@@ -844,7 +844,9 @@ A heading's properties, inherited, override it for its tasks: =DROVER_FINISH= (=
 
 ** What drover writes on headings
 
-What drover writes on a heading is properties beginning with =DROVER_= and notes in its LOGBOOK, and the Org ID of a heading you chose as the place of headings to come, when it has none (see [[*Session keys][Session keys]], =h=), never anything else: not ejira's properties, the title, the TODO keyword (but on your word, finishing), the body, nor a child heading, which ejira would take for an issue or a comment.  It saves the file when it had no unsaved change, as a change ejira counts but does not review.  A copy of a task file in a linked worktree, such as a repository's tracked =todo.org=, and the files of =drover-task-refused-files=, are never read nor written.
+What drover writes on a heading is properties beginning with =DROVER_= and notes in its LOGBOOK, and the Org ID of a heading you chose as the place of headings to come, when it has none (see [[*Session keys][Session keys]], =h=), never anything else: not ejira's properties, the title, the TODO keyword (but on your word, finishing), the body, nor a child heading, which ejira would take for an issue or a comment.  It saves the file when it had no unsaved change, as a change ejira counts but does not review.
+
+Tasks are looked for in the files Org knows, those of =org-agenda-files= and those =org-id-locations= names, and nowhere else: a file that is merely open is not searched.  When you start a task, or use another command on a heading, in a file that is not in your agenda, drover asks whether to add the file, as =C-c [= adds it.  If you answer no, the command stops.  The copy of a task file in a linked worktree, such as a repository's tracked =todo.org=, is refused instead: use the heading of the file it copies.
 
 ** Finishing a task
 
@@ -971,7 +973,7 @@ An item with a heading takes its status from the heading's Org state:
 | a keyword of =drover-task-blocked-states=, not scheduled      | =blocked=   |
 | any other keyword, such as =TODO= or =STARTED=, or none       | =open=      |
 
-=drover-task-decided-states= is =CANCELED= and =CANCELLED= by default, =drover-task-blocked-states= =WAITING=, =BLOCKED= and =HOLD=.  Such an item also tells the sessions that serve its heading (see [[*Sessions of tasks, and projects][Sessions of tasks, and projects]]): the live ones, then those archived since.  A session that took an item is often wrapped up and archived once it is done, and still tells where the item went.  An item without a heading tells the session it records, with its status now: the item needs no heading for that.  Drover keeps the archived sessions of each harness fetched for both, as a search does, from the first list read or shown whose items have headings or sessions.  A heading in a file of =drover-task-refused-files= is never read, so an item cannot name it.
+=drover-task-decided-states= is =CANCELED= and =CANCELLED= by default, =drover-task-blocked-states= =WAITING=, =BLOCKED= and =HOLD=.  Such an item also tells the sessions that serve its heading (see [[*Sessions of tasks, and projects][Sessions of tasks, and projects]]): the live ones, then those archived since.  A session that took an item is often wrapped up and archived once it is done, and still tells where the item went.  An item without a heading tells the session it records, with its status now: the item needs no heading for that.  Drover keeps the archived sessions of each harness fetched for both, as a search does, from the first list read or shown whose items have headings or sessions.  An item can only name a heading of a file Org knows.
 
 ** The side list
 
@@ -1089,7 +1091,7 @@ Rows of the table of an OpenCode buffer quote as the same text (see [[*The list 
 
 ** Applying the choices
 
-=C-c C-c= asks a place only for the items saved for later: one question per item that has no heading yet, as Org's refile asks a place (=org-refile-get-location=).  Your refile targets are offered, with your completion, the place you chose last first (=drover-handoff-place-history=), after a restart too: the places chosen are kept in =handoff-places.eld= of =drover-state-directory=.  A heading without an Org ID gets one, the one thing drover writes there.  A file of =drover-task-refused-files=, or one that Anvil's Org tools do not write (=anvil-org-allowed-files=), is refused and asked again.  An item that goes to a subagent, to a new session or to a fork gets no heading, so no place is asked for it.
+=C-c C-c= asks a place only for the items saved for later: one question per item that has no heading yet, as Org's refile asks a place (=org-refile-get-location=).  Your refile targets are offered, with your completion, the place you chose last first (=drover-handoff-place-history=), after a restart too: the places chosen are kept in =handoff-places.eld= of =drover-state-directory=.  A heading without an Org ID gets one, the one thing drover writes there.  A linked worktree's copy of a file, or a file that Anvil's Org tools do not write (=anvil-org-allowed-files=), is refused and asked again.  An item that goes to a subagent, to a new session or to a fork gets no heading, so no place is asked for it.
 
 Then the session gets one prompt, made from =drover-items-prompt=, as =h= sends its prompt: out of every window, never over a draft, and once a running turn ends.  In the template, =%i= is the items the session is told of, each with where it goes, the heading it has, and, for an item saved for later, where its heading goes, as Anvil's =org-add-todo= takes its =parent_uri=.
 
@@ -1202,7 +1204,7 @@ A list that changes on the owner shows on the other hosts without =g=: the owner
 
 The side list needs no =g= when the link changes either.  While the owner cannot tell the list, a line says why: =Core is not connected=, or that Core runs an older drover.  The list shows by itself once the owner connects, comes back after its drover restarted, or tells that it keeps lists.  A read that failed is tried again after 5, 15 and 60 seconds (=drover-remote-items-retry-delays=) while the side list shows that session.
 
-A place goes to the owner as the Org ID of a heading, with its name.  The owner's agent writes the heading under that ID, so the owner must find a heading of that ID in its own Org files: both hosts must read the same Org file, as a file both sync.  For such a session, =C-c C-c= offers headings only: the top of a file has no ID.  The owner refuses a place that it does not find, a place in a file of its =drover-task-refused-files=, and a place that its Anvil does not write.  The refusal names the item and the reason, and nothing is sent.
+A place goes to the owner as the Org ID of a heading, with its name.  The owner's agent writes the heading under that ID, so the owner must find a heading of that ID in its own Org files: both hosts must read the same Org file, as a file both sync.  For such a session, =C-c C-c= offers headings only: the top of a file has no ID.  The owner refuses a place that it does not find, and a place that its Anvil does not write.  The refusal names the item and the reason, and nothing is sent.
 
 Each item shows the status that the owner computed, the title of its heading as the owner read it, and the sessions that the owner found for it: the one that took it, and those serving its heading.  An owner that runs an older drover keeps no list for other hosts: the side list names that host and says to update drover there.  A host that the owner grants =read= access reads the lists and changes none.
 
@@ -1606,7 +1608,7 @@ A peer's =:access= says what it may do with this host's sessions: =read=, =act= 
 
 ** The Emacs of a phone
 
-An Emacs on a phone, holding your Org files (Emacs on Android reaches them through the system's document providers), runs drover as a peer owning no sessions: it holds the headings of tasks, and writes there what the hosts' fan-outs tell, for a fan-out you asked from the phone's app, which holds no Org file, as for one asked from any host.  It runs =drover-remote-mode= with no front end, no backend and no list: it dials the hosts through SSH, its =:program= the SSH client the phone runs, and tells them it owns no sessions (=drover-remote-viewer=), so that they never subscribe to it nor list it.  It finds a task's heading as drover finds one anywhere, in the file =org-id-locations= names for its ID or an Org buffer, never by searching.
+An Emacs on a phone, holding your Org files (Emacs on Android reaches them through the system's document providers), runs drover as a peer owning no sessions: it holds the headings of tasks, and writes there what the hosts' fan-outs tell, for a fan-out you asked from the phone's app, which holds no Org file, as for one asked from any host.  It runs =drover-remote-mode= with no front end, no backend and no list: it dials the hosts through SSH, its =:program= the SSH client the phone runs, and tells them it owns no sessions (=drover-remote-viewer=), so that they never subscribe to it nor list it.  It finds a task's heading as drover finds one anywhere, in the file =org-id-locations= names for its ID, never by searching.
 
 #+begin_src emacs-lisp
   ;; In the phone's Emacs: a name of its own, not the app's.

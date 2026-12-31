@@ -91,8 +91,9 @@ SCHEDULED: <2026-12-02 Wed>
 
 (defmacro drover-items-test-with-org (&rest body)
   "Run BODY visiting a fresh Org file of `drover-items-test-org', `file'.
-The ID locations are the test's, empty; the keywords those of the
-fixture: TODO, STARTED and WAITING, then DONE and CANCELED."
+The agenda and the ID locations are the test's, holding that file alone
+\\(see `drover-test-know-org'); the keywords those of the fixture: TODO,
+STARTED and WAITING, then DONE and CANCELED."
   (declare (indent 0) (debug t))
   `(let* ((directory (file-name-as-directory (make-temp-file "drover-items-org" t)))
           (file (expand-file-name "work.org" directory))
@@ -115,6 +116,7 @@ fixture: TODO, STARTED and WAITING, then DONE and CANCELED."
            (drover-test-write file drover-items-test-org)
            (with-current-buffer (find-file-noselect file)
              (org-mode))
+           (drover-test-know-org file)
            ,@body)
        (when-let* ((buffer (find-buffer-visiting file)))
          (with-current-buffer buffer (set-buffer-modified-p nil))
@@ -552,7 +554,10 @@ the others, archived ones too, and finds them by identifier."
   "A link that cannot be what it says is refused, each item named; web links and none pass."
   (drover-items-test-with-tools
     (drover-test-write (expand-file-name "notes.txt" directory) "Notes")
-    (let ((why (drover-items-test-refusal
+    ;; With no file to search for a missing heading, the answer comes at once.
+    (let* ((org-agenda-files nil)
+           (org-id-files nil)
+           (why (drover-items-test-refusal
                 '(((title . "Missing heading") (status . "open") (link . "[[id:NO-SUCH-ID][gone]]"))
                   ((title . "Unknown session") (status . "open") (link . "agent-session:fake/conv-nobody"))
                   ((title . "Missing file") (status . "open") (link . "[[file:no-such-file.org][plan]]"))
@@ -562,7 +567,7 @@ the others, archived ones too, and finds them by identifier."
                   ((title . "Web") (status . "open") (link . "https://example.com/plan"))
                   ((title . "None") (status . "open"))))))
       (dolist (told '("#1 \"Missing heading\" link names no heading of ID NO-SUCH-ID"
-                      "drover-task-refused-files"
+                      "in the files of the agenda and of the ID locations"
                       "#2 \"Unknown session\" link agent-session:fake/conv-nobody names a session drover does not know"
                       "#3 \"Missing file\" link file:no-such-file.org names a file that does not exist"
                       "#4 \"Made up\" link sftp://reaver/srv/plan.txt has a type Org does not know, sftp"
@@ -2593,8 +2598,8 @@ host accepts gives the session its turn back."
               prompts nil)
         (should (equal (plist-get (drover-handoff-read-place "Where" nil t) :id) "PLACE-DROVER"))
         (should (equal (car prompts) "The top of a file has no ID, which another host's agent finds a place by.  Where"))
-        ;; A file tasks are never written in.
-        (let ((drover-task-refused-files (list directory)))
+        ;; A worktree's copy of a file.
+        (cl-letf (((symbol-function 'drover-task-org-copy-p) #'identity))
           (setq answers (list (list "work.org" file nil nil)) prompts nil)
           (should-error (progn
                           (cl-letf (((symbol-function 'org-refile-get-location)
@@ -2603,7 +2608,7 @@ host accepts gives the session its turn back."
                                        (if (cdr prompts) (user-error "Stopped") (list "work.org" file nil nil)))))
                             (drover-handoff-read-place "Where")))
                         :type 'user-error)
-          (should (string-prefix-p "Headings are not written in " (car prompts))))
+          (should (string-search "work.org is a worktree's copy: " (car prompts))))
         ;; A place offered that is gone is dropped, and asked again.
         (setq drover-handoff-place-history '("work.org/Gone/")
               offered nil

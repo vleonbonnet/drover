@@ -762,18 +762,18 @@ title alone."
   (cond
    ((and (derived-mode-p 'drover-attempts-mode) drover-attempts--task)
     (or (drover-fanout--peer-context drover-attempts--task)
-        (let ((marker (or (drover-task-org-marker drover-attempts--task)
+        (let ((marker (or (drover-task-org-marker-wait drover-attempts--task)
                           (user-error "The heading of task %s is not found" drover-attempts--task))))
           (cons marker (drover-task-read marker drover-attempts--task)))))
    ((drover-task-org-here-p)
-    (let* ((marker (drover-task--heading-marker))
+    (let* ((marker (drover-task-org-heading-marker))
            (id (drover-task--ensure-id marker)))
       (cons marker (drover-task-read marker id))))
    (t
     (let* ((session (drover-session-at-point))
            (id (or (drover-task-id-of session) (user-error "This session serves no task"))))
       (or (drover-fanout--peer-context id)
-          (let ((marker (or (drover-task-org-marker id) (user-error "The heading of task %s is not found" id))))
+          (let ((marker (or (drover-task-org-marker-wait id) (user-error "The heading of task %s is not found" id))))
             (cons marker (drover-task-read marker id))))))))
 
 (defun drover-fanout--peer-context (id)
@@ -2094,7 +2094,7 @@ see `drover-remote-fanout-compare'."
   (drover-fanout-mode-ensure)
   (let* ((fanout (drover-fanout-of-task task))
          (marker (unless fanout
-                   (or (drover-task-org-marker task) (user-error "The heading of task %s is not found" task))))
+                   (or (drover-task-org-marker-wait task) (user-error "The heading of task %s is not found" task))))
          (info (and marker (drover-task-read marker task)))
          (there (and info (drover-fanout--host-of info))))
     (if there

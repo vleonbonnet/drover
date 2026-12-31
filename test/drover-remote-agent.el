@@ -1169,14 +1169,17 @@ be, :live, those live, and :sentinels, the timers of
                                                               (or (plist-get goal :task) :false)))
                                                     (drover-goal--goals))))))
       ("org"
-       ;; An Org file NAME of its own directory holding TEXT, visited:
-       ;; the headings its lists of items and their places name.
-       (require 'org)
+       ;; An Org file NAME of its own directory holding TEXT, visited,
+       ;; of its agenda: the headings its lists of items and their
+       ;; places name, whose IDs Org finds as it scans.
+       (require 'org-id)
        (let ((file (expand-file-name (plist-get args :name)
                                      (or (getenv "DROVER_AGENT_DIR") default-directory))))
          (with-temp-file file
            (insert (plist-get args :text)))
          (find-file-noselect file)
+         (cl-pushnew file org-agenda-files :test #'equal)
+         (org-id-update-id-locations nil t)
          (funcall reply (list :file file))))
       ("org-todo"
        ;; The heading of ID HEADING, in the Org file NAME of its own

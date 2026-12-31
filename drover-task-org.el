@@ -27,9 +27,12 @@
 ;; whose names begin with DROVER_ and notes in its LOGBOOK, nothing
 ;; else: never ejira's properties, the title, the TODO keyword but on
 ;; the user's word, the body, nor a child heading, which ejira would
-;; take for an issue or a comment.  A file in a linked worktree, a copy
-;; of a tracked file such as a repository's todo.org, and the files of
-;; `drover-task-refused-files' are never opened nor written.
+;; take for an issue or a comment.  The files tasks are in are those Org
+;; knows, of the agenda and of the ID locations: no others are looked
+;; in, nor is a file in a linked worktree, a copy of a tracked file such
+;; as a repository's todo.org, unless Org names it itself.  A command on
+;; a heading of another file offers to add it to the agenda (see
+;; `drover-task-org-admit').
 
 ;;; Code:
 
@@ -47,16 +50,10 @@
 
 (declare-function org-id-locations-load "org-id" ())
 (declare-function org-id-get-create "org-id" (&optional force))
+(declare-function org-id-add-location "org-id" (id file))
 (defvar org-id-locations)
 (defvar org-id-files)
 (defvar ejira-push-on-save)
-
-(defcustom drover-task-refused-files nil
-  "Org files and directories tasks are never read from nor written to.
-Such as an old clone of a repository holding a copy of a task file
-another checkout tracks.  Files of linked worktrees are refused anyway."
-  :type '(repeat file)
-  :group 'drover)
 
 (defcustom drover-task-decided-states '("CANCELED" "CANCELLED")
   "Done keywords of the headings of items decided rather than done.
@@ -84,26 +81,6 @@ and not scheduled, is `blocked' (see `drover-task-org-status')."
 
 (defconst drover-task-org-attempts 9
   "Attempts a heading tells at most, the properties of each ending in its number.")
-
-;;;; Files
-
-(defun drover-task-org-linked-worktree-p (file)
-  "Return non-nil when FILE is in a linked Git worktree, whose .git is a file.
-Its directories are walked once, what was found remembered (see
-`drover-task-git-linked-p')."
-  (drover-task-git-linked-p file))
-
-(defun drover-task-org-refused-p (file)
-  "Return non-nil when tasks are never read from FILE nor written to it.
-See `drover-task-refused-files'."
-  (or (null file)
-      (let ((file (drover-task-canonical file)))
-        (or (seq-some (lambda (refused)
-                        (let ((refused (drover-task-canonical refused)))
-                          (or (equal refused file)
-                              (string-prefix-p (file-name-as-directory refused) file))))
-                      drover-task-refused-files)
-            (drover-task-org-linked-worktree-p file)))))
 
 ;;;; Finding headings
 
@@ -158,65 +135,51 @@ reads the buffer at each call."
                 (position (drover-task-org--position id)))
       (copy-marker position))))
 
-(defvar drover-task-org--visited-memo nil
-  "What `drover-task-org--visited' found, in a cons, as a memo; nil for none.
-Bound by `drover-task-org-with-visited', its car `unknown' until
-found.")
-
-(defmacro drover-task-org-with-visited (&rest body)
-  "Run BODY finding the Org buffers visiting files at most once.
-However many headings BODY looks for in them (see
-`drover-task-org-marker'): a buffer killed meanwhile is left out, one
-visited meanwhile not looked in."
-  (declare (indent 0) (debug t))
-  `(let ((drover-task-org--visited-memo (list 'unknown)))
-     ,@body))
-
-(defun drover-task-org--visited ()
-  "Return the Org buffers visiting files tasks may be in.
-Found once in `drover-task-org-with-visited'."
-  (let ((memo drover-task-org--visited-memo))
-    (if (and memo (not (eq (car memo) 'unknown)))
-        (seq-filter #'buffer-live-p (car memo))
-      (let ((buffers (seq-filter (lambda (buffer)
-                                   (let ((file (buffer-file-name buffer)))
-                                     (and file
-                                          (null (buffer-base-buffer buffer))
-                                          (eq (buffer-local-value 'major-mode buffer) 'org-mode)
-                                          (not (drover-task-org-refused-p file)))))
-                                 (buffer-list))))
-        (when memo
-          (setcar memo buffers))
-        buffers))))
+(defvar drover-task-org--replaced (make-hash-table :test #'equal)
+  "The ID of each heading read that has an ORIG_ID, by that ORIG_ID.
+The ID locations name the file of an ID alone, and a session goes on
+naming its task by the ID ejira replaced.")
 
 (defun drover-task-org--known-file (id)
   "Return the file `org-id-locations' records for ID, or nil.
-It is never looked for anywhere else, nor in the current buffer."
+For the ORIG_ID of a heading read before, the file of its ID.  It is
+never looked for anywhere else, nor in the current buffer."
   (require 'org-id)
   (unless org-id-locations
     (ignore-errors (org-id-locations-load)))
   (when (hash-table-p org-id-locations)
-    (gethash id org-id-locations)))
+    (or (gethash id org-id-locations)
+        (when-let* ((new (gethash id drover-task-org--replaced)))
+          (gethash new org-id-locations)))))
+
+(defun drover-task-org--note-ids (id orig-id file)
+  "Have a heading of ID and ORIG-ID found in FILE be found there again.
+ID goes to the ID locations, as Org adds one it finds; ORIG-ID, which
+Org knows nothing of, is remembered here.  Any may be nil."
+  (when id
+    (when file
+      (require 'org-id)
+      (org-id-add-location id file))
+    (when orig-id
+      (puthash orig-id id drover-task-org--replaced))))
 
 (defun drover-task-org-marker (id &optional visited-only)
   "Return a marker at the heading of ID, by its ID or ORIG_ID, or nil.
-It is looked for in the file `org-id-locations' records, visited if
-need be unless VISITED-ONLY, then in the Org buffers visiting files:
-never in refused files (see `drover-task-org-refused-p'), nor by
-updating the ID locations, which reads every file.  The buffer of the
-file recorded is found by its name, with no call to the file system,
-which a file on a network share makes slow: one visiting it by
-another name is among the Org buffers looked in after."
-  (when (and (stringp id) (not (string-empty-p id)))
-    (let ((file (drover-task-org--known-file id)))
-      (or (and file
-               (not (drover-task-org-refused-p file))
-               (when-let* ((buffer (or (get-file-buffer file)
-                                       (and (not visited-only) (file-readable-p file)
-                                            (find-file-noselect file t)))))
-                 (drover-task-org--marker-in buffer id)))
-          (seq-some (lambda (buffer) (drover-task-org--marker-in buffer id))
-                    (drover-task-org--visited))))))
+It is looked for in the file `org-id-locations' records alone (see
+`drover-task-org--known-file'), visited if need be unless VISITED-ONLY:
+never in another, nor by updating the ID locations, which reads every
+file.  `drover-task-org-find' looks further.  The buffer of that file
+is found by its name, or by its real one, which Org records as it scans,
+with no call to the file system, which a file on a network share makes
+slow."
+  (when-let* (((stringp id))
+              ((not (string-empty-p id)))
+              (file (drover-task-org--known-file id))
+              (buffer (or (get-file-buffer file)
+                          (get-truename-buffer (abbreviate-file-name file))
+                          (and (not visited-only) (file-readable-p file)
+                               (find-file-noselect file t)))))
+    (drover-task-org--marker-in buffer id)))
 
 (defun drover-task-org--agenda-entries ()
   "Return the files and directories `org-agenda-files' names, expanded.
@@ -230,23 +193,19 @@ directory from a file, which takes a call to the file system each."
 (defun drover-task-org-files ()
   "Return the Org files and directories headings are searched for in.
 The files `org-id-locations' names, and the files and directories
-`org-agenda-files' names, but those refused (see
-`drover-task-org-refused-p').  No file is looked at: ripgrep searches
-the files of a directory, and leaves out those missing."
+`org-agenda-files' names.  No file is looked at: ripgrep searches the
+files of a directory, and leaves out those missing."
   (require 'org-id)
-  (seq-uniq
-   (seq-filter (lambda (file) (not (drover-task-org-refused-p file)))
-               (append (mapcar #'expand-file-name (seq-filter #'stringp org-id-files))
-                       (drover-task-org--agenda-entries)))))
+  (seq-uniq (append (mapcar #'expand-file-name (seq-filter #'stringp org-id-files))
+                    (drover-task-org--agenda-entries))))
 
 (defun drover-task-org--searched-p (file paths)
-  "Return non-nil when FILE, which ripgrep found, is one PATHS has searched.
+  "Return non-nil when FILE is one PATHS names, files and directories.
 A file of PATHS, or one in a directory of PATHS that `org-agenda-files'
-takes, its name matching `org-agenda-file-regexp', and not refused."
-  (and (or (member file paths)
-           (and (member (file-name-directory file) (mapcar #'file-name-as-directory paths))
-                (string-match-p org-agenda-file-regexp (file-name-nondirectory file))))
-       (not (drover-task-org-refused-p file))))
+takes, its name matching `org-agenda-file-regexp'."
+  (or (member file paths)
+      (and (member (file-name-directory file) (mapcar #'file-name-as-directory paths))
+           (string-match-p org-agenda-file-regexp (file-name-nondirectory file)))))
 
 (defun drover-task-org-search-regexp (id)
   "Return the regexp, of ripgrep's syntax, of the property lines naming ID."
@@ -260,7 +219,9 @@ At once when `drover-task-org-marker' finds it, else once ripgrep looked
 for its ID or ORIG_ID in `drover-task-org-files', from a process: the
 first file holding it is visited, and searched.  Of a directory, the
 Org files directly in it are searched, as `org-agenda-files' takes
-them."
+them.  A file of the agenda goes before one the ID locations name, which
+may be a copy of it: Org's scan reads every Org buffer too.  What it
+found, `drover-task-org-marker' finds from then on."
   (if-let* ((marker (drover-task-org-marker id)))
       (funcall callback marker)
     (let ((paths (drover-task-org-files)))
@@ -277,9 +238,91 @@ them."
                       (seq-some (lambda (file)
                                   (and (drover-task-org--searched-p file paths)
                                        (when-let* ((buffer (or (find-buffer-visiting file)
-                                                               (find-file-noselect file t))))
-                                         (drover-task-org--marker-in buffer id))))
-                                (split-string (or (plist-get result :output) "") "\n" t))))))))))
+                                                               (find-file-noselect file t)))
+                                                   (marker (drover-task-org--marker-in buffer id)))
+                                         (org-with-point-at marker
+                                           (drover-task-org--note-ids
+                                            (org-entry-get nil "ID") (org-entry-get nil "ORIG_ID")
+                                            (buffer-file-name buffer)))
+                                         marker)))
+                                (let ((files (split-string (or (plist-get result :output) "") "\n" t))
+                                      (agenda (drover-task-org--agenda-entries)))
+                                  (seq-sort-by (lambda (file) (if (drover-task-org--searched-p file agenda) 0 1))
+                                               #'< files)))))))))))
+
+(defconst drover-task-org-wait 10
+  "Seconds a command waits at most for ripgrep to find a heading.")
+
+(defun drover-task-org-marker-wait (id)
+  "Return a marker at the heading of ID, or nil, looking wherever tasks are.
+For a command, as the user waits: as `drover-task-org-find' finds it,
+within `drover-task-org-wait' seconds."
+  (let ((end (+ (float-time) drover-task-org-wait))
+        (marker nil)
+        (done nil))
+    (drover-task-org-find id (lambda (found) (setq marker found done t)))
+    (while (and (not done) (< (float-time) end))
+      (accept-process-output nil 0.05))
+    marker))
+
+;;;; Files Org knows
+
+(defun drover-task-org--among-p (file entries)
+  "Return non-nil when FILE is one of ENTRIES, or in a directory of them.
+Its name tells, with no call to the file system.  One under another
+name, through a link, is told by its real name and those of the entries
+that may be it: the files named alike, and the directories."
+  (let* ((file (drover-task-canonical file))
+         (entries (mapcar #'drover-task-canonical entries))
+         (name (file-name-nondirectory file)))
+    (or (drover-task-org--searched-p file entries)
+        (drover-task-org--searched-p
+         (drover-task-real-name file)
+         (mapcar #'drover-task-real-name
+                 (seq-filter (lambda (entry)
+                               (or (equal (file-name-nondirectory entry) name)
+                                   (not (string-match-p org-agenda-file-regexp entry))))
+                             entries))))))
+
+(defun drover-task-org-agenda-file-p (file)
+  "Return non-nil when FILE is of the agenda, as `org-agenda-files' names it."
+  (drover-task-org--among-p file (drover-task-org--agenda-entries)))
+
+(defun drover-task-org-copy-p (file)
+  "Return non-nil when FILE is in a linked worktree, and not of the agenda.
+A copy, then, of a file another checkout tracks: what is written there
+goes with the worktree, and the heading it copies tells nothing of it."
+  (and (not (drover-task-org-agenda-file-p file))
+       (drover-task-git-linked-p file)))
+
+(defun drover-task-org-admit (marker)
+  "Have Org know the file of the heading at MARKER, or signal a `user-error'.
+For a command on a heading the user chose; return MARKER.  Tasks are
+looked for in the files Org knows alone, so a file neither of the
+agenda nor of the ID locations is offered to the agenda, added as
+`org-agenda-file-to-front' adds one; declined, the command stops.  A
+copy in a linked worktree is refused (see `drover-task-org-copy-p').
+The heading's ID goes to the ID locations when they do not find it."
+  (let* ((buffer (or (buffer-base-buffer (marker-buffer marker)) (marker-buffer marker)))
+         (file (or (buffer-file-name buffer)
+                   (user-error "%s visits no file: a task is a heading of a file" (buffer-name buffer)))))
+    (cond
+     ((drover-task-org-agenda-file-p file))
+     ((drover-task-git-linked-p file)
+      (user-error "%s is a worktree's copy: use the heading of the file it copies" (abbreviate-file-name file)))
+     ((drover-task-org--among-p file (drover-task-org-files)))
+     ((not (y-or-n-p (format "%s is not in your agenda, where tasks are looked for.  Add it? "
+                             (abbreviate-file-name file))))
+      (user-error "%s is not in your agenda: no task of it is worked on" (abbreviate-file-name file)))
+     (t
+      (with-current-buffer buffer
+        (org-agenda-file-to-front))
+      (unless (drover-task-org-agenda-file-p file)
+        (user-error "%s was not added to the agenda" (abbreviate-file-name file)))))
+    (when-let* ((id (org-entry-get marker "ID"))
+                ((not (drover-task-org-marker id))))
+      (drover-task-org--note-ids id (org-entry-get marker "ORIG_ID") file))
+    marker))
 
 ;;;; The heading point refers to
 
@@ -437,41 +480,39 @@ comment, tags and statistics cookies left out."
 
 (defun drover-task-org--link-marker (task)
   "Return a marker at the heading TASK, a link's, names, or signal a `user-error'.
-By its ID, as `drover-task-org-marker' finds it; by a search, in the
-current buffer, or in its file, visited if need be, unless refused (see
-`drover-task-org-refused-p')."
+By its ID, as `drover-task-org-marker-wait' finds it; by a search, in the
+current buffer, or in its file, visited if need be."
   (or (if-let* ((id (plist-get task :id)))
-          (drover-task-org-marker id)
+          (drover-task-org-marker-wait id)
         (let* ((file (plist-get task :file))
                (buffer (or (plist-get task :buffer)
-                           (cond ((drover-task-org-refused-p file)
-                                  (user-error "Tasks are not read from %s: see `drover-task-refused-files'"
-                                              (abbreviate-file-name file)))
-                                 ((not (file-readable-p file))
-                                  (user-error "%s is not found" (abbreviate-file-name file)))
-                                 (t (find-file-noselect file t))))))
+                           (if (file-readable-p file)
+                               (find-file-noselect file t)
+                             (user-error "%s is not found" (abbreviate-file-name file))))))
           (with-current-buffer buffer
             (unless (derived-mode-p 'org-mode)
               (user-error "%s is no Org buffer" (buffer-name)))
             (when-let* ((position (drover-task-org--search (plist-get task :search))))
               (copy-marker position)))))
       (user-error "The linked heading %s is not found%s" (plist-get task :title)
-                  (if (plist-get task :id) ": visit its file" ""))))
+                  (if (plist-get task :id) " in the files of your agenda" ""))))
 
 (defun drover-task-org-heading-marker (&optional task)
   "Return a marker at the heading of TASK, or signal a `user-error'.
 TASK is what `drover-task-org-at-point' returns, by default for point:
 an agenda entry's heading, a heading of this buffer, or the heading a
-link names, found as `drover-task-org--link-marker' finds it.  Whether
-its file is refused is the caller's to check."
+link names, found as `drover-task-org--link-marker' finds it.  For a
+command: its file is one Org knows, or is made so (see
+`drover-task-org-admit')."
   (let ((task (or task (drover-task-org-at-point)
                   (user-error "%s" (drover-task-org--nothing-here)))))
-    (pcase (plist-get task :source)
-      ('heading (copy-marker (plist-get task :position)))
-      ('agenda (org-with-point-at (plist-get task :marker)
-                 (org-back-to-heading t)
-                 (point-marker)))
-      (_ (drover-task-org--link-marker task)))))
+    (drover-task-org-admit
+     (pcase (plist-get task :source)
+       ('heading (copy-marker (plist-get task :position)))
+       ('agenda (org-with-point-at (plist-get task :marker)
+                  (org-back-to-heading t)
+                  (point-marker)))
+       (_ (drover-task-org--link-marker task))))))
 
 ;;;; Reading headings
 
@@ -576,6 +617,7 @@ worktrees or directories it works in, each with its :number, and
              (goal-checks (org-entry-get nil "DROVER_GOAL_CHECKS" t))
              (type (cdr (assoc "TYPE" properties)))
              (attempts nil))
+        (drover-task-org--note-ids id (alist-get "ORIG_ID" properties nil nil #'equal) nil)
         ;; A fan-out may leave gaps, an attempt whose place was never made.
         (cl-loop for n from 1 to drover-task-org-attempts
                  for attempt = (drover-task-org--attempt n)
@@ -667,13 +709,10 @@ DROVER_, a nil VALUE deleting it; NOTE, a string, goes to its LOGBOOK.
 Nothing else of the heading changes.  The file is saved when it had no
 unsaved change before, as a change ejira counts but does not review;
 otherwise the buffer keeps both, saved when the user saves it.  Signal
-an error for a refused file or another property.  Return non-nil when
-saved."
+an error for another property.  Return non-nil when saved."
   (let ((buffer (marker-buffer marker)))
     (unless (buffer-live-p buffer)
       (error "The task's heading is gone"))
-    (when (drover-task-org-refused-p (buffer-file-name (or (buffer-base-buffer buffer) buffer)))
-      (error "Tasks are not written in %s" (buffer-name buffer)))
     (pcase-dolist (`(,name . ,_) properties)
       (unless (and (stringp name) (let ((case-fold-search nil))
                                     (string-match-p drover-task-org-property-regexp name)))
@@ -698,15 +737,13 @@ The heading is a place the user chose for the headings agents write:
 its ID is how Anvil's Org tools name it, the one thing drover writes on
 a heading but DROVER_ properties and LOGBOOK notes.  The file is saved
 when it had no unsaved change before, as `drover-task-org-write'
-saves.  Signal an error for a refused file."
+saves."
   (let ((buffer (marker-buffer marker)))
     (unless (buffer-live-p buffer)
       (error "The heading is gone"))
     (let* ((base (or (buffer-base-buffer buffer) buffer))
            (clean (not (buffer-modified-p base)))
            (id nil))
-      (when (drover-task-org-refused-p (buffer-file-name base))
-        (error "Headings are not written in %s" (buffer-name base)))
       (with-current-buffer buffer
         (org-with-point-at marker
           (setq id (or (org-entry-get nil "ID")

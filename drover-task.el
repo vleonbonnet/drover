@@ -634,34 +634,32 @@ A lookup: nothing is read (see `drover-task-info')."
   "Read the pending headings, for 30 ms at most, then tell views what changed.
 From an idle timer: the headings of visited files and of files the ID
 locations name are read now, opening their files; another is looked
-for with ripgrep, one at a time.  The Org buffers visiting files are
-found once for all (see `drover-task-org-with-visited').  A file
-signalling `file-error', as one of a network share that stalls does,
-keeps its heading pending, read again `drover-task-file-retry' seconds
-later, rather than taken for missing."
+for with ripgrep, one at a time.  A file signalling `file-error', as
+one of a network share that stalls does, keeps its heading pending,
+read again `drover-task-file-retry' seconds later, rather than taken
+for missing."
   (drover-with-reporting "task headings"
     (setq drover-task--timer nil)
     (let ((deadline (+ (float-time) 0.03))
           (changed nil)
           (failed nil)
           (broken nil))
-      (drover-task-org-with-visited
-        (while (and drover-task--pending (not failed) (< (float-time) deadline))
-          (let ((id (car drover-task--pending)))
-            (condition-case err
-                (let ((marker (drover-task-org-marker id)))
-                  (if marker
-                      (unwind-protect
-                          (when (drover-task--take id (drover-task-org-read marker))
-                            (setq changed t))
-                        (set-marker marker nil))
-                    (puthash id (list :missing (float-time)) drover-task--infos)
-                    (drover-task--search id))
-                  (setq drover-task--pending (delete id drover-task--pending)))
-              (file-error (setq failed t))
-              ;; Any other error is the heading's: it is left out, the others read.
-              (error (setq drover-task--pending (delete id drover-task--pending))
-                     (unless broken (setq broken err)))))))
+      (while (and drover-task--pending (not failed) (< (float-time) deadline))
+        (let ((id (car drover-task--pending)))
+          (condition-case err
+              (let ((marker (drover-task-org-marker id)))
+                (if marker
+                    (unwind-protect
+                        (when (drover-task--take id (drover-task-org-read marker))
+                          (setq changed t))
+                      (set-marker marker nil))
+                  (puthash id (list :missing (float-time)) drover-task--infos)
+                  (drover-task--search id))
+                (setq drover-task--pending (delete id drover-task--pending)))
+            (file-error (setq failed t))
+            ;; Any other error is the heading's: it is left out, the others read.
+            (error (setq drover-task--pending (delete id drover-task--pending))
+                   (unless broken (setq broken err))))))
       (when changed
         (drover-task--views-changed))
       (cond (failed (setq drover-task--timer (run-with-timer drover-task-file-retry nil #'drover-task--retry)))
@@ -1344,16 +1342,6 @@ heading's overrides over it.  See `drover-task--how' for the value."
 
 ;;;; Planning a start
 
-(defun drover-task--heading-marker ()
-  "Return a marker at the heading of the Org task point refers to, or signal.
-An agenda entry, a link to a heading, or the heading point is on or
-under (see `drover-task-org-at-point'), never one of a refused file."
-  (let* ((marker (drover-task-org-heading-marker))
-         (buffer (marker-buffer marker)))
-    (when (drover-task-org-refused-p (buffer-file-name (or (buffer-base-buffer buffer) buffer)))
-      (user-error "Tasks are not read from this file: see `drover-task-refused-files'"))
-    marker))
-
 (defun drover-task--ensure-id (marker)
   "Return the ID of the heading at MARKER, made and saved if it has none."
   (require 'org-id)
@@ -1691,7 +1679,7 @@ continues.  `drover-prompt-org-task' only writes a prompt for the task."
   (interactive "P")
   (drover-start)
   (if (drover-task-org-here-p)
-      (let* ((marker (drover-task--heading-marker))
+      (let* ((marker (drover-task-org-heading-marker))
              (id (org-entry-get marker "ID"))
              (info (and id (drover-task-read marker id))))
         (if (and info (plist-get info :attempts) (not ask))
@@ -1702,7 +1690,7 @@ continues.  `drover-prompt-org-task' only writes a prompt for the task."
               (drover-task--start-here marker plan)))))
     (let* ((session (drover-session-at-point))
            (id (or (drover-task-id-of session) (user-error "This session serves no task")))
-           (marker (or (drover-task-org-marker id) (user-error "The heading of task %s is not found" id))))
+           (marker (or (drover-task-org-marker-wait id) (user-error "The heading of task %s is not found" id))))
       (drover-task--continue marker (drover-task-read marker id)))))
 
 ;;;; Continuing
@@ -2248,7 +2236,7 @@ heading's LOGBOOK."
   (drover-start)
   (pcase-let* ((`(,marker . ,info)
                 (if (drover-task-org-here-p)
-                    (let ((marker (drover-task--heading-marker)))
+                    (let ((marker (drover-task-org-heading-marker)))
                       (cons marker (drover-task-org-read marker)))
                   (drover-task--finish-context)))
                (repository (or (drover-task-repository (plist-get (car (plist-get info :attempts)) :repo))
@@ -2268,13 +2256,13 @@ heading's LOGBOOK."
 The task of the Org heading point refers to (see
 `drover-task-org-here-p'), else of the session at point."
   (if (drover-task-org-here-p)
-      (let* ((marker (drover-task--heading-marker))
+      (let* ((marker (drover-task-org-heading-marker))
              (id (or (org-entry-get marker "ID") (user-error "This heading is no task"))))
         (cons marker (drover-task-read marker id)))
     (let* ((session (drover-session-at-point))
            (id (or (drover-task-id-of session) (user-error "This session serves no task")))
-           (marker (or (drover-task-org-marker id)
-                       (user-error "The heading of task %s is not found: visit its file" id))))
+           (marker (or (drover-task-org-marker-wait id)
+                       (user-error "The heading of task %s is not found" id))))
       (cons marker (drover-task-read marker id)))))
 
 (defun drover-task--snapshot-name (plan)
@@ -2795,8 +2783,8 @@ request opened, :removed, non-nil once the worktree went."
 
 (defun drover-task--info-here ()
   "Return what the heading of the Org task point refers to tells, given an ID.
-See `drover-task--heading-marker'."
-  (let ((marker (drover-task--heading-marker)))
+See `drover-task-org-heading-marker'."
+  (let ((marker (drover-task-org-heading-marker)))
     (drover-task-read marker (drover-task--ensure-id marker))))
 
 (defun drover-task--serves-p (session info)

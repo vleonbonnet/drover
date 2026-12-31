@@ -1746,7 +1746,7 @@ session of another host runs on that host.  See `drover-goal-start'."
   (drover-start)
   (drover-goal-mode-ensure)
   (if (drover-task-org-here-p)
-      (drover-goal-set-on-heading (drover-task--heading-marker) ask)
+      (drover-goal-set-on-heading (drover-task-org-heading-marker) ask)
     (drover-goal-dispatch-session (drover-session-at-point))))
 
 ;;;; What shows goals

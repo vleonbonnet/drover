@@ -970,5 +970,45 @@ The sections drawn then have markers of their own."
                         (error "Asked another machine for `%s'" operation))))))
      ,@body))
 
+;;;; Org files
+
+(defvar org-agenda-files)
+(defvar org-id-files)
+(defvar org-id-locations)
+
+(defun drover-test-know-org (file)
+  "Have Org know FILE, as it knows the user's: of the agenda, the IDs in it located.
+The variables are the test's own, which it binds."
+  (cl-pushnew file org-agenda-files :test #'equal)
+  (cl-pushnew file org-id-files :test #'equal)
+  (with-temp-buffer
+    (insert-file-contents file)
+    (while (re-search-forward "^[ \t]*:ID:[ \t]+\\(.*?\\)[ \t]*$" nil t)
+      (puthash (match-string 1) file org-id-locations))))
+
+(defmacro drover-test-with-org-file (content &rest body)
+  "Run BODY in the buffer of `file', a fresh Org file of CONTENT Org knows.
+The agenda and the ID locations are the test's, holding that file alone
+\(see `drover-test-know-org'); it is deleted after."
+  (declare (indent 1) (debug t))
+  `(let* ((directory (file-name-as-directory (make-temp-file "drover-org" t)))
+          (file (expand-file-name "work.org" directory))
+          (org-id-locations (make-hash-table :test #'equal))
+          (org-id-files nil)
+          (org-id-track-globally t)
+          (org-id-locations-file (expand-file-name "id-locations" directory))
+          (org-agenda-files nil))
+     (unwind-protect
+         (progn
+           (drover-test-write file ,content)
+           (with-current-buffer (find-file-noselect file)
+             (org-mode)
+             (drover-test-know-org file)
+             ,@body))
+       (when-let* ((buffer (find-buffer-visiting file)))
+         (with-current-buffer buffer (set-buffer-modified-p nil))
+         (kill-buffer buffer))
+       (delete-directory directory t))))
+
 (provide 'drover-test-helpers)
 ;;; drover-test-helpers.el ends here

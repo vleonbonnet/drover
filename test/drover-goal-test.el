@@ -482,7 +482,7 @@ the queue and the state are fresh, nothing shown, no mode turned on."
     (unwind-protect
         (progn
           (drover-test-write file "* TODO Fix it\n:PROPERTIES:\n:ID: T1\n:END:\n")
-          (puthash "T1" file org-id-locations)
+          (drover-test-know-org file)
           (cl-letf (((symbol-function 'drover-start) #'ignore)
                     ((symbol-function 'drover-goal-mode-ensure) #'ignore)
                     ((symbol-function 'drover-goal-set-on-heading)

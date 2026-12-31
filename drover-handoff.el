@@ -79,7 +79,7 @@
 (declare-function drover-remote-handoff-over "drover-remote-handoff" (session piece target callback))
 (declare-function drover-task-id-of "drover-task" (session))
 (declare-function drover-task-org-marker "drover-task-org" (id &optional visited-only))
-(declare-function drover-task-org-refused-p "drover-task-org" (file))
+(declare-function drover-task-org-copy-p "drover-task-org" (file))
 (declare-function drover-task-org-place-id "drover-task-org" (marker))
 (declare-function drover-items-hand-over "drover-items" (session piece target callback))
 (declare-function drover-prompt-format-context "drover-prompt" (buffer region language))
@@ -237,13 +237,15 @@ current buffer when it is one, else that of the first agenda file."
 
 (defun drover-handoff--place-refusal (location by-id)
   "Say why LOCATION, as `org-refile-get-location' returns it, is no place, or nil.
-A file tasks are never written in (see `drover-task-org-refused-p'), or
+A worktree's copy of a file (see `drover-task-org-copy-p'), or
 one Anvil's Org tools do not write (`anvil-org-allowed-files'), unless
 BY-ID: the top of a file then, which has no ID."
   (pcase-let ((`(,_ ,file ,_ ,position) location))
     (cond
-     ((or (not (stringp file)) (drover-task-org-refused-p file))
-      (format "Headings are not written in %s" (if (stringp file) (abbreviate-file-name file) "that buffer")))
+     ((not (stringp file))
+      "Headings are not written in a buffer visiting no file")
+     ((drover-task-org-copy-p file)
+      (format "%s is a worktree's copy: headings go in the file it copies" (abbreviate-file-name file)))
      ((and by-id (null position))
       "The top of a file has no ID, which another host's agent finds a place by")
      ((and (not by-id) (fboundp 'anvil-org--find-allowed-file)

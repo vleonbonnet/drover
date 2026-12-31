@@ -267,7 +267,9 @@ of `drover-items-test-org' is visited, the prompt queue empty."
       (should (seq-every-p (lambda (entry) (drover-owners-same-p (plist-get entry :owner) other)) held))
       (drover-owners-held (list :headings '("H-TODO")) (lambda (entries) (setq held entries)))
       (should (equal (mapcar (lambda (entry) (plist-get entry :kind)) held) '(task)))
+      (setq held 'unanswered)
       (drover-owners-held (list :headings '("H-NONE-SUCH")) (lambda (entries) (setq held entries)))
+      (drover-test-wait-commands 10)
       (should-not held))))
 
 ;;;; Bots

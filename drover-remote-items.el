@@ -110,7 +110,6 @@
 (declare-function drover-task-id-of "drover-task" (session))
 (declare-function drover-task-info "drover-task" (id))
 (declare-function drover-task-org-find "drover-task-org" (id callback))
-(declare-function drover-task-org-refused-p "drover-task-org" (file))
 (declare-function drover-task-org-place-id "drover-task-org" (marker))
 (declare-function drover-task-org-read "drover-task-org" (marker))
 (declare-function anvil-org--find-allowed-file "ext:anvil-org" (filename))
@@ -659,9 +658,8 @@ such heading, or its agent may not write under it."
            (file (buffer-file-name (or (buffer-base-buffer buffer) buffer))))
       (unwind-protect
           (cond
-           ((or (null file) (drover-task-org-refused-p file))
-            (format "item %d: %s writes no heading in %s" number (drover-host-label nil)
-                    (if file (abbreviate-file-name file) "that buffer")))
+           ((null file)
+            (format "item %d: %s writes no heading in a buffer visiting no file" number (drover-host-label nil)))
            ((and (fboundp 'anvil-org--find-allowed-file)
                  (not (ignore-errors (anvil-org--find-allowed-file (expand-file-name file)))))
             (format "item %d: Anvil's Org tools on %s do not write %s" number (drover-host-label nil)

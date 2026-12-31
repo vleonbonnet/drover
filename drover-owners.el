@@ -246,9 +246,9 @@ See `drover-owners-check'."
 
 (defun drover-owners--infos (ids callback)
   "Call CALLBACK with what the headings of IDS tell, those found, once.
-A heading neither visited nor in the ID locations is looked for with
-ripgrep (see `drover-task-org-find'); nothing is waited for.  A heading
-that could not be read has CALLBACK get why, a line, instead."
+A heading the ID locations do not hold is looked for with ripgrep (see
+`drover-task-org-find'); nothing is waited for.  A heading that could
+not be read has CALLBACK get why, a line, instead."
   (let ((ids (seq-uniq (delq nil ids)))
         (infos nil)
         (failure nil))
@@ -258,21 +258,20 @@ that could not be read has CALLBACK get why, a line, instead."
         (cl-flet ((one ()
                     (when (zerop (cl-decf left))
                       (funcall callback (or failure (nreverse infos))))))
-          (drover-task-org-with-visited
-            (dolist (id ids)
-              (if-let* ((info (drover-task-info id)))
-                  (progn (push info infos)
-                         (one))
-                (drover-task-org-find
-                 id (lambda (marker)
-                      (drover-with-reporting "owners' headings"
-                        (when marker
-                          (condition-case err
-                              (push (drover-task-read marker id) infos)
-                            (error (setq failure (format "the heading of ID %s did not read: %s"
-                                                         id (drover-error-message err)))))
-                          (set-marker marker nil))
-                        (one))))))))))))
+          (dolist (id ids)
+            (if-let* ((info (drover-task-info id)))
+                (progn (push info infos)
+                       (one))
+              (drover-task-org-find
+               id (lambda (marker)
+                    (drover-with-reporting "owners' headings"
+                      (when marker
+                        (condition-case err
+                            (push (drover-task-read marker id) infos)
+                          (error (setq failure (format "the heading of ID %s did not read: %s"
+                                                       id (drover-error-message err)))))
+                        (set-marker marker nil))
+                      (one)))))))))))
 
 (defun drover-owners--heading-ids (info)
   "Return the IDs naming the heading INFO tells of: its ID and ORIG_ID."

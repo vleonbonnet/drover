@@ -571,10 +571,9 @@ Nil for an item of a list of this host.  See the plist of lists."
 
 (defun drover-items-heading-info (item)
   "Return what the heading of ITEM tells, of `drover-task-org-read', or nil.
-Nil for an item without a heading, or one not found in the buffers
-visiting files nor in those the ID locations name; and for an item of
-another host's list, whose heading that host reads (see
-`drover-items-heading-told')."
+Nil for an item without a heading, or one not found in the file the ID
+locations name; and for an item of another host's list, whose heading
+that host reads (see `drover-items-heading-told')."
   (when-let* ((id (plist-get item :heading))
               ((not (drover-items--there item))))
     (drover-task-info id)))
@@ -1492,23 +1491,22 @@ stops, until one shows or is followed (see `drover-items-keep-fresh')."
     (when-let* ((keys (drover-items--fresh-keys)))
       (let ((deadline (+ (float-time) drover-items-heading-budget))
             (behind nil))
-        (drover-task-org-with-visited
-          (dolist (key keys)
-            (if (drover-items--there-p key)
-                (when (and (featurep 'drover-remote-items) (fboundp 'drover-remote-items-keep-fresh))
-                  (drover-remote-items-keep-fresh key))
-              (when-let* ((list (drover-items--list key)))
-                (dolist (item (plist-get list :items))
-                  (when-let* ((id (plist-get item :heading))
-                              ((drover-task-info-stale-p id)))
-                    (if (< (float-time) deadline)
-                        ;; A file of a network share not answering: read again next time.
-                        (ignore-error file-error
-                          (drover-task-info id))
-                      (setq behind t))))
-                (when (drover-items--refresh list t)
-                  (drover-items--keep)
-                  (drover-items--changed key))))))
+        (dolist (key keys)
+          (if (drover-items--there-p key)
+              (when (and (featurep 'drover-remote-items) (fboundp 'drover-remote-items-keep-fresh))
+                (drover-remote-items-keep-fresh key))
+            (when-let* ((list (drover-items--list key)))
+              (dolist (item (plist-get list :items))
+                (when-let* ((id (plist-get item :heading))
+                            ((drover-task-info-stale-p id)))
+                  (if (< (float-time) deadline)
+                      ;; A file of a network share not answering: read again next time.
+                      (ignore-error file-error
+                        (drover-task-info id))
+                    (setq behind t))))
+              (when (drover-items--refresh list t)
+                (drover-items--keep)
+                (drover-items--changed key)))))
         (setq drover-items--fresh-timer
               (run-at-time (if behind 0.2 drover-items-fresh-interval) nil #'drover-items--keep-fresh))))))
 
@@ -1779,8 +1777,8 @@ it, strings; an ID to look for among headings is (:id ID)."
 GIVEN are as `drover-anvil' takes them (see `drover-items-fields').
 CALLBACK gets (ITEMS . PROBLEMS): ITEMS the items checked, PROBLEMS
 what refuses the call, each a string naming its item, nil when none.
-At once, or once ripgrep looked for the headings neither the buffers
-visiting files nor the ID locations hold (see `drover-task-org-find'):
+At once, or once ripgrep looked for the headings the ID locations do
+not hold (see `drover-task-org-find'):
 a link to an ID, or a heading, names a heading that must be found; and
 once the engines of the conversations of this host drover does not
 know, that a link names, told whether they have them (see
@@ -1817,7 +1815,7 @@ know, that a link names, told whether they have them (see
                                    problems))
                          (let ((id (plist-get (cdr entry) :id)))
                            (unless (gethash id found)
-                             (push (format "%s %s names no heading of ID %s in the Org files drover reads (never those of `drover-task-refused-files')"
+                             (push (format "%s %s names no heading of ID %s in the files of the agenda and of the ID locations"
                                            (drover-items--given-name (car entry))
                                            (if (plist-get (cdr entry) :heading) "heading" "link")
                                            id)
