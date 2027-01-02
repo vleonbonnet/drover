@@ -9938,6 +9938,10 @@ For `drover-links-remote-function'."
   "The headers of an OpenCode request a peer relays, as keywords.
 Never its credentials: the owner adds its own.")
 
+(defconst drover-remote--oc-stream-regexp "\\`/api/event\\(?:\\?[][A-Za-z0-9._=&%-]*\\)?\\'"
+  "Regexp of the paths a peer may stream: the event stream, whatever its query.
+A query only chooses what the stream tells and how.")
+
 (defvar drover-remote--oc-streams (make-hash-table :test #'equal)
   "Event streams of peers' OpenCode services relayed here, by identifier.
 Each is (PEER-NAME CONNECTION EXCHANGE), links (`drover-link') to the
@@ -10531,7 +10535,7 @@ then its end."
       (funcall reply nil "this host relays no OpenCode service"))
      ((not (and (stringp id) (string-match-p drover-remote--id-regexp id)))
       (funcall reply nil "malformed stream"))
-     ((not (equal path "/api/event"))
+     ((not (and (stringp path) (string-match-p drover-remote--oc-stream-regexp path)))
       (drover-remote--oc-refuse reply "only the event stream streams"))
      (t
       (drover-remote--stat peer :oc-streams-served)

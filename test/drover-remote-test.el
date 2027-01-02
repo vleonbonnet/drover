@@ -5055,6 +5055,31 @@ user's service: only the services BODY registers are reached."
       (dolist (answer answers)
         (should (json-serialize answer))))))
 
+(ert-deftest drover-remote-test-oc-stream-paths ()
+  "A peer streams the event stream with whatever query, and nothing else of the service."
+  (let ((peer (drover-remote--peer-make :name "viewer" :properties '(:access full)))
+        (drover-remote--oc-relayed (make-hash-table :test #'eq))
+        (connection (list 'connection))
+        (asked nil))
+    (cl-letf (((symbol-function 'drover-remote--serves-opencode-p) #'always)
+              ((symbol-function 'drover-remote--oc-service-then)
+               (lambda (_reply function) (funcall function (list :url "http://127.0.0.1:1"))))
+              ((symbol-function 'opencode-service-authorization) (lambda (_) "Basic x"))
+              ((symbol-function 'opencode-transport-request)
+               (lambda (_method url &rest _) (push url asked) (list 'exchange))))
+      (cl-flet ((status (path)
+                  (let (answer)
+                    (drover-remote--on-oc-stream peer connection (list :id "viewer-1" :p path)
+                                                 (lambda (reply &rest _) (setq answer reply)))
+                    (plist-get answer :st))))
+        (dolist (path '("/api/event" "/api/event?experimental.progress=changes" "/api/event?types=a&types=b%2Ec"))
+          (should (= (status path) 200))
+          (should (equal (pop asked) (concat "http://127.0.0.1:1" path))))
+        (dolist (path '(nil "/api/session" "/api/events" "/api/event/x" "/api/event?a b" "/api/event?é=1" "/api/event\n" "/api/event?a=b\r\nX: y"
+                            "x/api/event"))
+          (should (= (status path) 403))
+          (should-not asked))))))
+
 (ert-deftest drover-remote-test-oc-buffer ()
   "RET on another host's OpenCode session opens it in a full buffer, talking to its service through its host."
   (drover-remote-test-with nil

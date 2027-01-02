@@ -610,7 +610,7 @@ The relay costs 2 to 3 ms a request and 3 to 10 ms a turn's first echo: nothing 
 |-----------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | capability =opencode= | told by a host whose opencode.el reaches its service through sockets: it relays its service                                                                                       |
 | request =oc=          | a method, a path of the API, the headers =accept=, =content-type= and =x-opencode-directory= only, a body; answered with the service's status and body, a refusal of access a 403 |
-| request =ocs=         | an identifier the viewer makes, the path =/api/event=: the owner opens its service's event stream and answers at once                                                             |
+| request =ocs=         | an identifier the viewer makes, the path =/api/event=, with a query if any: the owner opens its service's event stream and answers at once                                         |
 | messages =ocd=, =oce= | the owner: a piece of the stream's bytes, whole characters; its end, with why when it failed                                                                                      |
 | message =occ=         | the viewer: close the stream, its buffers gone                                                                                                                                    |
 | =svc=                 | not sent: the relay needs no password                                                                                                                                             |
