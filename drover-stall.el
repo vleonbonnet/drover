@@ -22,9 +22,10 @@
 
 ;; `drover-stall-mode' watches this host's sessions for turns that end
 ;; waiting on something nothing will wake them for.  A turn whose final
-;; reply is shorter than `drover-stall-reply-threshold' characters is
-;; read by the cheap model of this host, which tells whether the agent
-;; waits on something other than its user, and what.  When it does, and
+;; reply is shorter than `drover-stall-reply-threshold' characters, or
+;; that left work running, is read by the cheap model of this host, which
+;; tells whether the agent waits on something other than its user, and
+;; what.  When it does, and
 ;; the work its turn left running is still running, drover waits for
 ;; that work to end: the harness then starts a turn with its result, and
 ;; when none starts within `drover-stall-grace' seconds, or when no work
@@ -37,6 +38,12 @@
 ;; A turn still running is left alone, however long its commands take: a
 ;; harness moves a command past its timeout to the background, and wakes
 ;; its agent as the command ends.
+;;
+;; What the model tells also decides what a session shows whose work left
+;; running keeps it working (`drover-toggle-background-work', `J'): it
+;; shows as working only while its turn waits on that work, and as done
+;; once the turn asks the user something, or has nothing left to do (see
+;; `drover-background-waited-function').
 ;;
 ;; The watch is off for a conversation you choose
 ;; (`drover-toggle-stall-watch', `M' on a session), kept in
@@ -51,7 +58,7 @@
 (require 'drover-core)
 
 ;; Reloaded into an Emacs running an older drover, load its core anew.
-(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 49))
+(unless (and (boundp 'drover-core-generation) (>= drover-core-generation 55))
   (load "drover-core" nil t))
 
 (declare-function drover-cheap-generate "drover-cheap" (prompt system callback &rest keys))
@@ -70,6 +77,7 @@
 
 (defcustom drover-stall-reply-threshold 400
   "Characters below which the final reply of a turn is read by the cheap model.
+The reply of a turn that left work running is read whatever its length.
 Agents end a finished turn with a fairly long reply, and one that will
 go on later with a sentence or two, such as \"I'll go on once the build
 passes.\".  Over a week of 807 turns ended, the median final reply was
@@ -206,8 +214,17 @@ That is its slot `unwatched'.  A copy is made once per record.  For
   "The turns judged, by conversation key, or nil until read.
 Each value is a plist of :signature, of the turn's prompt and reply,
 :state, :what, what the turn waits on, and :time, when judged.  STATE is
-`finished', `user', `unknown', `own', `superseded', `scheduled',
-`work', `grace', `prompted' or `failed'.")
+`finished', a long reply no model read, `nothing', one the model read
+that waits on nothing, `user', `unknown', `own', `superseded',
+`scheduled', `work', `grace', `prompted' or `failed'.")
+
+(defvar drover-stall--waits (make-hash-table :test #'equal)
+  "What the ended turns of the sessions followed wait on, by session key.
+Each value is (SIGNATURE . WAITS).  WAITS is `work' when the turn waits
+on something other than the user, and `ended' when it waits on the user
+or on nothing, or when nothing could tell.  SIGNATURE is the turn's, or
+nil when its recap failed.  A session leaves the table as a turn of its
+starts.")
 
 (defvar drover-stall--seen-updated (make-hash-table :test #'equal)
   "The time of last activity of each session followed, as last seen, by key.")
@@ -274,21 +291,39 @@ A file that does not read is warned of, and written anew."
   "Return the entry of the turn of CONVERSATION judged last, or nil."
   (gethash conversation (drover-stall--table)))
 
-(defun drover-stall--eligible-p (session)
-  "Return non-nil when drover may prompt SESSION for a stalled turn.
-A session of this host's own backends, watched, at the top of its tree,
-neither archived nor being wrapped up, whose backend tells recaps and
-takes prompts."
+(defun drover-stall--readable-p (session)
+  "Return non-nil when drover can read what a turn of SESSION ended on.
+A session of this host's own backends, at the top of its tree, not
+archived, whose backend tells recaps."
   (and (drover-own-session-p session)
        (not (drover-session-archived-p session))
-       (not (drover-stall--unwatched-p session))
        (null (drover-session-parent session))
+       (functionp (drover-backend-property session :recap))))
+
+(defun drover-stall--eligible-p (session)
+  "Return non-nil when drover may prompt SESSION for a stalled turn.
+One it can read, watched, not being wrapped up, whose backend takes
+prompts."
+  (and (drover-stall--readable-p session)
+       (not (drover-stall--unwatched-p session))
        (drover-supports-p session :submit)
-       (functionp (drover-backend-property session :recap))
        (not (and (fboundp 'drover-wrap-up-under-way-p)
                  (drover-session-engine session)
                  (drover-wrap-up-under-way-p (drover-session-engine session)
                                              (drover-session-engine-id session))))))
+
+(defun drover-stall--shown-p (session)
+  "Return non-nil when what SESSION shows follows what its turns wait on.
+That is when the user chose that work left running keeps it working,
+whether drover watches it for stalls or not."
+  (and (drover-background-work-chosen-p session)
+       (drover-stall--readable-p session)))
+
+(defun drover-stall--read-p (session)
+  "Return non-nil when drover reads the ended turn of SESSION."
+  (or (drover-stall--eligible-p session)
+      (and (drover-session-background session)
+           (drover-stall--shown-p session))))
 
 (defun drover-stall--ended-p (session)
   "Return non-nil when the turn of SESSION ended, waiting on nobody's answer.
@@ -297,6 +332,39 @@ waits for the user."
   (and (memq (drover-session-turn-status session) '(done idle))
        (null (drover-session-requests session))
        (zerop (drover-pending-prompts session))))
+
+(defun drover-stall-background-waited-p (record)
+  "Return nil when the ended turn of RECORD waits on other than its work.
+For `drover-background-waited-function'."
+  (not (eq (cdr (gethash (drover-session-key record) drover-stall--waits)) 'ended)))
+
+(defun drover-stall--stand (key signature waits)
+  "Note the ended turn SIGNATURE of the session KEY waits as WAITS tells.
+See `drover-stall--waits'.  Its record is taken in again when that
+changes what it shows."
+  (let ((before (cdr (gethash key drover-stall--waits)))
+        (session (drover-index-session key)))
+    (puthash key (cons signature waits) drover-stall--waits)
+    (when (and session
+               (not (eq (eq before 'ended) (eq waits 'ended)))
+               (drover-session-background session)
+               (drover-background-work-chosen-p session))
+      (drover-take-in-again (list key)))))
+
+(defun drover-stall--state-waits (state)
+  "Return what a turn judged to stand at STATE waits on, or nil when untold.
+See `drover-stall--waits'."
+  (pcase state
+    ((or 'user 'nothing 'unknown) 'ended)
+    ((or 'judged 'work 'grace 'scheduled 'prompted 'failed) 'work)))
+
+(defun drover-stall--turn-started (key)
+  "Forget what the turn before waits on, as the session KEY starts another."
+  (remhash key drover-stall--waits)
+  (when-let* ((cancel (gethash key drover-stall--asking))
+              ((functionp cancel)))
+    (funcall cancel)
+    (remhash key drover-stall--asking)))
 
 (defun drover-stall--note (key session now)
   "Follow SESSION, of KEY, as it stands at NOW, a turn ended judged soon."
@@ -308,6 +376,7 @@ waits for the user."
      ((not (drover-stall--ended-p session))
       (remhash key drover-stall--queue)
       (when (drover-session-turn-active-p session)
+        (drover-stall--turn-started key)
         ;; A turn started: what an earlier one waited on came, or it goes on.
         (when (memq (plist-get (drover-stall--state conversation) :state) '(work grace))
           (drover-stall--cancel-grace conversation)
@@ -316,6 +385,14 @@ waits for the user."
      ((and (eq (plist-get (drover-stall--state conversation) :state) 'work)
            (null (drover-session-background session)))
       (drover-stall--start-grace key conversation))
+     ;; Work left running, found after the turn was judged without it, or
+     ;; that keeps the session working however long ago the turn ended.
+     ((and (drover-session-background session)
+           (null (gethash key drover-stall--waits))
+           (or (not (eq seen 'none)) (drover-stall--shown-p session)))
+      (unless (and (equal seen updated)
+                   (or (gethash key drover-stall--queue) (gethash key drover-stall--asking)))
+        (drover-stall--schedule key)))
      ((eq seen 'none)
       (when (and drover-stall-catch-up (numberp updated) (< (- now updated) drover-stall-catch-up))
         (drover-stall--schedule key)))
@@ -347,7 +424,9 @@ waits for the user."
       (maphash (lambda (key time) (when (<= time now) (push key due))) drover-stall--queue)
       (dolist (key due)
         (remhash key drover-stall--queue)
-        (unless (gethash key drover-stall--asking)
+        (if (gethash key drover-stall--asking)
+            ;; A turn came and went while the one before is being judged.
+            (puthash key (+ now (max 1 drover-stall-delay)) drover-stall--queue)
           (drover-stall--check key))))
     (drover-stall--arm-queue)))
 
@@ -358,7 +437,7 @@ waits for the user."
 (defun drover-stall--check (key)
   "Judge the ended turn of the session KEY, beginning with its recap."
   (when-let* ((session (drover-index-session key))
-              ((drover-stall--eligible-p session))
+              ((drover-stall--read-p session))
               ((drover-stall--ended-p session)))
     (puthash key t drover-stall--asking)
     (drover-recap session (lambda (recap) (drover-stall--recapped key recap)))))
@@ -367,24 +446,64 @@ waits for the user."
   "Judge the turn of the session KEY its RECAP tells."
   (remhash key drover-stall--asking)
   (when-let* ((session (drover-index-session key))
-              ((not (plist-get recap :failure)))
-              ((drover-stall--eligible-p session))
+              ((drover-stall--read-p session))
               ((drover-stall--ended-p session)))
-    (let* ((conversation (drover--conversation-key session))
-           (signature (drover-stall--signature recap))
-           (entry (drover-stall--state conversation))
-           (reply (string-trim (or (plist-get recap :reply) ""))))
-      (cond
-       ((equal (plist-get entry :signature) signature)
-        (when (and (eq (plist-get entry :state) 'work) (null (drover-session-background session)))
-          (drover-stall--start-grace key conversation)))
-       ((drover-stall-prompt-p (plist-get recap :prompt))
-        (drover-stall--judge conversation signature 'own))
-       ((or (string-empty-p reply)
-            (and drover-stall-reply-threshold (>= (length reply) drover-stall-reply-threshold)))
-        (drover-stall--judge conversation signature 'finished))
-       (t
-        (drover-stall--ask key conversation signature recap))))))
+    (if (plist-get recap :failure)
+        ;; Shown as it ended, rather than as working for good.
+        (when (drover-session-background session)
+          (drover-stall--stand key nil 'ended))
+      (let* ((conversation (drover--conversation-key session))
+             (background (drover-session-background session))
+             (signature (drover-stall--signature recap))
+             (entry (drover-stall--state conversation))
+             (judged (equal (plist-get entry :signature) signature))
+             (waits (and judged (drover-stall--state-waits (plist-get entry :state))))
+             (reply (string-trim (or (plist-get recap :reply) ""))))
+        (cond
+         ((and judged (eq (plist-get entry :state) 'work) (null background))
+          (drover-stall--start-grace key conversation))
+         (waits
+          (drover-stall--stand key signature waits))
+         ;; Judged once; but what it waits on is read once work is left running.
+         ((or (and judged (null background))
+              (equal (car (gethash key drover-stall--waits)) signature)))
+         ((drover-stall-prompt-p (plist-get recap :prompt))
+          (drover-stall--judge conversation signature 'own)
+          (when background
+            (drover-stall--read-reply key conversation signature recap nil)))
+         ((string-empty-p reply)
+          (drover-stall--judge conversation signature 'finished)
+          ;; A turn ended without a word asks nothing.
+          (when background
+            (drover-stall--stand key signature 'work)))
+         ((and (null background)
+               drover-stall-reply-threshold (>= (length reply) drover-stall-reply-threshold))
+          (drover-stall--judge conversation signature 'finished))
+         (t
+          (drover-stall--read-reply key conversation signature recap
+                                    (drover-stall--eligible-p session))))))))
+
+(defun drover-stall--read-reply (key conversation signature recap watched)
+  "Have the cheap model read the turn SIGNATURE, its final reply whole.
+It is the turn RECAP tells, of the session KEY and of CONVERSATION; a
+recap tells the first lines alone of a long reply, which asks the user
+something at its end.  WATCHED is as `drover-stall--answered' takes it."
+  (let ((session (drover-index-session key)))
+    (if (not (and session (string-suffix-p "…" (or (plist-get recap :reply) ""))))
+        (drover-stall--ask key conversation signature recap watched)
+      (puthash key t drover-stall--asking)
+      (drover-last-reply
+       session
+       (lambda (told)
+         (remhash key drover-stall--asking)
+         (when-let* ((session (drover-index-session key))
+                     ((drover-stall--read-p session))
+                     ((drover-stall--ended-p session)))
+           (drover-stall--ask key conversation signature
+                              (if (plist-get told :reply)
+                                  (plist-put (copy-sequence recap) :reply (plist-get told :reply))
+                                recap)
+                              watched)))))))
 
 (defconst drover-stall-instructions
   "An AI coding agent ended its turn with the final message below.  Tell whether it ended its turn waiting for something to happen before it can go on: a build, a test run, a CI job, a release, a deployment, a review or a reply from someone, its subagents, a command running in the background, a timer, or work it says it is doing now.  Waiting on its user is another case: a question, a decision, an approval or a permission it asks of the user, or something it asks the user to do.  A message reporting finished work, or giving up, waits on nothing.
@@ -399,15 +518,24 @@ WHAT: what it waits on, in at most eight words, as a noun phrase such as \"the D
   "Return TEXT with obvious secrets redacted, as summaries redact them."
   (if (fboundp 'drover-summary-redact) (drover-summary-redact text) text))
 
+(defun drover-stall--excerpt (reply)
+  "Return REPLY, its middle left out when it is long.
+An agent that asks its user something asks it at the end."
+  (if (<= (length reply) 2000)
+      reply
+    (concat (substring reply 0 500) "\n…\n" (substring reply -1500))))
+
 (defun drover-stall-model-input (recap)
   "Return what the cheap model reads of the turn RECAP tells."
-  (let ((prompt (drover-bound-text (string-trim (or (plist-get recap :prompt) "")) 8 600))
-        (reply (drover-bound-text (string-trim (or (plist-get recap :reply) "")) 20 1500)))
-    (drover-stall--redact
-     (concat (if (string-empty-p (or prompt ""))
-                 ""
-               (concat "The prompt that started the turn:\n" prompt "\n\n"))
-             "The agent's final message:\n" reply))))
+  (let ((prompt (drover-bound-text
+                 (drover-stall--redact (string-trim (or (plist-get recap :prompt) ""))) 8 600))
+        ;; Redacted before it is cut, which could leave half a secret.
+        (reply (drover-stall--excerpt
+                (drover-stall--redact (string-trim (or (plist-get recap :reply) ""))))))
+    (concat (if (string-empty-p (or prompt ""))
+                ""
+              (concat "The prompt that started the turn:\n" prompt "\n\n"))
+            "The agent's final message:\n" reply)))
 
 (defun drover-stall-parse (text)
   "Return what the model's TEXT tells of a turn, or nil when it does not read.
@@ -424,9 +552,10 @@ A plist of :waits and :user, booleans, and :what, a line or nil."
                 :what (and what (not (string-empty-p what)) (not (string-equal (downcase what) "none"))
                            (drover-bound-line what 120))))))))
 
-(defun drover-stall--ask (key conversation signature recap)
+(defun drover-stall--ask (key conversation signature recap watched)
   "Ask the cheap model whether the turn SIGNATURE of the session KEY waits.
-On CONVERSATION's behalf; RECAP tells the turn."
+On CONVERSATION's behalf; RECAP tells the turn, and WATCHED is as
+`drover-stall--answered' takes it."
   (require 'drover-cheap)
   (let ((settled nil))
     (puthash key
@@ -437,33 +566,38 @@ On CONVERSATION's behalf; RECAP tells the turn."
                   (unless settled
                     (setq settled t)
                     (remhash key drover-stall--asking)
-                    (drover-stall--answered key conversation signature result))))
+                    (drover-stall--answered key conversation signature result watched))))
               :timeout drover-stall-model-timeout :attempts 2)
              drover-stall--asking)
     (when settled
       (remhash key drover-stall--asking))))
 
-(defun drover-stall--answered (key conversation signature result)
+(defun drover-stall--answered (key conversation signature result watched)
   "Act on what the cheap model told of the turn SIGNATURE of the session KEY.
 RESULT is what `drover-cheap-generate' called back with; CONVERSATION
-is the session's."
-  (let ((verdict (drover-stall-parse (plist-get result :text))))
+is the session's.  Unless WATCHED, what the turn waits on is for what
+the session shows alone: the turn is not judged, nor prompted."
+  (let* ((verdict (drover-stall-parse (plist-get result :text)))
+         (waits (and (plist-get verdict :waits) (not (plist-get verdict :user))))
+         (session (drover-index-session key)))
+    (when (and session (drover-stall--ended-p session))
+      (drover-stall--stand key signature (if waits 'work 'ended)))
     (cond
      ((null verdict)
       (unless drover-stall--warned
         (setq drover-stall--warned t)
         (drover-warn "The watch of stalls could not judge a turn: %s"
                      (or (plist-get result :failure) "the model's answer did not read")))
-      (drover-stall--judge conversation signature 'unknown))
+      (when watched
+        (drover-stall--judge conversation signature 'unknown)))
      (t
       (setq drover-stall--warned nil)
-      (cond
-       ((not (plist-get verdict :waits)) (drover-stall--judge conversation signature 'finished))
-       ((plist-get verdict :user) (drover-stall--judge conversation signature 'user))
-       (t
-        (let ((what (or (plist-get verdict :what) "what you started")))
-          (drover-stall--judge conversation signature 'judged what)
-          (drover-stall--decide key conversation signature what))))))))
+      (when watched
+        (if (not waits)
+            (drover-stall--judge conversation signature (if (plist-get verdict :waits) 'user 'nothing))
+          (let ((what (or (plist-get verdict :what) "what you started")))
+            (drover-stall--judge conversation signature 'judged what)
+            (drover-stall--decide key conversation signature what))))))))
 
 (defun drover-stall--scheduled-p (session automations)
   "Return non-nil when a prompt or an automation is to wake SESSION.
@@ -599,12 +733,18 @@ the session's."
                      drover-changed-sessions))
         (let ((session (drover-index-session key)))
           (cond
-           ((null session) (remhash key drover-stall--seen-updated))
-           ((drover-stall--eligible-p session) (drover-stall--note key session now))
-           (t (remhash key drover-stall--queue))))))))
+           ((null session)
+            (remhash key drover-stall--seen-updated)
+            (remhash key drover-stall--waits))
+           ((or (drover-stall--eligible-p session) (drover-stall--shown-p session))
+            (drover-stall--note key session now))
+           ;; Not followed: the turns it runs meanwhile are not seen.
+           (t (remhash key drover-stall--queue)
+              (remhash key drover-stall--waits))))))))
 
 (defun drover-stall--stop ()
-  "Cancel the timers of the watch and forget what it follows in memory."
+  "Cancel the timers of the watch and forget what it follows in memory.
+What the turns wait on stays, as the watch may start again at once."
   (when (timerp drover-stall--queue-timer)
     (cancel-timer drover-stall--queue-timer))
   (maphash (lambda (_ timer) (cancel-timer timer)) drover-stall--graces)
@@ -621,11 +761,17 @@ the session's."
 A turn whose short final reply tells it waits on something other than
 its user, as the cheap model reads it, is prompted once to check it,
 when nothing will wake it: no work it left running, nothing scheduled.
+A session its work left running keeps working shows as working only
+while its turn waits on that work (see `drover-toggle-background-work').
 `drover-toggle-stall-watch' turns the watch off for a conversation."
   :global t
   :group 'drover
   (remove-hook 'drover-changed-hook #'drover-stall--changed)
   (drover-stall--stop)
+  (unless (or drover-stall-mode (zerop (hash-table-count drover-stall--waits)))
+    (clrhash drover-stall--waits)
+    ;; What they decided to show is shown as without them.
+    (drover-backend-changed))
   (when drover-stall-mode
     (add-hook 'drover-changed-hook #'drover-stall--changed)
     (drover-stall--table)
@@ -640,12 +786,17 @@ when nothing will wake it: no work it left running, nothing scheduled.
 (defun drover-stall-unload-function ()
   "Disable `drover-stall-mode' before unloading, and let records be."
   (drover-stall-mode -1)
-  (setq drover-stall-function nil)
+  (setq drover-stall-function nil
+        drover-background-waited-function nil)
   nil)
 
 ;; Records tell the choice of their conversation whether the mode runs
 ;; or not, so that peers show it.
 (setq drover-stall-function #'drover-stall--record)
+
+;; Nothing tells while the mode is off: the work then keeps working the
+;; sessions chosen.
+(setq drover-background-waited-function #'drover-stall-background-waited-p)
 
 ;; Reloaded with the mode on, follow anew: what was judged stays.
 (when (bound-and-true-p drover-stall-mode)

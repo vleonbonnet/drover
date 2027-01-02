@@ -1468,7 +1468,7 @@ The user chooses which sessions notify them as they come to need them (=!=, =dro
 |--------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | record =:notify=   | true when the user chose to be notified of the session's conversation there; left out otherwise.  It is the session's own: a subagent follows the top of its tree |
 | action =notify=    | args ={on: true or false}=, on the top of a tree, which the peer finds in its own index; the owner sets the choice (=drover-set-notify=) and answers at once    |
-| record =:background-work= | true when the user chose that work the session's ended turn left running keeps it working there; left out otherwise |
+| record =:background-work= | true when the user chose that work the session's ended turn left running keeps it working there, while the turn waits on it, as the owner's =status= tells; left out otherwise |
 | action =background-work=  | args ={on: true or false}=; the owner, which tells the session's status, sets the choice (=drover-set-background-work=) and answers at once |
 | record =:unwatched=       | true when the user took the session's conversation out of the owner's watch of stalls (see =doc/design.org=, Stalled sessions); left out otherwise |
 | action =stall-watch=      | args ={on: true or false}=; the owner, which watches its sessions, sets the choice (=drover-set-stall-watch=) and answers at once; told in =ops= of every session, with the capability =stall= |

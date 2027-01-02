@@ -71,7 +71,9 @@
              (drover-stall--asking (make-hash-table :test #'equal))
              (drover-stall--graces (make-hash-table :test #'equal))
              (drover-stall--warned nil)
+             (drover-stall--waits (make-hash-table :test #'equal))
              (drover-stall-function #'drover-stall--record)
+             (drover-background-waited-function #'drover-stall-background-waited-p)
              (drover-stall-mode nil))
          (drover-register-backend
           'stub
@@ -198,7 +200,7 @@
     (setq drover-stall-test--answer "WAITS: no\nON: other\nWHAT: none")
     (drover-stall-test-recap "s2" "Done.")
     (drover-stall-test-change (list (drover-stall-test-session "s1") (drover-stall-test-session "s2")))
-    (should (eq (drover-stall-test-state "s2") 'finished))
+    (should (eq (drover-stall-test-state "s2") 'nothing))
     (setq drover-stall-test--answer nil)
     (drover-stall-test-recap "s3" "Waiting.")
     (drover-stall-test-change (list (drover-stall-test-session "s1") (drover-stall-test-session "s2")
@@ -327,6 +329,214 @@
     (drover-stall--save)
     (should (equal (drover-read-data (drover-stall-file) drover-stall--version :entries)
                    '((turn (stub . "s1") "sig" prompted "the build" 1000.0))))))
+
+;;;; What a session its work keeps working shows
+
+(defconst drover-stall-test--answers
+  '((work . "WAITS: yes\nON: other\nWHAT: the test suite")
+    (user . "WAITS: yes\nON: user\nWHAT: your approval of plan 2")
+    (nothing . "WAITS: no\nON: other\nWHAT: none"))
+  "What the fake cheap model answers of a turn, by what it waits on.")
+
+(defun drover-stall-test-shown (id)
+  "Return the status the fake session ID shows."
+  (drover-session-status (drover-index-session (cons 'stub id))))
+
+(defun drover-stall-test-keep-working (id)
+  "Have work left running keep the fake session ID working."
+  (drover-set-background-work (drover-stall-test-session id) t))
+
+(ert-deftest drover-stall-test-work-keeps-working-while-waited ()
+  "Chosen, work left running keeps a session working while its turn waits on it.
+On 2027-01-02 two sessions asked their user a question and showed as
+working for hours, one behind SSH tunnels, which never end."
+  (drover-stall-test-with
+    (pcase-dolist (`(,id ,waits ,shown) '(("work" work working) ("user" user done) ("nothing" nothing done)
+                                          ("failed" nil done)))
+      (ert-info (id :prefix "Turn: ")
+        (drover-stall-test-keep-working id)
+        (setq drover-stall-test--answer (alist-get waits drover-stall-test--answers))
+        (drover-stall-test-recap id (concat (make-string 1000 ?x) "\n\nDo you approve plan 2?"))
+        ;; Not read yet: as the user chose.
+        (setq drover-stall-test--served (list (drover-stall-test-session id :background '("Tunnel"))))
+        (drover-backend-changed 'stub)
+        (drover-changed-now)
+        (should (eq (drover-stall-test-shown id) 'working))
+        (drover-stall-test-run)
+        (drover-changed-now)
+        (should (eq (drover-stall-test-shown id) shown))
+        (should (eq (drover-session-turn-status (drover-index-session (cons 'stub id))) 'done))
+        (should (eq (drover-session-attention-p (drover-index-session (cons 'stub id))) (eq shown 'done)))
+        (should-not drover-stall-test--submitted)))))
+
+(ert-deftest drover-stall-test-next-turn-read-anew ()
+  "What a turn waited on says nothing of the next one of its session."
+  (drover-stall-test-with
+    (drover-stall-test-keep-working "s1")
+    (setq drover-stall-test--answer (alist-get 'user drover-stall-test--answers))
+    (drover-stall-test-recap "s1" "Do you approve plan 2?")
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel"))))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    ;; Told again, the turn is not read again.
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel") :updated 1001.0)))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (should (length= drover-stall-test--asked 1))
+    ;; Nor after a restart.
+    (setq drover-stall--turns nil)
+    (clrhash drover-stall--waits)
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel") :updated 1002.0)))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (should (length= drover-stall-test--asked 1))
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working :updated 1003.0)))
+    (setq drover-stall-test--answer (alist-get 'work drover-stall-test--answers))
+    (drover-stall-test-recap "s1" "Approved. I'll report once the suite ends." "apply #2")
+    (setq drover-stall-test--served
+          (list (drover-stall-test-session "s1" :background '("Tunnel" "make test") :updated 1004.0)))
+    (drover-backend-changed 'stub)
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'working))
+    (drover-stall-test-run)
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'working))
+    (should (eq (drover-stall-test-state "s1") 'work))))
+
+(ert-deftest drover-stall-test-reply-read-to-its-end ()
+  "The model reads the end of a long reply, which a recap leaves out."
+  (drover-stall-test-with
+    (drover-stall-test-recap "s1" (concat "Plan 2 is ready.\n"
+                                          (string-join (make-list 60 "- one more line of the plan") "\n")
+                                          "\nDo you approve plan 2?"))
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel"))))
+    (let ((read (car (car drover-stall-test--asked))))
+      (should (string-search "Plan 2 is ready." read))
+      (should (string-suffix-p "Do you approve plan 2?" read))
+      (should (length< read 2200)))))
+
+(ert-deftest drover-stall-test-long-reply-waits-for-work ()
+  "A long reply whose turn left work running is watched as a short one is."
+  (drover-stall-test-with
+    (drover-stall-test-recap "s1" (concat (make-string 500 ?x) " I'll report when the suite ends."))
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("make test"))))
+    (should (eq (drover-stall-test-state "s1") 'work))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :updated 1001.0)))
+    (should (length= drover-stall-test--submitted 1))))
+
+(ert-deftest drover-stall-test-work-found-after-the-turn ()
+  "Work left running found once the turn was judged without it has the turn read."
+  (drover-stall-test-with
+    (drover-stall-test-recap "s1" (concat (make-string 500 ?x) " I'll report when the suite ends."))
+    (drover-stall-test-change (list (drover-stall-test-session "s1")))
+    (should (eq (drover-stall-test-state "s1") 'finished))
+    (should-not drover-stall-test--asked)
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("make test"))))
+    (should (eq (drover-stall-test-state "s1") 'work))
+    (should (length= drover-stall-test--asked 1))))
+
+(ert-deftest drover-stall-test-old-turn-read-when-shown ()
+  "A turn ended long ago is read when its work keeps its session working, else left."
+  (drover-stall-test-with
+    (let ((drover-stall-catch-up 900))
+      (setq drover-stall-test--answer (alist-get 'user drover-stall-test--answers))
+      (dolist (id '("shown" "left"))
+        (drover-stall-test-recap id "Do you approve plan 2?"))
+      (drover-stall-test-keep-working "shown")
+      (drover-stall-test-change (list (drover-stall-test-session "shown" :background '("Tunnel"))
+                                      (drover-stall-test-session "left" :background '("Tunnel"))))
+      (should (eq (drover-stall-test-shown "shown") 'done))
+      (should (eq (drover-stall-test-state "shown") 'user))
+      (should-not (drover-stall-test-state "left")))))
+
+(ert-deftest drover-stall-test-unwatched-read-for-what-it-shows ()
+  "A conversation not watched is read for what it shows, never judged nor prompted."
+  (drover-stall-test-with
+    (drover-set-stall-watch (drover-stall-test-session "s1") nil)
+    (drover-stall-test-recap "s1" "I'll report when the suite ends.")
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("make test"))))
+    (should-not drover-stall-test--asked)
+    (setq drover-stall-test--answer (alist-get 'user drover-stall-test--answers))
+    (drover-stall-test-keep-working "s1")
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'working))
+    (drover-stall-test-run)
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (should-not (drover-stall-test-state "s1"))
+    ;; Its next turn, which waits on its work, is read anew.
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working :updated 1001.0)))
+    (setq drover-stall-test--answer (alist-get 'work drover-stall-test--answers))
+    (drover-stall-test-recap "s1" "The second suite runs.")
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("make test") :updated 1002.0)))
+    (should (eq (drover-stall-test-shown "s1") 'working))
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :updated 1003.0)))
+    (should-not drover-stall-test--submitted)))
+
+(ert-deftest drover-stall-test-turn-not-followed-forgotten ()
+  "What a turn waited on is forgotten once its session is followed for nothing."
+  (drover-stall-test-with
+    (drover-set-stall-watch (drover-stall-test-session "s1") nil)
+    (drover-stall-test-keep-working "s1")
+    (setq drover-stall-test--answer (alist-get 'user drover-stall-test--answers))
+    (drover-stall-test-recap "s1" "Do you approve plan 2?")
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel"))))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (drover-set-background-work (drover-stall-test-session "s1") nil)
+    (drover-changed-now)
+    ;; A turn runs meanwhile, which waits on its work.
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("make test") :updated 1002.0)))
+    (drover-stall-test-keep-working "s1")
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'working))))
+
+(ert-deftest drover-stall-test-own-prompt-read-for-what-it-shows ()
+  "A turn drover's own prompt started is read for what it shows, and never prompted."
+  (drover-stall-test-with
+    (drover-stall-test-keep-working "s1")
+    (setq drover-stall-test--answer (alist-get 'user drover-stall-test--answers))
+    (drover-stall-test-recap "s1" "The build failed. Shall I retry?" (drover-stall-prompt "the Drone build"))
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel"))))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (should (eq (drover-stall-test-state "s1") 'own))
+    (should-not drover-stall-test--submitted)))
+
+(ert-deftest drover-stall-test-off-keeps-working ()
+  "With the watch off, nothing reads the turns: work left running keeps them working."
+  (drover-stall-test-with
+    (drover-stall-test-keep-working "s1")
+    (setq drover-stall-test--answer (alist-get 'user drover-stall-test--answers))
+    (drover-stall-test-recap "s1" "Do you approve plan 2?")
+    (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel"))))
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    ;; Turned on again while on, as drover reloads, it shows the same meanwhile.
+    (drover-stall-mode 1)
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'done))
+    (drover-stall-mode -1)
+    (drover-changed-now)
+    (should (eq (drover-stall-test-shown "s1") 'working))))
+
+(ert-deftest drover-stall-test-turn-started-while-judged ()
+  "A turn starting cancels the judgment of the one before, and the next is judged."
+  (drover-stall-test-with
+    (let ((cancelled 0)
+          (answer nil))
+      (cl-letf (((symbol-function 'drover-cheap-generate)
+                 (lambda (_prompt _system callback &rest _)
+                   (setq answer callback)
+                   (lambda () (cl-incf cancelled) (setq answer nil)))))
+        (drover-stall-test-keep-working "s1")
+        (drover-stall-test-recap "s1" "Do you approve plan 2?")
+        (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel"))))
+        (should answer)
+        (drover-stall-test-change (list (drover-stall-test-session "s1" :status 'working :updated 1001.0)))
+        (should (= cancelled 1))
+        (drover-stall-test-recap "s1" "I'll report when the suite ends." "apply #2")
+        (drover-stall-test-change (list (drover-stall-test-session "s1" :background '("Tunnel") :updated 1002.0)))
+        (should answer)
+        (funcall answer (list :text (alist-get 'work drover-stall-test--answers)))
+        (drover-changed-now)
+        (should (eq (drover-stall-test-shown "s1") 'working))
+        (should (eq (drover-stall-test-state "s1") 'work))))))
 
 (provide 'drover-stall-test)
 ;;; drover-stall-test.el ends here

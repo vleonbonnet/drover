@@ -2686,6 +2686,27 @@ running, or none left running, shows as it is."
         (drover-toggle-background-work (drover-index-session '(fake . "a")))
         (should-not (drover-background-work-chosen-p (drover-index-session '(fake . "a"))))))))
 
+(ert-deftest drover-test-background-work-waited ()
+  "Chosen, work left running keeps a session working while its turn waits on it.
+What tells so may change its answer, or fail, which tells nothing."
+  (drover-test-with-state
+    (drover-test-with-backend (list (drover-test-session "a" :status 'idle :engine-id "e-a" :background '("Probe")))
+      (let* ((waited t)
+             (drover-background-waited-function (lambda (_record) (if (eq waited 'fail) (error "No") waited)))
+             (key '(fake . "a")))
+        (drover-set-background-work (drover-index-session key) t)
+        (pcase-dolist (`(,answer ,status ,turn) '((t working idle) (nil idle nil) (t working idle)))
+          (setq waited answer)
+          (drover-take-in-again (list key))
+          (drover-changed-now)
+          (should (eq (drover-session-status (drover-index-session key)) status))
+          (should (eq (drover-session-turn (drover-index-session key)) turn))
+          ;; The choice shows, whatever the turn waits on.
+          (should (drover-session-background-work (drover-index-session key))))
+        (setq waited 'fail)
+        (cl-letf (((symbol-function 'drover-report-failure) #'ignore))
+          (should (drover--background-waited-p (drover-index-session key))))))))
+
 (ert-deftest drover-test-choice-asked-of-another-host ()
   "A choice asked of another host shows at once, until its record tells it.
 Notifications' and background work's alike, as the menu shows them right

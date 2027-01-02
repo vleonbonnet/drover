@@ -77,7 +77,7 @@
 (require 'opencode-look)
 (require 'drover-git)
 
-(defconst drover-core-generation 54
+(defconst drover-core-generation 55
   "The generation of drover-core, which grows as other files need more of it.
 A file of drover loaded into an Emacs running an older drover-core, as
 reloading drover's files does, loads drover-core anew first when its
@@ -890,8 +890,8 @@ status is not one of `drover-active-statuses'; waiting for its result
 waits for that work too (see `drover-session-busy-p').")
   (background-work nil :documentation "Non-nil when the user chose that work left running keeps it working.
 As kept for its conversation (see `drover-toggle-background-work'): its
-ended turn with BACKGROUND then shows as working until that work ends;
-a session of another host carries its owner's choice.")
+ended turn with BACKGROUND then shows as working while it waits on that
+work; a session of another host carries its owner's choice.")
   (turn nil :documentation "The status of its turn, when STATUS shows another, or nil.
 A choice of what a session shows, as that its work left running keeps
 it working, changes STATUS alone: this keeps what its turn tells, for
@@ -8682,10 +8682,13 @@ Interactively, SESSION is the session at point."
 ;; Once a turn ended with work left running in the background, the
 ;; session is done, then idle, as any turn (see `drover-session-status').
 ;; The user may choose otherwise for a conversation: its work then keeps
-;; it working, until the work ended.  The host owning the session keeps
-;; the choice, as it tells the session's status, desktop and phones
-;; alike; a record carries it (the slot `background-work'), and changing
-;; it is an action the owner performs (`:set-background-work').
+;; it working, as long as the turn waits on that work.  A turn that ended
+;; asking the user something, or with nothing left to do, is done,
+;; whatever runs on (see `drover-background-waited-function').  The host
+;; owning the session keeps the choice, as it tells the session's status,
+;; desktop and phones alike; a record carries it (the slot
+;; `background-work'), and changing it is an action the owner performs
+;; (`:set-background-work').
 
 (defconst drover-background-work-limit 1000
   "How many conversations whose work left running keeps them working are kept.")
@@ -8722,23 +8725,47 @@ host tells its owner's choice (see `drover-session-background-work')."
                   (drover--choices-table (drover--background-work-choice)))
          t)))
 
+(defvar drover-background-waited-function nil
+  "Function telling whether an ended turn waits on the work it left running.
+Called with a record of this host whose turn ended with such work, when
+the user chose that this work keeps the session working.  It returns nil
+when the turn waits on the user or on nothing: the session then shows
+as its turn ended.  It returns non-nil while the turn waits on that
+work, and while nothing tells yet, as without a function.  It must cost
+a lookup.  Whoever sets it has the record taken in again when its
+answer changes (see `drover-take-in-again').")
+
+(defun drover--background-waited-p (record)
+  "Return non-nil unless the ended turn of RECORD waits on other than its work.
+See `drover-background-waited-function'; a function failing tells
+nothing."
+  (or (null drover-background-waited-function)
+      (let ((waited t))
+        (drover-with-reporting "background work"
+          (setq waited (funcall drover-background-waited-function record)))
+        waited)))
+
 (defun drover--with-background-work (record)
   "Return RECORD, or a copy following the choice of its work left running.
 A record of this host tells the choice (the slot `background-work'),
 and, chosen, its ended turn with work left running (see
-`drover-session-background') shows as working until the work ended,
-the work its detail still, the status of its turn kept beside (see
-`drover-session-turn-status').  A copy is made once per record and
-choice; a record of another host tells its owner's."
+`drover-session-background') shows as working while it waits on that
+work (see `drover-background-waited-function'), the work its detail
+still, the status of its turn kept beside (see
+`drover-session-turn-status').  A copy is made once per record and what
+it shows; a record of another host tells its owner's."
   (if (or (not (drover-session-p record)) (drover-session-host record))
       record
     (let* ((on (drover-background-work-chosen-p record))
            (working (and on (drover-session-background record)
-                         (memq (drover-session-status record) '(done idle)))))
+                         (memq (drover-session-status record) '(done idle))
+                         (drover--background-waited-p record)
+                         t))
+           (shown (cons on working)))
       (if (and (eq on (and (drover-session-background-work record) t)) (not working))
           record
         (let ((made (gethash record drover--background-work-copies)))
-          (if (and made (eq (car made) on))
+          (if (and made (equal (car made) shown))
               (cdr made)
             (let ((copy (drover-copy-record record)))
               (setf (drover-session-background-work copy) on)
@@ -8746,7 +8773,7 @@ choice; a record of another host tells its owner's."
                 ;; What waits for the turn reads it there.
                 (setf (drover-session-turn copy) (drover-session-status record)
                       (drover-session-status copy) 'working))
-              (puthash record (cons on copy) drover--background-work-copies)
+              (puthash record (cons shown copy) drover--background-work-copies)
               copy)))))))
 
 (defun drover-background-work-settable-p (session)
@@ -8759,6 +8786,7 @@ owner performs the action for this host now (see `drover-supports-p')."
 
 (defun drover-set-background-work (session on &optional then else)
   "Have work SESSION's ended turn left running keep it working when ON, else not.
+It does while the turn waits on it (see `drover-toggle-background-work').
 The choice is remembered for SESSION's conversation across Emacs
 sessions.  Of a session of another host, its owner keeps the choice and
 is asked to make it: THEN is called with no argument once it did, ELSE
@@ -8776,8 +8804,10 @@ THEN is called at once."
   "Toggle whether work SESSION's ended turn left running keeps it working.
 Off, the default, a turn that ended with a subagent or a shell running
 in the background is done, then idle, as any turn: its reply waits for
-you, the work for its report.  On, the session shows as working until
-that work ended, as its agent goes on with the report.  The choice is
+you, the work for its report.  On, the session shows as working while
+its turn waits on that work, as its agent goes on with the report.  A
+turn that ended asking you something, or with nothing left to do, is
+done all the same, as `drover-stall-mode' reads it.  The choice is
 SESSION's conversation's, remembered across Emacs sessions; a session
 of another host's owner keeps it.  Interactively, SESSION is the
 session at point."
