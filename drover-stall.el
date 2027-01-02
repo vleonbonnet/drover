@@ -24,9 +24,9 @@
 ;; waiting on something nothing will wake them for.  A turn whose final
 ;; reply is shorter than `drover-stall-reply-threshold' characters, or
 ;; that left work running, is read by the cheap model of this host, which
-;; tells whether the agent waits on something other than its user, and
-;; what.  When it does, and
-;; the work its turn left running is still running, drover waits for
+;; tells whether the agent asks its user something, and whether it waits
+;; on something else, and what.  When it waits and asks nothing, and the
+;; work its turn left running is still running, drover waits for
 ;; that work to end: the harness then starts a turn with its result, and
 ;; when none starts within `drover-stall-grace' seconds, or when no work
 ;; runs and nothing is scheduled for the session, drover prompts it
@@ -221,10 +221,10 @@ that waits on nothing, `user', `unknown', `own', `superseded',
 (defvar drover-stall--waits (make-hash-table :test #'equal)
   "What the ended turns of the sessions followed wait on, by session key.
 Each value is (SIGNATURE . WAITS).  WAITS is `work' when the turn waits
-on something other than the user, and `ended' when it waits on the user
-or on nothing, or when nothing could tell.  SIGNATURE is the turn's, or
-nil when its recap failed.  A session leaves the table as a turn of its
-starts.")
+on something other than the user and asks them nothing, and `ended' when
+it asks the user something, or waits on nothing, or when nothing could
+tell.  SIGNATURE is the turn's, or nil when its recap failed.  A session
+leaves the table as a turn of its starts.")
 
 (defvar drover-stall--seen-updated (make-hash-table :test #'equal)
   "The time of last activity of each session followed, as last seen, by key.")
@@ -506,12 +506,16 @@ something at its end.  WATCHED is as `drover-stall--answered' takes it."
                               watched)))))))
 
 (defconst drover-stall-instructions
-  "An AI coding agent ended its turn with the final message below.  Tell whether it ended its turn waiting for something to happen before it can go on: a build, a test run, a CI job, a release, a deployment, a review or a reply from someone, its subagents, a command running in the background, a timer, or work it says it is doing now.  Waiting on its user is another case: a question, a decision, an approval or a permission it asks of the user, or something it asks the user to do.  A message reporting finished work, or giving up, waits on nothing.
+  "An AI coding agent ended its turn with the final message below.  Answer two separate questions about that message; both can be yes.
+
+ASKS: does it want something from its user now?  That is a question, a choice between options, an approval or a permission it asks for, or a step it asks the user to take, such as pressing a button, signing in or running a command.  It counts wherever it stands in the message, and even when the agent's other work goes on meanwhile.  What it says it will ask later does not count, nor does an offer the user may ignore, such as \"tell me if you want the line removed\".
+
+WAITS: does it wait for something other than its user before it goes on?  That is a build, a test run, a CI job, a release, a deployment, a review or a reply from someone else, its subagents, a command running in the background, a timer, or work it says it is doing now.  A message reporting finished work, or giving up, waits on nothing.
 
 Answer with exactly three lines and nothing else:
+ASKS: yes or no
 WAITS: yes or no
-ON: user or other
-WHAT: what it waits on, in at most eight words, as a noun phrase such as \"the Drone build of PR 217\", or none"
+WHAT: what it waits on other than its user, in at most eight words, as a noun phrase such as \"the Drone build of PR 217\", or none"
   "The instructions of the cheap model judging a turn.")
 
 (defun drover-stall--redact (text)
@@ -539,18 +543,22 @@ An agent that asks its user something asks it at the end."
 
 (defun drover-stall-parse (text)
   "Return what the model's TEXT tells of a turn, or nil when it does not read.
-A plist of :waits and :user, booleans, and :what, a line or nil."
+A plist of booleans, :asks, whether it asks its user something, and
+:waits, whether it waits on something else, and of :what, that thing, a
+line or nil."
   (when (stringp text)
     (let ((case-fold-search t))
-      (when (string-match "^[ *]*WAITS[ *]*:[ *]*\\(yes\\|no\\)" text)
-        (let ((waits (string-equal (downcase (match-string 1 text)) "yes"))
-              (user (and (string-match "^[ *]*ON[ *]*:[ *]*\\(user\\|other\\)" text)
-                         (string-equal (downcase (match-string 1 text)) "user")))
+      (cl-flet ((told (name)
+                  (and (string-match (concat "^[ *]*" name "[ *]*:[ *]*\\(yes\\|no\\)\\b") text)
+                       (downcase (match-string 1 text)))))
+        (let ((asks (told "ASKS"))
+              (waits (told "WAITS"))
               (what (and (string-match "^[ *]*WHAT[ *]*:[ *]*\\(.+\\)$" text)
                          (string-trim (match-string 1 text) "[ \t*\"'`]+" "[ \t*\"'`.]+"))))
-          (list :waits waits :user user
-                :what (and what (not (string-empty-p what)) (not (string-equal (downcase what) "none"))
-                           (drover-bound-line what 120))))))))
+          (when (and asks waits)
+            (list :asks (equal asks "yes") :waits (equal waits "yes")
+                  :what (and what (not (string-empty-p what)) (not (string-equal (downcase what) "none"))
+                             (drover-bound-line what 120)))))))))
 
 (defun drover-stall--ask (key conversation signature recap watched)
   "Ask the cheap model whether the turn SIGNATURE of the session KEY waits.
@@ -578,7 +586,8 @@ RESULT is what `drover-cheap-generate' called back with; CONVERSATION
 is the session's.  Unless WATCHED, what the turn waits on is for what
 the session shows alone: the turn is not judged, nor prompted."
   (let* ((verdict (drover-stall-parse (plist-get result :text)))
-         (waits (and (plist-get verdict :waits) (not (plist-get verdict :user))))
+         ;; A turn that asks its user something needs them, whatever else it waits on.
+         (waits (and (plist-get verdict :waits) (not (plist-get verdict :asks))))
          (session (drover-index-session key)))
     (when (and session (drover-stall--ended-p session))
       (drover-stall--stand key signature (if waits 'work 'ended)))
@@ -594,7 +603,7 @@ the session shows alone: the turn is not judged, nor prompted."
       (setq drover-stall--warned nil)
       (when watched
         (if (not waits)
-            (drover-stall--judge conversation signature (if (plist-get verdict :waits) 'user 'nothing))
+            (drover-stall--judge conversation signature (if (plist-get verdict :asks) 'user 'nothing))
           (let ((what (or (plist-get verdict :what) "what you started")))
             (drover-stall--judge conversation signature 'judged what)
             (drover-stall--decide key conversation signature what))))))))

@@ -56,7 +56,7 @@
        (let ((drover-stall-test--served nil)
              (drover-stall-test--recaps nil)
              (drover-stall-test--submitted nil)
-             (drover-stall-test--answer "WAITS: yes\nON: other\nWHAT: the Drone build")
+             (drover-stall-test--answer "ASKS: no\nWAITS: yes\nWHAT: the Drone build")
              (drover-stall-test--asked nil)
              (drover-stall-delay 0)
              (drover-stall-grace 0)
@@ -137,12 +137,14 @@
 
 (ert-deftest drover-stall-test-parse ()
   "The model's answer reads, in its words or Markdown; another does not."
-  (should (equal (drover-stall-parse "WAITS: yes\nON: other\nWHAT: the Drone build of PR 217.")
-                 '(:waits t :user nil :what "the Drone build of PR 217")))
-  (should (equal (drover-stall-parse "**WAITS:** Yes\n**ON:** user\n**WHAT:** none")
-                 '(:waits t :user t :what nil)))
-  (should (equal (drover-stall-parse "waits: no\non: other\nwhat: none")
-                 '(:waits nil :user nil :what nil)))
+  (should (equal (drover-stall-parse "ASKS: no\nWAITS: yes\nWHAT: the Drone build of PR 217.")
+                 '(:asks nil :waits t :what "the Drone build of PR 217")))
+  (should (equal (drover-stall-parse "**ASKS:** Yes\n**WAITS:** no\n**WHAT:** none")
+                 '(:asks t :waits nil :what nil)))
+  (should (equal (drover-stall-parse "asks: no\nwaits: no\nwhat: none")
+                 '(:asks nil :waits nil :what nil)))
+  ;; Half an answer could hide a question.
+  (should-not (drover-stall-parse "WAITS: yes\nWHAT: the Drone build"))
   (should-not (drover-stall-parse "I think the agent is done."))
   (should-not (drover-stall-parse nil)))
 
@@ -193,11 +195,11 @@
 (ert-deftest drover-stall-test-user-or-nothing ()
   "A turn waiting on its user, or on nothing, or the model failing, prompts nothing."
   (drover-stall-test-with
-    (setq drover-stall-test--answer "WAITS: yes\nON: user\nWHAT: your approval")
+    (setq drover-stall-test--answer "ASKS: yes\nWAITS: no\nWHAT: none")
     (drover-stall-test-recap "s1" "Approve the push?")
     (drover-stall-test-change (list (drover-stall-test-session "s1")))
     (should (eq (drover-stall-test-state "s1") 'user))
-    (setq drover-stall-test--answer "WAITS: no\nON: other\nWHAT: none")
+    (setq drover-stall-test--answer "ASKS: no\nWAITS: no\nWHAT: none")
     (drover-stall-test-recap "s2" "Done.")
     (drover-stall-test-change (list (drover-stall-test-session "s1") (drover-stall-test-session "s2")))
     (should (eq (drover-stall-test-state "s2") 'nothing))
@@ -333,9 +335,10 @@
 ;;;; What a session its work keeps working shows
 
 (defconst drover-stall-test--answers
-  '((work . "WAITS: yes\nON: other\nWHAT: the test suite")
-    (user . "WAITS: yes\nON: user\nWHAT: your approval of plan 2")
-    (nothing . "WAITS: no\nON: other\nWHAT: none"))
+  '((work . "ASKS: no\nWAITS: yes\nWHAT: the test suite")
+    (user . "ASKS: yes\nWAITS: no\nWHAT: none")
+    (both . "ASKS: yes\nWAITS: yes\nWHAT: the running deploy")
+    (nothing . "ASKS: no\nWAITS: no\nWHAT: none"))
   "What the fake cheap model answers of a turn, by what it waits on.")
 
 (defun drover-stall-test-shown (id)
@@ -349,10 +352,11 @@
 (ert-deftest drover-stall-test-work-keeps-working-while-waited ()
   "Chosen, work left running keeps a session working while its turn waits on it.
 On 2027-01-02 two sessions asked their user a question and showed as
-working for hours, one behind SSH tunnels, which never end."
+working for hours, one behind SSH tunnels, which never end; a third
+asked one while it waited for a deploy."
   (drover-stall-test-with
-    (pcase-dolist (`(,id ,waits ,shown) '(("work" work working) ("user" user done) ("nothing" nothing done)
-                                          ("failed" nil done)))
+    (pcase-dolist (`(,id ,waits ,shown) '(("work" work working) ("user" user done) ("both" both done)
+                                          ("nothing" nothing done) ("failed" nil done)))
       (ert-info (id :prefix "Turn: ")
         (drover-stall-test-keep-working id)
         (setq drover-stall-test--answer (alist-get waits drover-stall-test--answers))
